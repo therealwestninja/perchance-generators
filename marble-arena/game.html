@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+<title>Marble Arena</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #0a0e18; overflow: hidden; touch-action: none; overscroll-behavior: none; }
+  #stage { position: fixed; inset: 0; }
+  #gl { width: 100%; height: 100%; display: block; touch-action: none; }
+  #hud { position: absolute; inset: 0; }
+  #menu { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; background: radial-gradient(60% 60% at 50% 40%, #16203a, #0a0e18); font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; color: #eef; z-index: 5; padding: 16px; box-sizing: border-box; }
+  #menu .card { text-align: center; max-width: 340px; width: 100%; padding: 20px; }
+  #menu h1 { font-size: 30px; margin: 0 0 6px; letter-spacing: 1px; }
+  #menu p { opacity: .72; font-size: 14px; margin: 0 0 16px; line-height: 1.4; }
+  #menu .row { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; margin: 10px 0; }
+  #menu button { background: #26304d; color: #eef; border: 1px solid #3a4870; border-radius: 10px; padding: 10px 16px; font-size: 15px; font-weight: 600; cursor: pointer; }
+  #menu button.sel { background: #4fc3f7; color: #06101e; border-color: #4fc3f7; }
+  #menu .go { margin-top: 8px; width: 100%; background: #4fc3f7; color: #06101e; font-size: 16px; padding: 12px; }
+  #menu .alt { margin-top: 8px; width: 100%; background: #2d6a4a; border-color: #3a8860; color: #eafff0; }
+  #menu .ghost { background: transparent; border: 1px solid #3a4870; width: 100%; margin-top: 6px; }
+  #menu label { font-size: 12px; opacity: .6; text-transform: uppercase; letter-spacing: 1px; }
+  #menu input { width: 100%; box-sizing: border-box; background: #10182c; border: 1px solid #3a4870; color: #eef; border-radius: 10px; padding: 11px; font-size: 18px; text-align: center; letter-spacing: 4px; text-transform: uppercase; margin: 8px 0; }
+  #menu .code { font-size: 32px; font-weight: 800; letter-spacing: 6px; color: #4fc3f7; margin: 10px 0; }
+  #menu .muted { font-size: 12px; opacity: .6; }
+  .hide { display: none !important; }
+</style>
+</head>
+<body>
+<div id="stage">
+  <canvas id="gl"></canvas>
+  <div id="hud"></div>
+  <div id="menu">
+    <div class="card" id="home">
+      <h1>MARBLE ARENA</h1>
+      <p>Flick your marbles into the other goals. Every marble you land becomes <em>theirs</em>. First to empty their stock wins.</p>
+      <label>Players</label>
+      <div class="row" id="players"></div>
+      <label>Difficulty (bots)</label>
+      <div class="row" id="diff"></div>
+      <label>Online empty seats</label>
+      <div class="row" id="empty"></div>
+      <button class="go" id="goLocal">PLAY vs BOTS</button>
+      <button class="ghost" id="goPinball">HEAD-TO-HEAD PINBALL (2P)</button>
+      <button class="ghost" id="goDual">2P DUAL-GOAL (you defend 2)</button>
+      <button class="ghost" id="goRandom">RANDOM TABLE (seeded)</button>
+      <button class="alt" id="goHost">HOST ONLINE</button>
+      <button class="ghost" id="goJoinOpen">JOIN WITH CODE</button>
+    </div>
+    <div class="card hide" id="lobby">
+      <h1>LOBBY</h1>
+      <div class="muted" id="lobbyRole">hosting</div>
+      <div class="code" id="lobbyCode">----</div>
+      <div class="muted" id="lobbyRoster">1 player</div>
+      <button class="go hide" id="startBtn">START (bots fill empty seats)</button>
+      <div class="muted hide" id="waitMsg">waiting for host to start…</div>
+      <button class="ghost" id="lobbyBack">BACK</button>
+    </div>
+    <div class="card hide" id="joinCard">
+      <h1>JOIN</h1>
+      <label>Match code</label>
+      <input id="codeInput" maxlength="4" placeholder="XXXX" />
+      <button class="go" id="joinBtn">JOIN</button>
+      <button class="ghost" id="joinBack">BACK</button>
+    </div>
+  </div>
+</div>
+
+<script type="module">
+import * as THREE from 'https://esm.sh/three@0.180.0';
+import { makeClient } from './src/client.mjs';
+import { makeConfig } from './engine/config.mjs';
+import { headToHead, randomMatch } from './engine/presets.mjs';
+import { makeNetClient } from './net/netclient.mjs';
+import { makeEmulator } from './net/emulator.mjs';
+
+const canvas = document.getElementById('gl'), hudMount = document.getElementById('hud'), menu = document.getElementById('menu');
+const $ = (id) => document.getElementById(id);
+let players = 4, skill = 0.7, fillBots = true, client = null, net = null;
+
+// socket factory: real Perchance server if present, else an in-page emulator (local dev / offline). On Perchance the server
+// block runs on-platform and is shared across tabs/devices; the emulator hosts an in-page server for solo/local testing.
+let emu = null;
+function socketFactory() {
+  if (typeof root !== 'undefined' && root && root.createServerSocket) return () => root.createServerSocket();
+  if (!emu) emu = makeEmulator({ clock: 'real' });
+  return () => emu.root.createServerSocket();
+}
+
+function mkButtons(host, items, cur, on) {
+  host.textContent = '';
+  for (const it of items) { const b = document.createElement('button'); b.textContent = it.label; if (it.val === cur) b.className = 'sel'; b.onclick = () => { on(it.val); [...host.children].forEach(c => c.className = ''); b.className = 'sel'; }; host.appendChild(b); }
+}
+mkButtons($('players'), [{ label: '2', val: 2 }, { label: '4', val: 4 }, { label: '6', val: 6 }, { label: '8', val: 8 }], players, v => players = v);
+mkButtons($('diff'), [{ label: 'Chill', val: 0.5 }, { label: 'Normal', val: 0.7 }, { label: 'Sharp', val: 0.9 }], skill, v => skill = v);
+mkButtons($('empty'), [{ label: 'Fill w/ bots', val: true }, { label: 'Close goals', val: false }], fillBots, v => fillBots = v);
+
+function show(cardId) { for (const c of ['home', 'lobby', 'joinCard']) $(c).classList.toggle('hide', c !== cardId); }
+function cfgNow() { return makeConfig({ N: players, startStock: 7, radius: 10, timerMs: 180000, paddle: true, paddleStun: true }); }
+
+function launch(opts) { if (client) client.destroy(); menu.style.display = 'none'; client = makeClient(THREE, opts); client.start(); window.__marble = client; }
+
+// ── local vs bots ──
+$('goLocal').onclick = () => launch({ canvas, hudMount, cfg: cfgNow(), seat: 0, vsBots: true, botSkill: skill, seed: (Date.now() & 0xffff) });
+
+// ── HEAD-TO-HEAD PINBALL: a tall 2-player table, your drain + flipper at the bottom, opponent mirrored at the top, pinball furniture ──
+$('goPinball').onclick = () => launch({ canvas, hudMount, cfg: headToHead(), seat: 0, vsBots: true, botSkill: skill, seed: (Date.now() & 0xffff) });
+
+// ── 2-player DUAL-GOAL: you control two opposite goals on a square (mirrored movement); the bot player controls the other two ──
+$('goDual').onclick = () => launch({ canvas, hudMount, cfg: makeConfig({ N: 4, startStock: 7, radius: 10, timerMs: 180000, paddle: true, paddleStun: true, seatGroups: [0, 1, 0, 1] }), controlSeats: [0, 2], vsBots: true, botSkill: skill, seed: (Date.now() & 0xffff) });
+
+// ── RANDOM TABLE: a seeded procedural furniture layout (symmetric + in-zone) on the chosen player count — replayability ──
+$('goRandom').onclick = () => { const cfg = randomMatch({ N: players, startStock: 7, radius: 10, timerMs: 180000, paddle: true, paddleStun: true }); launch({ canvas, hudMount, cfg, seat: 0, vsBots: true, botSkill: skill, seed: (cfg.seed & 0xffff) }); };
+
+// ── host online ──
+$('goHost').onclick = async () => {
+  show('lobby'); $('lobbyRole').textContent = 'hosting'; $('waitMsg').classList.add('hide'); $('startBtn').classList.remove('hide');
+  net = makeNetClient(socketFactory()(), { create: true, cfg: { N: players, startStock: 7, radius: 10, timerMs: 180000, paddle: true, paddleStun: true, fillEmptyWithBots: fillBots }, name: 'Host',
+    onRoster: (r) => { $('lobbyRoster').textContent = r.length + (r.length === 1 ? ' player' : ' players'); } });
+  const info = await net.connect();
+  $('lobbyCode').textContent = info.joinCode;
+  $('lobbyRoster').textContent = (net.roster.length || 1) + ' player(s)';
+};
+$('startBtn').onclick = async () => { await net.start(); launch({ canvas, hudMount, net }); };
+
+// ── join online ──
+$('goJoinOpen').onclick = () => show('joinCard');
+$('joinBack').onclick = () => show('home');
+$('lobbyBack').onclick = () => { if (net) { net.close(); net = null; } show('home'); };
+$('joinBtn').onclick = async () => {
+  const code = ($('codeInput').value || '').trim().toUpperCase(); if (code.length < 3) return;
+  show('lobby'); $('lobbyRole').textContent = 'joined — ' + code; $('lobbyCode').textContent = code; $('startBtn').classList.add('hide'); $('waitMsg').classList.remove('hide');
+  net = makeNetClient(socketFactory()(), { joinCode: code, name: 'Player',
+    onRoster: (r) => { $('lobbyRoster').textContent = r.length + ' players'; },
+    onStart: () => { launch({ canvas, hudMount, net }); } });
+  try { await net.connect(); } catch (e) { $('lobbyRole').textContent = 'join failed: ' + e.message; }
+};
+
+// harness entry points
+window.__launchLocal = () => $('goLocal').onclick();
+window.__launchDual = () => $('goDual').onclick();
+window.__launchPinball = () => $('goPinball').onclick();
+window.__launchRandom = () => $('goRandom').onclick();
+window.__headToHead = headToHead;
+window.__randomMatch = randomMatch;
+window.__sfactory = socketFactory;
+window.__mk = { makeNetClient, makeClient, makeEmulator, makeConfig, THREE, cfgNow };
+</script>
+</body>
+</html>

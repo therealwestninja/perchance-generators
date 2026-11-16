@@ -1,0 +1,7 @@
+$meta
+  title = Marble Arena
+  description = Flick-battle marbles across a domed arena — land yours in the other goals, first to empty wins. Mobile-first 3D.
+  tags = game, multiplayer, 3d, arcade, marbles
+
+// Phase 2 multiplayer (server-plugin). Phase 1 (vs bots) needs nothing here.
+createServerSocket = {import:server-plugin}

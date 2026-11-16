@@ -1,0 +1,366 @@
+// marble-arena/src/render.mjs — the 3D presentation (SPEC §6). THREE is INJECTED (esm.sh in the browser; a stub in node),
+// so this module stays pure w.r.t. the page and the sim. It draws the dome floor, walls with goal gaps, glowing goal pockets,
+// owner-colored InstancedMesh marbles, and a seat-rotated tilted camera — then update(snapshot) each frame. Juice (particles,
+// shake, capture flash) is the vendored juice3d.mjs, driven from capture/bounce events.
+//
+// Coordinate mapping: sim plane (x,y) → world (x, height, y); world +Y is up. The whole arena sits in a `root` group that we
+// rotate so the local seat's goal faces the camera (bottom of screen) — the sim is seat-agnostic (SPEC §3).
+
+import { domeHeight } from "../engine/geometry.mjs";
+import { SEAT_COLORS } from "../engine/config.mjs";
+import { makeJuice3d } from "../vendor/juice3d.mjs";
+import { makeBallField } from "./ballbillboard.mjs";
+
+const DOME_H = 1.1;   // visual dome height (world units) — the floor mound; purely cosmetic, sim uses its own k_dome
+
+export function makeRenderer(THREE, opts) {
+  const o = opts || {};
+  const canvas = o.canvas, arena = o.arena, cfg = o.cfg;
+  const seat = o.seat == null ? 0 : o.seat;
+  const closedSet = new Set(cfg.closedSeats || []);        // walled goals: full-edge wall, no pocket, no paddle
+  const R = arena.radius;
+  const hAt = (r) => domeHeight(arena, r) * DOME_H;              // world height of the floor at sim-radius r
+  // perf levers (mobile): ballStyle "billboard" (2 instanced billboards/ball, default) vs "sphere" (lit mesh); minFx scales
+  // texture sizes + segment counts down; maxDpr clamps the device pixel ratio (both codebases cap at 2, phones want 1.5).
+  const ballStyle = o.ballStyle || "billboard";
+  const minFx = !!o.minFx;
+  const maxDpr = o.maxDpr || 2;
+
+  const renderer = new THREE.WebGLRenderer({ canvas, antialias: !minFx, alpha: false });
+  renderer.setPixelRatio(Math.min(maxDpr, (typeof devicePixelRatio !== "undefined" ? devicePixelRatio : 1)));
+  renderer.shadowMap.enabled = false;
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x0a0e18);
+  if (THREE.Fog) scene.fog = new THREE.Fog(0x0a0e18, R * 2.4, R * 5.2);
+
+  // camera — gentle perspective, tilted 3/4 top-down, auto-framed to the arena
+  const camera = new THREE.PerspectiveCamera(46, 1, 0.1, 400);
+  // frame by seat count (mined from Pummel Party Pong: more players → raise + pull the camera back for more field).
+  // N=2 is the LONGEST arena (tall head-to-head lozenge) despite fewest seats, so pull back + top-down to fit the whole table.
+  const camState = arena.N === 2
+    ? { dist: R * 2.7, height: R * 2.9, lookY: 0 }
+    : { dist: R * (2.1 + arena.N * 0.10), height: R * (1.7 + arena.N * 0.12), lookY: 0 };
+
+  // the rotatable arena root — we spin THIS so the local seat sits at the bottom of the screen
+  const root = new THREE.Group();
+  scene.add(root);
+  // local seat's goal faces outward at seat.edgeAngle; we want it pointing toward the camera (−Z in view). Rotate about Y.
+  const myAngle = arena.seats[seat] ? arena.seats[seat].edgeAngle : 0;
+  root.rotation.y = -(Math.PI / 2 - myAngle);   // bring the seat's outward direction to world −Z (screen bottom/front)
+
+  // lights
+  scene.add(new THREE.AmbientLight(0x6677aa, 0.7));
+  const key = new THREE.DirectionalLight(0xffffff, 0.95); key.position.set(R * 0.6, R * 2.0, R * 0.8); scene.add(key);
+  const rim = new THREE.DirectionalLight(0x88aaff, 0.4); rim.position.set(-R, R, -R); scene.add(rim);
+
+  // ── floor: a radial dome mesh clipped to the arena polygon, with a soft radial gradient ──
+  buildFloor();
+  buildWalls();
+  const pockets = buildGoalPockets();
+
+  // ── goalie paddles (cfg.paddle): one bar per seat, sitting at its goal line, owner-colored ──
+  const paddles = cfg.paddle ? buildPaddles() : [];
+  function buildPaddles() {
+    const out = [];
+    for (const s of arena.seats) {
+      if (closedSet.has(s.index)) continue;   // closed seats have no paddle
+      const g = s.edge.goal; const color = SEAT_COLORS[s.index % SEAT_COLORS.length];
+      const len = (cfg.paddleHalfLenFrac * 2) * g.width;
+      const geo = new THREE.BoxGeometry(len, 0.55, 0.3);
+      const mat = new THREE.MeshStandardMaterial({ color, metalness: 0.4, roughness: 0.35, emissive: new THREE.Color(color).multiplyScalar(s.index === seat ? 0.5 : 0.22) });
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.rotation.y = -Math.atan2(g.dir.y, g.dir.x);
+      root.add(mesh); out.push({ mesh, seat: s.index, g });
+    }
+    return out;
+  }
+
+  // ── pinball furniture: data-driven from cfg.obstacles (mines/pinball-elements.md), BATCHED by type into InstancedMeshes
+  // so a whole random/head-to-head table is a handful of draw calls instead of one per peg. Authentic proportions in BALL
+  // DIAMETERS (BD = 2·marbleRadius); see mines/pinball-model-geometry.md. Spinners spin each frame; targets drop (hide) on hit.
+  const spinnerMeshes = [];      // individual (animated about X each frame)
+  const targetDrops = [];        // { inst:InstancedMesh, idx, base:Matrix4, o, shown }
+  const instancedTypes = [];     // { inst, geoDispose[] } — kept for disposal
+  const BD = cfg.marbleRadius * 2;
+  const _om = new THREE.Matrix4(), _oe = new THREE.Euler(), _oq = new THREE.Quaternion(), _op = new THREE.Vector3(), _os = new THREE.Vector3();
+  const ZERO = new THREE.Vector3(0, 0, 0);
+  if (Array.isArray(cfg.obstacles)) buildObstacles();
+  function mkInst(geo, mat, count) { const m = new THREE.InstancedMesh(geo, mat, count); m.instanceMatrix.setUsage(THREE.StaticDrawUsage); m.frustumCulled = false; root.add(m); instancedTypes.push(m); return m; }
+  function compose(x, y, z, sx, sy, sz, ry, rx) { _op.set(x, y, z); _oe.set(rx || 0, ry || 0, 0); _oq.setFromEuler(_oe); _os.set(sx, sy, sz); _om.compose(_op, _oq, _os); return _om; }
+  function buildObstacles() {
+    const by = new Map();
+    for (const o of cfg.obstacles) { if (!o) continue; const t = o.type || "bumper"; (by.get(t) || by.set(t, []).get(t)).push(o); }
+    for (const [type, list] of by) {
+      if (type === "spinner") { for (const o of list) buildSpinner(o); continue; }
+      if (type === "slingshot" || type === "rail") { buildSegments(type, list); continue; }
+      if (type === "bumper") { buildBumpers(list); continue; }
+      if (type === "post") { buildPosts(list); continue; }
+      buildTargets(type, list);   // target / drop / anything upright-plate
+    }
+  }
+  function buildBumpers(list) {
+    const capMat = new THREE.MeshStandardMaterial({ color: 0xffd35c, metalness: 0.5, roughness: 0.3, emissive: new THREE.Color(0xffd35c).multiplyScalar(0.3) });
+    const skirtMat = new THREE.MeshStandardMaterial({ color: 0xcc9a3a, metalness: 0.4, roughness: 0.5 });
+    // unit cylinders (radius 1, height 1) scaled per instance → one geometry each, two draw calls for ALL bumpers
+    const capGeo = new THREE.CylinderGeometry(1.25, 0.85, 1, 20), skirtGeo = new THREE.CylinderGeometry(0.78, 0.95, 1, 20);
+    const caps = mkInst(capGeo, capMat, list.length), skirts = mkInst(skirtGeo, skirtMat, list.length);
+    list.forEach((o, i) => { const r = o.r || 0.8, fy = hAt(Math.hypot(o.x, o.y));
+      skirts.setMatrixAt(i, compose(o.x, fy + 0.05 + BD * 0.2, o.y, r, BD * 0.4, r, 0, 0));
+      caps.setMatrixAt(i, compose(o.x, fy + 0.05 + BD * 0.55, o.y, r, BD * 0.5, r, 0, 0)); });
+    caps.instanceMatrix.needsUpdate = true; skirts.instanceMatrix.needsUpdate = true;
+  }
+  function buildPosts(list) {
+    const geo = new THREE.CylinderGeometry(1, 1, 1, 12);
+    const inst = mkInst(geo, new THREE.MeshStandardMaterial({ color: 0x9aa7bd, metalness: 0.75, roughness: 0.3 }), list.length);
+    list.forEach((o, i) => { const fy = hAt(Math.hypot(o.x, o.y)); inst.setMatrixAt(i, compose(o.x, fy + BD * 0.5, o.y, BD * 0.23, BD * 1.0, BD * 0.23, 0, 0)); });
+    inst.instanceMatrix.needsUpdate = true;
+  }
+  function buildTargets(type, list) {
+    const col = type === "target" ? 0xff5252 : 0xffffff;
+    const geo = new THREE.BoxGeometry(BD * 0.75, BD * 0.95, BD * 0.12);   // upright plate, scaled 1× (uniform size)
+    const inst = mkInst(geo, new THREE.MeshStandardMaterial({ color: col, metalness: 0.3, roughness: 0.5, emissive: new THREE.Color(col).multiplyScalar(0.3) }), list.length);
+    list.forEach((o, i) => { const fy = hAt(Math.hypot(o.x, o.y));
+      const base = compose(o.x, fy + BD * 0.5, o.y, 1, 1, 1, Math.atan2(-o.x, -o.y), -0.21).clone();   // face centre, lean back
+      inst.setMatrixAt(i, base); targetDrops.push({ inst, idx: i, base, o, shown: true }); });
+    inst.instanceMatrix.needsUpdate = true;
+  }
+  function buildSegments(type, list) {
+    const col = type === "slingshot" ? 0xff6ec7 : 0x8899bb;
+    const geo = new THREE.BoxGeometry(1, 0.6, 0.3);   // unit-length box, scaled along X to the segment length
+    const inst = mkInst(geo, new THREE.MeshStandardMaterial({ color: col, metalness: 0.3, roughness: 0.5, emissive: new THREE.Color(col).multiplyScalar(0.2) }), list.length);
+    list.forEach((o, i) => { const ax = o.a.x, ay = o.a.y, bx = o.b.x, by = o.b.y; const len = Math.hypot(bx - ax, by - ay) || 0.1;
+      const mx = (ax + bx) / 2, my = (ay + by) / 2; inst.setMatrixAt(i, compose(mx, hAt(Math.hypot(mx, my)) + 0.35, my, len, 1, 1, -Math.atan2(by - ay, bx - ax), 0)); });
+    inst.instanceMatrix.needsUpdate = true;
+  }
+  function buildSpinner(o) {
+    const r = o.r || 0.8, fy = hAt(Math.hypot(o.x, o.y));
+    const blade = new THREE.Mesh(new THREE.BoxGeometry(r * 2.4, r * 1.9, 0.06), new THREE.MeshStandardMaterial({ color: 0x4fe3ff, metalness: 0.4, roughness: 0.3, emissive: new THREE.Color(0x4fe3ff).multiplyScalar(0.4), side: THREE.DoubleSide }));
+    const g = new THREE.Group(); g.add(blade); g.position.set(o.x, fy + r * 1.1, o.y); root.add(g); spinnerMeshes.push({ mesh: g, o });
+  }
+
+  // ── marbles: the steel balls. Default = a BILLBOARD field (2 instanced billboards per ball: a ground shadow + a camera-facing
+  // chrome disc with a per-owner-color reflection smear — ballbillboard.mjs). ballStyle:"sphere" keeps the old lit-sphere
+  // InstancedMesh (heavier, but a true 3D sphere). Both are one-or-two draw calls for every ball on the table.
+  const MAX_M = Math.max(16, (arena.N * cfg.startStock) + 8);
+  const _m4 = new THREE.Matrix4(), _q = new THREE.Quaternion(), _s = new THREE.Vector3(1, 1, 1), _v = new THREE.Vector3(), _c = new THREE.Color();
+  const idToInstance = new Map();
+  let field = null, marbles = null;
+  if (ballStyle === "sphere") {
+    const marbleGeo = new THREE.SphereGeometry(cfg.marbleRadius, minFx ? 12 : 20, minFx ? 8 : 14);
+    const marbleMat = new THREE.MeshStandardMaterial({ metalness: 0.35, roughness: 0.25, envMapIntensity: 1 });
+    // HDR glow: add each instance's owner color (vColor) to emissive so marbles self-light on the dark floor; flash pushes →white.
+    marbleMat.onBeforeCompile = (shader) => { shader.fragmentShader = shader.fragmentShader.replace(
+      "#include <emissivemap_fragment>",
+      "#include <emissivemap_fragment>\n#ifdef USE_INSTANCING_COLOR\n totalEmissiveRadiance += vColor.rgb * 0.7;\n#endif"); };
+    marbles = new THREE.InstancedMesh(marbleGeo, marbleMat, MAX_M);
+    marbles.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    if (THREE.InstancedBufferAttribute) marbles.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(MAX_M * 3), 3);
+    root.add(marbles);
+  } else {
+    field = makeBallField(THREE, { max: MAX_M, radius: cfg.marbleRadius, minFx });
+    root.add(field.shadow); root.add(field.ball);
+  }
+
+  // ── aim guide: a dotted trajectory arc shown while dragging ──
+  const aimDots = [];
+  { const g = new THREE.SphereGeometry(cfg.marbleRadius * 0.3, 6, 6); const m = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.6 });
+    for (let i = 0; i < 14; i++) { const d = new THREE.Mesh(g, m.clone()); d.visible = false; root.add(d); aimDots.push(d); } }
+
+  // ── juice: particle bursts + camera shake + per-target flash, all over one pooled Points cloud ──
+  const juice = makeJuice3d(THREE, { scene: root, seed: 0xBEE });
+
+  function buildFloor() {
+    // concentric rings fanned into triangles; z displaced by the dome; vertex-colored gradient
+    const RINGS = 20, SEG = Math.max(24, arena.N * 8);
+    const pos = [], col = [], idx = [];
+    const cTop = new THREE.Color(0x24314f), cRim = new THREE.Color(0x121a2e);
+    pos.push(0, hAt(0), 0); col.push(cTop.r, cTop.g, cTop.b);
+    for (let ri = 1; ri <= RINGS; ri++) {
+      const rr = (ri / RINGS) * R * 1.02;
+      for (let si = 0; si < SEG; si++) {
+        const a = (si / SEG) * Math.PI * 2; const x = Math.cos(a) * rr, y = Math.sin(a) * rr;
+        pos.push(x, hAt(rr), y);
+        const t = ri / RINGS; const cc = cTop.clone().lerp(cRim, t * t); col.push(cc.r, cc.g, cc.b);
+      }
+    }
+    const ringStart = (ri) => (ri === 0 ? 0 : 1 + (ri - 1) * SEG);
+    for (let si = 0; si < SEG; si++) { const a = 1 + si, b = 1 + ((si + 1) % SEG); idx.push(0, a, b); }
+    for (let ri = 1; ri < RINGS; ri++) { const s0 = ringStart(ri), s1 = ringStart(ri + 1);
+      for (let si = 0; si < SEG; si++) { const a = s0 + si, b = s0 + (si + 1) % SEG, c = s1 + si, d = s1 + (si + 1) % SEG; idx.push(a, c, b, b, c, d); } }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+    geo.setAttribute("color", new THREE.Float32BufferAttribute(col, 3));
+    geo.setIndex(idx); geo.computeVertexNormals();
+    const mat = new THREE.MeshStandardMaterial({ vertexColors: true, metalness: 0.1, roughness: 0.85, flatShading: false });
+    const floor = new THREE.Mesh(geo, mat); root.add(floor);
+  }
+
+  function wallSeg(a, b, color, hgt) {
+    const dx = b.x - a.x, dy = b.y - a.y; const len = Math.hypot(dx, dy) || 0.001;
+    const geo = new THREE.BoxGeometry(len, hgt, 0.35);
+    const mat = new THREE.MeshStandardMaterial({ color, metalness: 0.2, roughness: 0.6, emissive: new THREE.Color(color).multiplyScalar(0.12) });
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.position.set((a.x + b.x) / 2, hgt / 2 + hAt(R) - 0.05, (a.y + b.y) / 2);
+    mesh.rotation.y = -Math.atan2(dy, dx);
+    root.add(mesh); return mesh;
+  }
+  function buildWalls() {
+    for (const e of arena.edges) {
+      const open = e.owner >= 0 && !closedSet.has(e.owner);
+      const color = open ? SEAT_COLORS[e.owner % SEAT_COLORS.length] : 0x39456b;
+      const segs = open ? e.walls : [{ a: e.a, b: e.b }];   // closed/non-goal edges are solid full-edge walls
+      for (const w of segs) wallSeg(w.a, w.b, color, 1.0);
+    }
+  }
+  function buildGoalPockets() {
+    const out = [];
+    for (const e of arena.edges) {
+      if (e.owner < 0 || closedSet.has(e.owner)) continue;
+      const g = e.goal; const color = SEAT_COLORS[e.owner % SEAT_COLORS.length];
+      const geo = new THREE.BoxGeometry(g.width, 0.08, cfg.captureBandDepth * 1.6);
+      const mat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.55 });
+      const mesh = new THREE.Mesh(geo, mat);
+      const cx = g.center.x + g.outward.x * cfg.captureBandDepth * 0.6, cy = g.center.y + g.outward.y * cfg.captureBandDepth * 0.6;
+      mesh.position.set(cx, hAt(R) + 0.02, cy);
+      mesh.rotation.y = -Math.atan2(g.outward.y, g.outward.x) + Math.PI / 2;
+      mesh.userData.base = 0.45; root.add(mesh); out.push({ mesh, seat: e.owner });
+    }
+    return out;
+  }
+
+  // frame loop input
+  function update(snap, dtMs) {
+    // marbles
+    let n = 0;
+    const seen = new Set();
+    for (const m of snap.marbles) {
+      const r = Math.hypot(m.x, m.y);
+      const inst = n++;
+      idToInstance.set(m.id, inst); seen.add(m.id);
+      const fx = juice.targetFx ? juice.targetFx("m" + m.id) : null;
+      const lift = (m.state === 2 ? 0.3 : 0);  // captured marbles hop a touch
+      const yFloor = hAt(r), yTop = yFloor + cfg.marbleRadius + lift;
+      const flash = (fx && fx.flash && fx.flash.amt > 0) ? fx.flash.amt : 0;
+      if (field) {
+        const sc = fx && fx.scale ? Math.max(fx.scale.x, fx.scale.y) : 1;      // billboards are uniform-scaled
+        field.setInstance(inst, m.x, yTop, yFloor, m.y, sc, SEAT_COLORS[m.owner % SEAT_COLORS.length], flash);
+      } else {
+        _v.set(m.x, yTop, m.y);
+        const sc = fx && fx.scale ? fx.scale : { x: 1, y: 1, z: 1 };
+        _s.set(sc.x, sc.y, sc.z);
+        _m4.compose(_v, _q, _s); marbles.setMatrixAt(inst, _m4);
+        _c.setHex(SEAT_COLORS[m.owner % SEAT_COLORS.length]);
+        if (flash > 0) _c.lerp(new THREE.Color(0xffffff), flash);
+        if (marbles.instanceColor) marbles.setColorAt(inst, _c);
+      }
+    }
+    if (field) field.commit(n);
+    else { marbles.count = n; marbles.instanceMatrix.needsUpdate = true; if (marbles.instanceColor) marbles.instanceColor.needsUpdate = true; }
+
+    // position goalie paddles from the snapshot (tangent offset along each edge, inset inside the goal line)
+    if (snap.paddles) {
+      for (const p of paddles) {
+        const pos = snap.paddles[p.seat] || 0; const g = p.g;
+        const cx = g.center.x + g.outward.x * (-cfg.paddleInset) + g.dir.x * pos;
+        const cy = g.center.y + g.outward.y * (-cfg.paddleInset) + g.dir.y * pos;
+        p.mesh.position.set(cx, hAt(arena.radius) + 0.28, cy);
+        // knocked-out goalie (Penguin Wars stun): tip the bar over + dim it so it reads as "down"
+        const stun = snap.stunned && snap.stunned[p.seat];
+        p.mesh.rotation.z = stun ? 1.1 : 0;
+        if (p.mesh.material.emissive) p.mesh.material.emissive.setHex(SEAT_COLORS[p.seat % SEAT_COLORS.length]).multiplyScalar(stun ? 0.05 : (p.seat === seat ? 0.5 : 0.22));
+      }
+    }
+
+    // pinball furniture: spin the spinners (about the HORIZONTAL lane axle), hide dropped targets (instanced → scale to 0)
+    for (const sm of spinnerMeshes) sm.mesh.rotation.x += dtMs * 0.004;
+    for (const td of targetDrops) {
+      const wantShown = !td.o._dropped;
+      if (wantShown !== td.shown) {
+        td.shown = wantShown;
+        if (wantShown) td.inst.setMatrixAt(td.idx, td.base);
+        else { _m4.compose(ZERO, _q, ZERO); td.inst.setMatrixAt(td.idx, _m4); }
+        td.inst.instanceMatrix.needsUpdate = true;
+      }
+    }
+
+    // pulse goal pockets by how full that seat is (more marbles = brighter danger)
+    for (const p of pockets) { const owned = snap.counts[p.seat] || 0; p.mesh.material.opacity = 0.3 + Math.min(0.5, owned * 0.06) + Math.sin(snap.t * 0.004 + p.seat) * 0.08; }
+
+    // juice particles + trauma² camera shake
+    const dts = dtMs / 1000;
+    juice.tick(dts);
+    const off = juice.camOffset ? juice.camOffset() : { x: 0, y: 0, z: 0 };
+    trauma = Math.max(0, trauma - 1.3 * dts);
+    const ta = trauma * trauma, tt = (snap.t || 0) * 0.03, mo = R * 0.05;
+    const sx = Math.sin(tt * 1.7) * ta * mo, sz = Math.sin(tt * 2.3 + 1.7) * ta * mo, sy = Math.sin(tt * 3.1) * ta * mo * 0.5;
+    camera.position.set(off.x + sx, camState.height + off.y + sy, camState.dist + off.z + sz);
+    camera.lookAt(0, camState.lookY, 0);
+  }
+
+  const hexs = (n) => "#" + (n >>> 0).toString(16).padStart(6, "0").slice(-6);
+
+  // ── trauma-based camera shake (Pummel Party CameraShake): one trauma scalar, shake ∝ trauma², linear decay. Small knocks stay
+  // subtle, big ones punch. Replaces per-call magnitude stacking; juice3d still does the particle bursts/flashes. ──
+  let trauma = 0;
+  const addTrauma = (a) => { trauma = Math.min(1, trauma + a); };
+
+  // spawn FX from a sim capture/bounce event (called by the client)
+  function onEvent(e) {
+    if (e.type === "capture") {
+      const color = hexs(SEAT_COLORS[e.to % SEAT_COLORS.length]);
+      const yy = hAt(Math.hypot(e.x, e.y)) + 0.3;
+      juice.burst(e.x, yy, e.y, { n: 24, color, speed: 7, life: 0.7, gravity: -5 });
+      addTrauma(0.4);
+      juice.flashTarget("m" + e.id, { color: "#ffffff", hold: 0.06, fade: 0.3 });
+    } else if (e.type === "stun") {
+      juice.burst(e.x, hAt(Math.hypot(e.x, e.y)) + 0.3, e.y, { n: 20, color: "#fff2a8", speed: 7, life: 0.6, gravity: -4 });
+      addTrauma(e.seat === seat ? 0.6 : 0.3);
+    } else if (e.type === "paddle") {
+      const color = hexs(SEAT_COLORS[e.seat % SEAT_COLORS.length]);
+      juice.burst(e.x, hAt(Math.hypot(e.x, e.y)) + 0.25, e.y, { n: 10, color, speed: 5, life: 0.4, gravity: -5 });
+      if (e.seat === seat) addTrauma(0.22);
+    } else if (e.type === "bumper") {
+      juice.burst(e.x, hAt(Math.hypot(e.x, e.y)) + 0.3, e.y, { n: 14, color: "#ffd35c", speed: 6, life: 0.4, gravity: -5 });
+      addTrauma(0.18);
+    } else if (e.type === "slingshot") {
+      juice.burst(e.x, hAt(Math.hypot(e.x, e.y)) + 0.3, e.y, { n: 14, color: "#ff6ec7", speed: 7, life: 0.4, gravity: -5 });
+      addTrauma(0.16);
+    } else if (e.type === "spinner") {
+      juice.burst(e.x, hAt(Math.hypot(e.x, e.y)) + 0.25, e.y, { n: 6, color: "#4fe3ff", speed: 3, life: 0.3, gravity: -3 });
+    } else if (e.type === "target") {
+      juice.burst(e.x, hAt(Math.hypot(e.x, e.y)) + 0.3, e.y, { n: 12, color: "#ff5252", speed: 5, life: 0.4, gravity: -5 });
+      addTrauma(0.12);
+    } else if (e.type === "post") {
+      juice.burst(e.x, hAt(Math.hypot(e.x, e.y)) + 0.2, e.y, { n: 4, color: "#cfe0ff", speed: 3, life: 0.2, gravity: -4 });
+    } else if (e.type === "bounce") {
+      juice.burst(e.x, hAt(Math.hypot(e.x, e.y)) + 0.2, e.y, { n: 4, color: "#ffffff", speed: 3, life: 0.22, gravity: -4 });
+    } else if (e.type === "win") {
+      addTrauma(0.95);
+    }
+  }
+
+  function showAim(path) {
+    for (let i = 0; i < aimDots.length; i++) {
+      const p = path && path[i];
+      aimDots[i].visible = !!p;
+      if (p) { const r = Math.hypot(p.x, p.y); aimDots[i].position.set(p.x, hAt(r) + cfg.marbleRadius + 0.05, p.y); aimDots[i].material.opacity = 0.6 * (1 - i / aimDots.length); }
+    }
+  }
+
+  function resize(w, hgt) { renderer.setSize(w, hgt, false); camera.aspect = w / hgt; camera.updateProjectionMatrix(); }
+  function render() { renderer.render(scene, camera); }
+
+  return { scene, camera, renderer, root, update, onEvent, showAim, resize, render, juice, idToInstance,
+    // map a screen ray to the sim plane (for picking a marble to flick) — returns sim {x,y} on the floor
+    screenToSim(nx, ny) {
+      const ray = new THREE.Raycaster();
+      ray.setFromCamera({ x: nx, y: ny }, camera);
+      // intersect the y = hAt(0) plane approximately (use mid-height); good enough for pick
+      const plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -(hAt(R) + cfg.marbleRadius));
+      const hit = new THREE.Vector3();
+      if (!ray.ray.intersectPlane(plane, hit)) return null;
+      // undo root rotation to get sim coords
+      const inv = root.rotation.y; const cs = Math.cos(-inv), sn = Math.sin(-inv);
+      return { x: hit.x * cs - hit.z * sn, y: hit.x * sn + hit.z * cs };
+    } };
+}

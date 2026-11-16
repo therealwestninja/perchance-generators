@@ -1,0 +1,87 @@
+<!-- marble-arena-server.txt — Phase 2 server-plugin block (SPEC §5). PASTE THIS into the HTML panel ALONGSIDE the game's
+     <script type="module"> once Phase 1 (vs bots) is shipped and the §5.3 self-tick question is answered on perchance.org.
+
+     ⚠ BLOCKER to resolve FIRST (SPEC §5.3 / §12.1): can a text/x-server-plugin block run setInterval with NO inbound
+       messages? Paste the PROBE below into a throwaway generator, save, open one tab, and watch the log:
+         - if the counter keeps rising with the tab idle → self-tick works → AUTHORITY MODEL A (server self-ticks the sim).
+         - if it only rises when you send a message → AUTHORITY MODEL C (a host client drives a 30 Hz TICK rpc).
+       The sim stepping code is identical either way; only the clock source changes (that is the whole point of keeping
+       engine/sim.mjs clock-agnostic).
+
+     This file is a SKELETON: rooms/seats/relay + the two authority paths, with TODO markers where the authoritative sim
+     (a copy of engine/sim.mjs's fixedStep, packed to a binary MARBLE_STATE) is wired in. Do not ship it unverified. -->
+
+<script type="text/x-server-plugin">
+// ── §5.3 SELF-TICK PROBE (delete once answered) ──────────────────────────────
+// let __probe = 0; try { setInterval(() => { __probe++; }, 150); } catch (e) {}
+// self.rpc = self.rpc || {}; self.rpc.probe = () => "tick=" + __probe;   // client: await sock.rpc.probe()
+
+// ── rooms + players ──────────────────────────────────────────────────────────
+const matches = new Map();   // matchId -> { cfg, seats:[connId], roster, sim, started, hostId }
+const conns = new Map();     // conn.id -> { conn, matchId, seat, name }
+const code2match = new Map();
+
+function newId(p) { return p + Math.random().toString(36).slice(2, 8); }
+function broadcast(mId, bytesOrStr) { const m = matches.get(mId); if (!m) return; for (const cid of m.seats) { const info = conns.get(cid); if (info) try { info.conn.send(bytesOrStr); } catch (e) {} } }
+
+self.rpc = {
+  createMatch({ conn }, data) {
+    const cfg = (data && JSON.parse(data)) || {};
+    const matchId = newId("m_"), joinCode = newId("").slice(0, 4).toUpperCase();
+    // TODO Phase 2: sim = makeServerSim(cfg)  (a copy of engine/sim.mjs; keep stepping identical).
+    matches.set(matchId, { cfg, seats: [], roster: [], sim: null, started: false, hostId: conn.id, joinCode });
+    code2match.set(joinCode, matchId);
+    return JSON.stringify({ matchId, joinCode });
+  },
+  joinMatch({ conn }, data) {
+    const d = (data && JSON.parse(data)) || {};
+    const matchId = d.matchId || code2match.get((d.joinCode || "").toUpperCase());
+    const m = matches.get(matchId); if (!m) return JSON.stringify({ error: "no such match" });
+    const seat = m.seats.length;                 // TODO: team seating per SPEC §1 (teammates opposite)
+    m.seats.push(conn.id); m.roster.push({ seat, name: String(d.name || "P" + (seat + 1)) });
+    conns.set(conn.id, { conn, matchId, seat, name: d.name });
+    broadcast(matchId, JSON.stringify({ t: "MATCH_STATE", roster: m.roster, cfg: m.cfg }));
+    return JSON.stringify({ seatIndex: seat, N: m.cfg.N || m.seats.length, you: conn.id, roster: m.roster });
+  },
+  startMatch({ conn }) {
+    const info = conns.get(conn.id); if (!info) return "no"; const m = matches.get(info.matchId); if (!m) return "no";
+    if (conn.id !== m.hostId) return "not host";
+    m.started = true;
+    // TODO Phase 2: m.sim.seed(); broadcast MATCH_START (arena, seats, owners, tunables, rng seed).
+    // MODEL A: start a server tick loop here (if the probe said setInterval works):
+    //   m.timer = setInterval(() => { stepAndBroadcast(info.matchId); }, 1000/ (m.cfg.broadcastHz||25));
+    broadcast(info.matchId, JSON.stringify({ t: "MATCH_START", cfg: m.cfg }));
+    return "ok";
+  },
+  rejoin({ conn }, data) {
+    const d = (data && JSON.parse(data)) || {};
+    const m = matches.get(d.matchId); if (!m) return JSON.stringify({ error: "gone" });
+    // TODO Phase 2: return a full snapshot (m.sim.snapshot()) so the client resyncs after a socket drop.
+    return JSON.stringify({ resync: true, roster: m.roster, cfg: m.cfg });
+  },
+};
+
+self.onopen = ({ conn }) => { /* new socket; wait for joinMatch */ };
+
+self.onmessage = ({ conn, data }) => {
+  const info = conns.get(conn.id); if (!info) { try { conn.send("\u001F"); } catch (e) {} return; } // 0x1F REJOIN
+  const m = matches.get(info.matchId); if (!m || !m.started) return;
+  // hot path: binary FLICK (0x01). data is ArrayBuffer. TODO Phase 2:
+  //   const dv = new DataView(data); if (dv.getUint8(0) === 0x01) {
+  //     const marbleId = dv.getUint16(1), ix = dv.getFloat32(3), iy = dv.getFloat32(7);
+  //     m.sim.flick(info.seat, marbleId, ix, iy);           // server VALIDATES (yours? flickable? cooldown?)
+  //   }
+  // MODEL C: if the server cannot self-tick, the host's periodic TICK message steps the sim here:
+  //   if (dv.getUint8(0) === 0x04 && conn.id === m.hostId) stepAndBroadcast(info.matchId);
+};
+
+self.onclose = ({ conn }) => {
+  const info = conns.get(conn.id); if (!info) return;
+  const m = matches.get(info.matchId);
+  if (m) { m.seats = m.seats.filter((id) => id !== conn.id); broadcast(info.matchId, JSON.stringify({ t: "LEFT", seat: info.seat })); if (!m.seats.length) { if (m.timer) clearInterval(m.timer); matches.delete(info.matchId); code2match.delete(m.joinCode); } }
+  conns.delete(conn.id);
+};
+
+// function stepAndBroadcast(mId){ const m=matches.get(mId); if(!m||!m.sim) return; const ev=m.sim.step(1000/(m.cfg.broadcastHz||25));
+//   /* pack MARBLE_STATE (0x11) + CAPTURE (0x12) + COUNTS (0x13) + MATCH_OVER (0x14) per SPEC §5.5 and broadcast */ }
+</script>

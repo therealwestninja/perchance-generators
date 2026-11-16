@@ -1,0 +1,35 @@
+// marble-arena/tests/run.mjs — run every engine/vendor module's guarded self-test (headless, no browser, no Perchance).
+// `node tests/run.mjs`. Exit non-zero if any suite fails. The 3D render/input/hud/client layers are proven in a real browser
+// (see tests/README.md) because they need WebGL + a DOM; everything deterministic + authoritative is proven right here.
+
+import { spawnSync } from "child_process";
+import path from "path";
+import url from "url";
+
+const DIR = path.dirname(url.fileURLToPath(import.meta.url));
+const ROOT = path.join(DIR, "..");
+const SUITES = [
+  "engine/config.mjs",
+  "engine/geometry.mjs",
+  "engine/sim.mjs",
+  "engine/bots.mjs",
+  "engine/presets.mjs",
+  "engine/procgen.mjs",
+  "src/ballbillboard.mjs",
+  "vendor/ease.mjs",
+  "vendor/juice3d.mjs",
+  "net/protocol.mjs",
+  "net/emulator.mjs",
+  "net/nettest.mjs",
+];
+
+let fails = 0;
+for (const s of SUITES) {
+  const r = spawnSync(process.execPath, [path.join(ROOT, s)], { encoding: "utf8" });
+  const out = (r.stdout || "") + (r.stderr || "");
+  const pass = r.status === 0 && /PASSED/.test(out);
+  if (!pass) { fails++; console.log("✗ " + s + "\n" + out.trim()); }
+  else console.log("✓ " + s + " — " + (out.trim().split("\n").pop() || "").slice(0, 110));
+}
+console.log(fails ? ("\n" + fails + " SUITE(S) FAILED") : "\nALL ENGINE SUITES PASSED (" + SUITES.length + ")");
+process.exit(fails ? 1 : 0);

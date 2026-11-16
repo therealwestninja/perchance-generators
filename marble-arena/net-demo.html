@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover" />
+<title>Marble Arena — Net Demo</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #0a0e18; overflow: hidden; touch-action: none; }
+  #gl { width: 100%; height: 100%; display: block; }
+  #hud { position: absolute; inset: 0; }
+  #tag { position: absolute; top: 6px; left: 8px; color: #8ff; font: 12px system-ui; opacity: .8; z-index: 9; }
+</style>
+</head>
+<body>
+<canvas id="gl"></canvas>
+<div id="hud"></div>
+<div id="tag">net-demo: emulator + server + 2 clients (A rendered, B botted)</div>
+<script type="module">
+import * as THREE from 'https://esm.sh/three@0.180.0';
+import { makeEmulator } from './net/emulator.mjs';
+import { makeNetClient } from './net/netclient.mjs';
+import { makeClient } from './src/client.mjs';
+
+const canvas = document.getElementById('gl'), hudMount = document.getElementById('hud');
+const cfg = { N: 4, startStock: 6, radius: 10, flickCooldownMs: 150, broadcastHz: 25, timerMs: 120000 };
+
+// one in-page emulator hosts the authoritative server; two clients connect to it (this is the LOCAL test substrate —
+// on Perchance, root.createServerSocket() replaces the emulator and the server runs on-platform, shared across tabs).
+const emu = makeEmulator({ clock: 'manual' });
+const A = makeNetClient(emu.root.createServerSocket(), { create: true, cfg, name: 'You', now: () => emu.now() });
+
+let clientA = null;
+async function boot2() {
+  const ia = await A.connect();
+  // B joins A's match by id
+  const B2 = makeNetClient(emu.root.createServerSocket(), { matchId: ia.matchId, name: 'Rival', now: () => emu.now() });
+  await B2.connect();
+  await A.start();
+  clientA = makeClient(THREE, { canvas, hudMount, net: A });
+  // drive B with a simple flicker + advance the emulator clock; render A each step
+  window.__net = { emu, A, B: B2, clientA,
+    stepAll(dt) {
+      // B flicks an owned marble at a random opponent
+      if (B2.canFlick(B2.seat)) { const mine = B2.marbles.filter(m => m.owner === B2.seat && m.state === 0); if (mine.length) { const m = mine[0]; const opp = B2.arena.seats.filter(s => s.index !== B2.seat)[0]; const gx = opp.goalCenter.x - m.x, gy = opp.goalCenter.y - m.y, L = Math.hypot(gx, gy) || 1; B2.flick(B2.seat, m.id, gx / L * 24, gy / L * 24); } }
+      emu.advance(dt);        // server ticks → both clients get MARBLE_STATE
+      clientA.tick(dt);       // render A's view from the networked snapshot
+    } };
+}
+boot2();
+window.__play = boot2;
+</script>
+</body>
+</html>

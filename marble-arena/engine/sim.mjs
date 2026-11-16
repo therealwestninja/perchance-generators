@@ -1,0 +1,577 @@
+// marble-arena/engine/sim.mjs — the AUTHORITATIVE 2D marble simulation (SPEC §4). Pure/deterministic (injected rng),
+// node-testable headless. The renderer reads snapshots; multiplayer runs THIS same module server-side (SPEC §9 Phase 2).
+//
+// Clock-agnostic by design (RULE_O): step(dtMs) accumulates and runs fixed sub-steps at cfg.tickHz. Whether the clock is a
+// server setInterval (model A) or a host TICK rpc (model C) is the CALLER's choice — the stepping logic is identical, which
+// is what lets the §5.3 netcode question be answered without touching the sim.
+//
+// Marbles are conserved: total count never changes; a goal capture only moves `owner`. Win = a seat owns ZERO marbles.
+
+import { makeConfig, MARBLE } from "./config.mjs";
+import { buildArena, domeAccel } from "./geometry.mjs";
+
+function mulberry32(a) { return function () { a |= 0; a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
+
+// closest point on segment a→b to point p, plus the parametric t (clamped 0..1)
+function closestOnSeg(px, py, ax, ay, bx, by) {
+  const dx = bx - ax, dy = by - ay; const L2 = dx * dx + dy * dy || 1e-9;
+  let t = ((px - ax) * dx + (py - ay) * dy) / L2; if (t < 0) t = 0; else if (t > 1) t = 1;
+  return { x: ax + dx * t, y: ay + dy * t, t };
+}
+
+export function makeSim(cfgIn, opts) {
+  const cfg = makeConfig(cfgIn);
+  const o = opts || {};
+  const rng = typeof o.rng === "function" ? o.rng : mulberry32((o.seed >>> 0) || 0xA11CE);
+  const arena = buildArena(cfg);
+  const N = arena.N;
+  const h = 1 / cfg.tickHz;                  // fixed step seconds
+  const friction = cfg.k_friction;
+
+  const marbles = [];
+  let nextId = 1;
+  const seatCooldownUntil = new Array(N).fill(0);
+  let timeMs = 0;
+  let events = [];                           // {type:'capture'|'bounce'|'win', ...} drained each step by the caller for FX
+  let winner = null;                         // seat index once someone hits 0 (FFA)
+  let acc = 0;
+
+  // ── seat occupancy + grouping ──
+  const closedSet = new Set((cfg.closedSeats || []).filter((s) => s >= 0 && s < N));   // walled goals: no marbles, no capture, no win
+  const groups = (Array.isArray(cfg.seatGroups) && cfg.seatGroups.length === N) ? cfg.seatGroups.slice() : arena.seats.map((_, i) => i);
+  const activeGroups = [...new Set(groups.filter((_, seat) => !closedSet.has(seat)))];  // a group with ≥1 open seat can win
+  function groupCounts() { const per = counts(); const gc = {}; for (const g of activeGroups) gc[g] = 0; for (let s = 0; s < N; s++) if (!closedSet.has(s)) gc[groups[s]] += per[s]; return gc; }
+
+  // ── goalie paddles (opt-in, cfg.paddle). Per seat: pos (signed units along the edge from goal center), vel, input axis ──
+  const paddlePos = new Array(N).fill(0), paddleVel = new Array(N).fill(0), paddleInput = new Array(N).fill(0);
+  const paddleTarget = new Array(N).fill(null);   // when set, the paddle steers toward this tangential pos (touch "point to move")
+  const paddleStunUntil = new Array(N).fill(0);   // timeMs until which a struck paddle is knocked out (Penguin Wars stun)
+  const isStunned = (seat) => cfg.paddleStun && timeMs < paddleStunUntil[seat];
+  const paddleHalfLen = () => cfg.paddleHalfLenFrac * (cfg.goalWidthFrac * arena.seats[0].edge.length);
+  const paddleRange = () => cfg.paddleRangeFrac * (cfg.goalWidthFrac * arena.seats[0].edge.length);
+  // the paddle's current segment for a seat: a line of length 2·halfLen centered at goalCenter + tangent·pos, inset inside the goal
+  function paddleSeg(seat) {
+    const s = arena.seats[seat], g = s.edge.goal;
+    const tang = g.dir;                                    // along the edge
+    const inward = s.inward;
+    const cx = g.center.x + inward.x * cfg.paddleInset + tang.x * paddlePos[seat];
+    const cy = g.center.y + inward.y * cfg.paddleInset + tang.y * paddlePos[seat];
+    const hl = paddleHalfLen();
+    return { ax: cx - tang.x * hl, ay: cy - tang.y * hl, bx: cx + tang.x * hl, by: cy + tang.y * hl, tang, inward, vel: paddleVel[seat], seat, hl };
+  }
+
+  // place an inStock marble at the seat's launch zone, fanned out deterministically
+  function stockPos(seat, k) {
+    const s = arena.seats[seat];
+    const tang = { x: -s.inward.y, y: s.inward.x };        // along the edge
+    const spread = ((k % 7) - 3) * cfg.marbleRadius * 2.1; // a tidy row
+    const back = Math.floor(k / 7) * cfg.marbleRadius * 2.1;
+    return { x: s.launch.x + tang.x * spread - s.inward.x * back, y: s.launch.y + tang.y * spread - s.inward.y * back };
+  }
+
+  function seed() {
+    marbles.length = 0; nextId = 1;
+    for (let seat = 0; seat < N; seat++) {
+      if (closedSet.has(seat)) continue;                 // a closed (walled) seat owns no marbles
+      for (let k = 0; k < cfg.startStock; k++) {
+        const p = stockPos(seat, k);
+        marbles.push({ id: nextId++, owner: seat, x: p.x, y: p.y, vx: 0, vy: 0, state: MARBLE.inStock, settled: true, stockSlot: k, reserveAt: 0 });
+      }
+    }
+    timeMs = 0; winner = null; events = []; seatCooldownUntil.fill(0);
+    return api;
+  }
+
+  function byId(id) { for (const m of marbles) if (m.id === id) return m; return null; }
+
+  // Owned-marble count per seat (inStock + live + captured-in-transit all count as owned).
+  function counts() { const c = new Array(N).fill(0); for (const m of marbles) c[m.owner]++; return c; }
+
+  // Apply a validated flick. Returns true if accepted. impulse is a world-space velocity delta; clamped to maxFlickPower.
+  function flick(seat, marbleId, impX, impY) {
+    if (winner != null) return false;
+    const m = byId(marbleId);
+    if (!m || m.owner !== seat) return false;                       // not yours
+    if (!(m.state === MARBLE.inStock || (m.state === MARBLE.live && m.settled))) return false; // only stock or resting
+    if (timeMs < seatCooldownUntil[seat]) return false;             // cooldown
+    let ix = +impX || 0, iy = +impY || 0;
+    const mag = Math.hypot(ix, iy);
+    if (mag < 1e-4) return false;
+    const cap = cfg.maxFlickPower + (cfg.chargeBonusPower || 0);   // charged shots may exceed the normal clamp (Penguin Wars)
+    if (mag > cap) { const s = cap / mag; ix *= s; iy *= s; }
+    m.state = MARBLE.live; m.settled = false; m.vx = ix; m.vy = iy;
+    seatCooldownUntil[seat] = timeMs + cfg.flickCooldownMs;
+    return true;
+  }
+
+  // the seat whose edge the marble (x,y) is nearest to, by outward-facing angle — used for the out-of-bounds backstop
+  function nearestGoalOwner(x, y) {
+    const ang = Math.atan2(y, x); let best = -1, bestD = Infinity;
+    for (const s of arena.seats) { if (closedSet.has(s.index)) continue; let d = Math.abs(((ang - s.edgeAngle + Math.PI) % (Math.PI * 2)) - Math.PI); if (d < bestD) { bestD = d; best = s.index; } }
+    return best < 0 ? (arena.seats.find((s) => !closedSet.has(s.index)) || arena.seats[0]).index : best;
+  }
+
+  // one goal-capture check for a live marble at (x,y); returns the owning seat if captured, else -1
+  function captureCheck(m) {
+    for (const e of arena.edges) {
+      if (e.owner < 0 || e.owner === m.owner || closedSet.has(e.owner)) continue;   // own/closed goal never captures
+      const g = e.goal;
+      // signed outward distance from the goal line through the marble
+      const d = (m.x - g.center.x) * g.outward.x + (m.y - g.center.y) * g.outward.y;
+      if (d < 0 || d > cfg.captureBandDepth + cfg.marbleRadius) continue;
+      // projection onto the goal segment must lie within the mouth
+      const cp = closestOnSeg(m.x, m.y, g.a.x, g.a.y, g.b.x, g.b.y);
+      const lat = Math.hypot(m.x - cp.x, m.y - cp.y);
+      // lateral distance from the line vs. depth: inside the mouth if the closest point isn't a clamped endpoint far away
+      if (cp.t > 0.001 && cp.t < 0.999 && lat <= cfg.captureBandDepth + cfg.marbleRadius) return e.owner;
+    }
+    return -1;
+  }
+
+  // goalie-paddle deflection (cfg.paddle). If the marble (moving outward, toward a goal) overlaps a seat's paddle segment,
+  // redirect it: the deflect direction is the seat's INWARD normal rotated by (hit position along the paddle) × paddleDeflectDeg
+  // — the Pong/air-hockey "aim by where you hit" (mines/pummel-party-pong.md). Speed is preserved; a little paddle velocity is
+  // imparted. Returns true if it deflected (caller skips capture/walls this substep).
+  function paddleCollide(m) {
+    for (let seat = 0; seat < N; seat++) {
+      if (closedSet.has(seat)) continue;                              // closed seats have no paddle (their goal is a wall)
+      if (isStunned(seat)) continue;                                  // a knocked-out goalie can't deflect — the ball passes
+      const s = arena.seats[seat];
+      // only the paddle of a goal the marble is heading OUT through can intercept it
+      const vOut = m.vx * s.edge.goal.outward.x + m.vy * s.edge.goal.outward.y;
+      if (vOut <= 0) continue;
+      const seg = paddleSeg(seat);
+      const cp = closestOnSeg(m.x, m.y, seg.ax, seg.ay, seg.bx, seg.by);
+      const nx = m.x - cp.x, ny = m.y - cp.y; const dist = Math.hypot(nx, ny);
+      if (dist >= cfg.marbleRadius || dist <= 1e-9) continue;
+      // push the marble back toward the field (seat.inward points into the field) off the paddle's front face
+      const pen = cfg.marbleRadius - dist + 0.001;
+      m.x += seg.inward.x * pen; m.y += seg.inward.y * pen;
+      const hitParam = cp.t * 2 - 1;                                // -1 … 0(center) … +1 along the paddle
+      // deflect angle = hit position × max, plus a little jitter (breaks infinite deterministic rallies; ArcadePaddleBall)
+      const th = (hitParam * cfg.paddleDeflectDeg) * Math.PI / 180 + (rng() * 2 - 1) * cfg.paddleDeflectJitter;
+      const ix = seg.inward.x, iy = seg.inward.y;                   // inward normal (into the field) = deflection base dir
+      let dx = ix * Math.cos(th) - iy * Math.sin(th), dy = ix * Math.sin(th) + iy * Math.cos(th);
+      const sp = Math.hypot(m.vx, m.vy) || cfg.maxFlickPower * 0.4; // preserve speed
+      // a hard enough hit KNOCKS OUT this goalie for a beat (Penguin Wars) — this shot still deflects; follow-ups get through
+      if (cfg.paddleStun && sp >= cfg.paddleStunSpeed) { paddleStunUntil[seat] = timeMs + cfg.paddleStunMs; events.push({ type: "stun", seat, x: m.x, y: m.y }); }
+      m.vx = dx * sp + seg.tang.x * seg.vel * cfg.paddleImpart;
+      m.vy = dy * sp + seg.tang.y * seg.vel * cfg.paddleImpart;
+      events.push({ type: "paddle", id: m.id, seat, x: m.x, y: m.y });
+      return true;
+    }
+    return false;
+  }
+
+  // ── pinball furniture (SPEC §2, data-driven): the obstacle list. Bumper = a circle that reflects + kicks. New types (hazard,
+  // spinner, rail) slot into the same per-substep test. See mines/ball-arena-genre.md. ──
+  const obstacles = Array.isArray(cfg.obstacles) ? cfg.obstacles.filter((o) => o && (Number.isFinite(o.x) && Number.isFinite(o.y) || (o.a && o.b))) : [];
+  // reflect a marble off a collision normal (ux,uy) with an optional extra kick; returns true (blocked this substep)
+  function reflectKick(m, ux, uy, pen, kick, evType, oref) {
+    m.x += ux * pen; m.y += uy * pen;
+    const vn = m.vx * ux + m.vy * uy;
+    if (vn < 0) { const j = -(1 + cfg.marbleRestitution) * vn; m.vx += j * ux; m.vy += j * uy; }
+    if (kick) { m.vx += ux * kick; m.vy += uy * kick; }
+    m.settled = false; events.push({ type: evType, id: m.id, x: m.x, y: m.y });
+    if (oref && oref.drop) oref._dropped = true;   // a drop target falls after one hit
+    return true;
+  }
+  function collideObstacles(m) {
+    for (const o of obstacles) {
+      if (o._dropped) continue;
+      const type = o.type || "bumper";
+      if (type === "slingshot" || type === "rail") {                 // segment: reflect off the marble-side normal (+ kick)
+        const cp = closestOnSeg(m.x, m.y, o.a.x, o.a.y, o.b.x, o.b.y);
+        const nx = m.x - cp.x, ny = m.y - cp.y; const d = Math.hypot(nx, ny); if (d >= cfg.marbleRadius || d <= 1e-9) continue;
+        return reflectKick(m, nx / d, ny / d, cfg.marbleRadius - d, type === "slingshot" ? (o.kick == null ? 9 : o.kick) : 0, type, o);
+      }
+      // circle types
+      const r = o.r || 0.8; const nx = m.x - o.x, ny = m.y - o.y; const d = Math.hypot(nx, ny); const min = cfg.marbleRadius + r;
+      if (d >= min || d <= 1e-9) continue;
+      const ux = nx / d, uy = ny / d;
+      if (type === "spinner") {                                      // pass-through: add "english" + a little speed, score; no block
+        const tx = -uy, ty = ux; const spin = (o.boost == null ? 2 : o.boost);
+        m.vx += tx * spin * 0.04; m.vy += ty * spin * 0.04;          // tangential nudge
+        if (!m._spinCd || timeMs - m._spinCd > 250) { m._spinCd = timeMs; events.push({ type: "spinner", id: m.id, x: o.x, y: o.y }); }
+        continue;                                                     // don't reflect
+      }
+      const kick = type === "bumper" ? (o.kick == null ? 6 : o.kick) : 0;   // post/target: no kick; bumper: pop
+      return reflectKick(m, ux, uy, min - d, kick, type, o);
+    }
+    return false;
+  }
+
+  // resolve walls for one marble over a single (sub)step of length dt; integrates position with swept wall bounces
+  function moveAndWalls(m, dt) {
+    // dome + friction on velocity first (semi-implicit)
+    const r = Math.hypot(m.x, m.y) || 1e-6;
+    const a = domeAccel(arena, r, cfg.k_dome);
+    m.vx += (m.x / r) * a * dt; m.vy += (m.y / r) * a * dt;
+    const fr = Math.max(0, 1 - friction * dt);
+    m.vx *= fr; m.vy *= fr;
+    // accelerating rally (opt-in): live marbles speed UP over time toward a cap, for escalating tension (ArcadePaddleBall)
+    if (cfg.rallyAccel > 0) { const sp0 = Math.hypot(m.vx, m.vy); if (sp0 > 0.5 && sp0 < cfg.rallyMaxSpeed) { const g = 1 + cfg.rallyAccel * dt; m.vx *= g; m.vy *= g; } }
+    // substep the displacement so a fast marble can't tunnel a wall or skip the capture band
+    const speed = Math.hypot(m.vx, m.vy);
+    const steps = Math.max(1, Math.ceil((speed * dt) / (cfg.marbleRadius * 0.5)));
+    const sdt = dt / steps;
+    for (let s = 0; s < steps; s++) {
+      m.x += m.vx * sdt; m.y += m.vy * sdt;
+      // a goalie paddle guards the goal before the capture band — if it deflects, no capture/wall this substep
+      if (cfg.paddle && paddleCollide(m)) continue;
+      // pinball furniture (bumpers, …) — interior colliders
+      if (obstacles.length && collideObstacles(m)) continue;
+      // capture takes priority over walls (the goal is a gap in the wall)
+      const cap = captureCheck(m);
+      if (cap >= 0) { return cap; }
+      for (const e of arena.edges) {
+        const walls = (e.owner >= 0 && closedSet.has(e.owner)) ? [{ a: e.a, b: e.b }] : e.walls;   // a closed goal is a solid wall
+        for (const w of walls) {
+          const cp = closestOnSeg(m.x, m.y, w.a.x, w.a.y, w.b.x, w.b.y);
+          const nx = m.x - cp.x, ny = m.y - cp.y; const dist = Math.hypot(nx, ny);
+          if (dist < cfg.marbleRadius && dist > 1e-9) {
+            const ux = nx / dist, uy = ny / dist;
+            const pen = cfg.marbleRadius - dist;
+            m.x += ux * pen; m.y += uy * pen;                        // push out of the wall
+            const vn = m.vx * ux + m.vy * uy;
+            if (vn < 0) { const j = -(1 + cfg.wallRestitution) * vn; m.vx += j * ux; m.vy += j * uy; events.push({ type: "bounce", id: m.id, x: m.x, y: m.y }); }
+          }
+        }
+      }
+    }
+    return -1;
+  }
+
+  // one fixed step of the whole world
+  function fixedStep() {
+    // integrate the goalie paddles (inertial: accelerate on input, clamp speed, friction to a stop, clamp to the edge range)
+    if (cfg.paddle) {
+      const range = paddleRange();
+      for (let seat = 0; seat < N; seat++) {
+        if (closedSet.has(seat)) continue;
+        if (isStunned(seat)) { paddleVel[seat] = 0; continue; }   // knocked-out goalie is frozen (can't reposition)
+        // a target (touch "point to move here") steers the inertial paddle; else use the raw input axis
+        if (paddleTarget[seat] != null) { const err = paddleTarget[seat] - paddlePos[seat]; paddleInput[seat] = Math.max(-1, Math.min(1, err * 1.4)); }
+        const inp = Math.max(-1, Math.min(1, paddleInput[seat] || 0));
+        if (Math.abs(inp) > 0.01) paddleVel[seat] += inp * cfg.paddleAccel * h;
+        else paddleVel[seat] *= Math.max(0, 1 - cfg.paddleFriction * h);
+        paddleVel[seat] = Math.max(-cfg.paddleMaxSpeed, Math.min(cfg.paddleMaxSpeed, paddleVel[seat]));
+        paddlePos[seat] += paddleVel[seat] * h;
+        if (paddlePos[seat] > range) { paddlePos[seat] = range; if (paddleVel[seat] > 0) paddleVel[seat] = 0; }
+        if (paddlePos[seat] < -range) { paddlePos[seat] = -range; if (paddleVel[seat] < 0) paddleVel[seat] = 0; }
+      }
+    }
+    // integrate + walls + capture for every live marble
+    for (const m of marbles) {
+      if (m.state !== MARBLE.live) continue;
+      let cap = moveAndWalls(m, h);
+      // containment backstop: a marble that slipped a corner and left the arena is captured by the goal it escaped through
+      // (never by its own — that one gets pulled back inside instead, so a flick toward your own wall can't self-capture).
+      if (cap < 0) {
+        const r = Math.hypot(m.x, m.y);
+        if (r > arena.radius * 1.12) {
+          const owner = nearestGoalOwner(m.x, m.y);
+          if (owner !== m.owner) cap = owner;
+          else { const k = (arena.radius * 0.88) / (r || 1e-6); m.x *= k; m.y *= k; const vn = (m.vx * m.x + m.vy * m.y) / (r * r || 1e-6); m.vx -= 2 * vn * m.x; m.vy -= 2 * vn * m.y; m.vx *= 0.4; m.vy *= 0.4; }
+        }
+      }
+      if (cap >= 0) {
+        const from = m.owner;
+        m.owner = cap; m.state = MARBLE.captured; m.vx = 0; m.vy = 0; m.settled = true;
+        m.reserveAt = timeMs + cfg.reserveDelayMs;
+        events.push({ type: "capture", id: m.id, from, to: cap, x: m.x, y: m.y });
+      }
+    }
+    // marble–marble collisions (equal mass, restitution) — live vs live
+    const live = marbles.filter((m) => m.state === MARBLE.live);
+    for (let i = 0; i < live.length; i++) {
+      for (let j = i + 1; j < live.length; j++) {
+        const a = live[i], b = live[j];
+        const dx = b.x - a.x, dy = b.y - a.y; let d = Math.hypot(dx, dy);
+        const min = cfg.marbleRadius * 2;
+        if (d < min && d > 1e-9) {
+          const ux = dx / d, uy = dy / d; const pen = (min - d) / 2;
+          a.x -= ux * pen; a.y -= uy * pen; b.x += ux * pen; b.y += uy * pen;
+          const rvx = b.vx - a.vx, rvy = b.vy - a.vy; const vn = rvx * ux + rvy * uy;
+          if (vn < 0) { const j2 = -(1 + cfg.marbleRestitution) * vn / 2; a.vx -= j2 * ux; a.vy -= j2 * uy; b.vx += j2 * ux; b.vy += j2 * uy; a.settled = b.settled = false; }
+        }
+      }
+    }
+    // rest detection + re-serve timers
+    for (const m of marbles) {
+      if (m.state === MARBLE.live) {
+        const sp = Math.hypot(m.vx, m.vy);
+        if (sp < cfg.restEps) { m._restN = (m._restN || 0) + 1; if (m._restN >= cfg.restSteps) m.settled = true; }
+        else { m._restN = 0; m.settled = false; }
+      } else if (m.state === MARBLE.captured && timeMs >= m.reserveAt) {
+        // re-serve into the new owner's stock
+        const slot = marbles.filter((x) => x.owner === m.owner && x.state === MARBLE.inStock).length;
+        const p = stockPos(m.owner, slot); m.x = p.x; m.y = p.y; m.vx = m.vy = 0;
+        m.state = MARBLE.inStock; m.settled = true; m._restN = 0;
+      }
+    }
+    timeMs += h * 1000;
+    // win check (FFA): first seat to own 0 → instant win. Else, if a match timer is set and has expired, the seat with the
+    // FEWEST owned marbles wins (SPEC §1.6; ties resolve to the lowest seat index for now — brief sudden-death is future work).
+    if (winner == null) {
+      const gc = groupCounts();   // win is by GROUP (default: each seat its own group → per-seat, unchanged)
+      let zero = -1; for (const g of activeGroups) if (gc[g] === 0) { zero = g; break; }
+      if (zero >= 0) { winner = zero; events.push({ type: "win", seat: zero, by: "empty" }); }
+      else if (cfg.timerMs != null && timeMs >= cfg.timerMs) {
+        let best = activeGroups[0]; for (const g of activeGroups) if (gc[g] < gc[best]) best = g;
+        winner = best; events.push({ type: "win", seat: best, by: "timeout" });
+      }
+    }
+  }
+
+  // ms remaining on the match timer (null if no timer). For the HUD.
+  function timeLeftMs() { return cfg.timerMs == null ? null : Math.max(0, cfg.timerMs - timeMs); }
+
+  // advance by dtMs of real time (accumulator pattern). Returns drained events for the caller's FX layer.
+  function step(dtMs) {
+    acc += Math.min(250, Math.max(0, +dtMs || 0));  // clamp a frame spike so nothing teleports
+    const stepMs = h * 1000;
+    let guard = 0;
+    while (acc >= stepMs && guard++ < 600) { fixedStep(); acc -= stepMs; }
+    const drained = events; events = [];
+    return drained;
+  }
+
+  // set a seat's paddle input (axis ∈ [-1,1] along its edge; + = toward the +tangent end). No-op unless cfg.paddle.
+  function setPaddleInput(seat, axis) { if (seat >= 0 && seat < N) { paddleTarget[seat] = null; paddleInput[seat] = Math.max(-1, Math.min(1, +axis || 0)); } }
+  // steer the paddle toward a tangential position along its edge (touch control). Clamped to range. null clears (coast to stop).
+  function setPaddleTarget(seat, tangentPos) { if (seat >= 0 && seat < N) { if (tangentPos == null) { paddleTarget[seat] = null; paddleInput[seat] = 0; } else { const r = paddleRange(); paddleTarget[seat] = Math.max(-r, Math.min(r, +tangentPos || 0)); } } }
+  // convert a world-space point to a tangential paddle position for a seat (project onto the edge, relative to goal center)
+  function worldToPaddlePos(seat, x, y) { const g = arena.seats[seat].edge.goal; return (x - g.center.x) * g.dir.x + (y - g.center.y) * g.dir.y; }
+  // a seat's paddle state (pos along edge, vel, normalized pos ∈ [-1,1]) — for render + net.
+  function paddleState(seat) { const range = paddleRange() || 1; return { pos: paddlePos[seat], vel: paddleVel[seat], norm: paddlePos[seat] / range }; }
+
+  // lightweight snapshot for rendering / netcode
+  function snapshot() {
+    return {
+      t: timeMs, winner, N,
+      counts: counts(),
+      marbles: marbles.map((m) => ({ id: m.id, owner: m.owner, x: m.x, y: m.y, vx: m.vx, vy: m.vy, state: m.state })),
+      paddles: cfg.paddle ? paddlePos.slice() : null,
+      stunned: cfg.paddleStun ? arena.seats.map((_, s) => isStunned(s)) : null,
+      closed: closedSet.size ? [...closedSet] : null,
+      obstacles: obstacles.length ? obstacles : null,
+    };
+  }
+
+  const api = { cfg, arena, seed, step, flick, counts, groupCounts, snapshot, byId, timeLeftMs, setPaddleInput, setPaddleTarget, worldToPaddlePos, paddleState, paddleSeg,
+    groupOf: (s) => groups[s], activeGroups: () => activeGroups.slice(), isClosed: (s) => closedSet.has(s),
+    get marbles() { return marbles; }, get timeMs() { return timeMs; }, get winner() { return winner; },
+    canFlick(seat) { return winner == null && timeMs >= seatCooldownUntil[seat]; } };
+  seed();
+  return api;
+}
+
+// ── guarded self-test — `node engine/sim.mjs` ──
+if (typeof process !== "undefined" && process.argv?.[1]?.replace(/\\/g, "/").endsWith("engine/sim.mjs")) {
+  let fails = 0; const ok = (c, m) => { if (!c) { fails++; console.log("  FAIL: " + m); } return !!c; };
+
+  // conservation: total marbles never changes no matter what we flick
+  const s = makeSim({ N: 4, startStock: 7, radius: 10 }, { seed: 1 });
+  const total = s.marbles.length;
+  ok(total === 28, "4×7 = 28 marbles seeded");
+  ok(s.counts().every((c) => c === 7), "each seat owns 7 at start");
+  // flick a bunch of random owned marbles for a few seconds
+  for (let frame = 0; frame < 600; frame++) {
+    for (let seat = 0; seat < 4; seat++) {
+      if (s.canFlick(seat)) {
+        const mine = s.marbles.filter((m) => m.owner === seat && (m.state === 0 || (m.state === 1 && m.settled)));
+        if (mine.length) { const m = mine[(frame + seat) % mine.length]; const ang = (frame * 0.7 + seat) ; s.flick(seat, m.id, Math.cos(ang) * 18, Math.sin(ang) * 18); }
+      }
+    }
+    s.step(16.7);
+    ok(s.marbles.length === total, "total conserved @frame " + frame) || (frame = 1e9);
+  }
+  ok(s.counts().reduce((a, b) => a + b, 0) === total, "owned counts sum to total (conserved)");
+
+  // directed capture: flick seat 0's marble straight at seat 2's goal (opposite), expect a capture event + ownership move
+  const s2 = makeSim({ N: 4, startStock: 3, radius: 10, flickCooldownMs: 0, k_friction: 0.2 }, { seed: 2 });
+  const seat0Goal = s2.arena.seats[0].goalCenter, seat2Goal = s2.arena.seats[2].goalCenter;
+  const before2 = s2.counts()[2];
+  let captured = false, captureToWasGoalOwner = false;
+  for (let frame = 0; frame < 400 && !captured; frame++) {
+    if (frame === 0) {
+      const m = s2.marbles.find((m) => m.owner === 0 && m.state === 0);
+      // aim from seat0 launch toward seat2 goal
+      const dx = seat2Goal.x - m.x, dy = seat2Goal.y - m.y; const L = Math.hypot(dx, dy);
+      s2.flick(0, m.id, (dx / L) * 24, (dy / L) * 24);
+    }
+    const ev = s2.step(16.7);
+    for (const e of ev) if (e.type === "capture") { captured = true; captureToWasGoalOwner = (e.to === 2 && e.from === 0); }
+  }
+  ok(captured, "a marble aimed at seat 2's goal is captured");
+  ok(captureToWasGoalOwner, "capture transfers 0→2 (goal owner gains)");
+
+  // win: a seat with ONE marble that gets captured drops to 0 → winner is that seat
+  const s3 = makeSim({ N: 4, startStock: 1, radius: 10, flickCooldownMs: 0, k_friction: 0.2 }, { seed: 3 });
+  const g2 = s3.arena.seats[2].goalCenter;
+  let win = null;
+  for (let frame = 0; frame < 500 && win == null; frame++) {
+    if (frame === 0) { const m = s3.marbles.find((m) => m.owner === 0); const dx = g2.x - m.x, dy = g2.y - m.y, L = Math.hypot(dx, dy); s3.flick(0, m.id, dx / L * 24, dy / L * 24); }
+    s3.step(16.7); win = s3.winner;
+  }
+  ok(win === 0, "seat 0 empties its stock into seat 2's goal and WINS (owned→0)");
+
+  // invalid flicks rejected: foreign marble, nonexistent, zero impulse, during cooldown
+  const s4 = makeSim({ N: 4, startStock: 2, radius: 10 }, { seed: 4 });
+  const mine0 = s4.marbles.find((m) => m.owner === 0), other = s4.marbles.find((m) => m.owner === 1);
+  ok(s4.flick(0, other.id, 10, 0) === false, "cannot flick another seat's marble");
+  ok(s4.flick(0, 99999, 10, 0) === false, "cannot flick a nonexistent marble");
+  ok(s4.flick(0, mine0.id, 0, 0) === false, "zero-impulse flick rejected");
+  ok(s4.flick(0, mine0.id, 10, 0) === true, "valid flick accepted");
+  ok(s4.flick(0, s4.marbles.find((m) => m.owner === 0 && m.state === 0).id, 10, 0) === false, "second flick blocked by cooldown");
+
+  // no marble escapes the arena: after heavy play, every marble stays within radius + a small margin
+  const s5 = makeSim({ N: 6, startStock: 6, radius: 10, flickCooldownMs: 50 }, { seed: 5 });
+  for (let frame = 0; frame < 900; frame++) {
+    for (let seat = 0; seat < 6; seat++) if (s5.canFlick(seat)) { const mine = s5.marbles.filter((m) => m.owner === seat && (m.state === 0 || (m.state === 1 && m.settled))); if (mine.length) { const m = mine[0]; const ang = frame * 1.3 + seat; s5.flick(seat, m.id, Math.cos(ang) * 26, Math.sin(ang) * 26); } }
+    s5.step(16.7);
+  }
+  const maxR = Math.max(...s5.marbles.map((m) => Math.hypot(m.x, m.y)));
+  ok(maxR < 10 + 1.5, "no marble escapes the arena (maxR=" + maxR.toFixed(2) + " < radius+margin)");
+  ok(s5.marbles.every((m) => Number.isFinite(m.x) && Number.isFinite(m.y) && Number.isFinite(m.vx)), "no NaN positions/velocities");
+
+  // determinism: same seed + same inputs → identical snapshot
+  const mk = (seed) => { const g = makeSim({ N: 4, startStock: 4, radius: 10, flickCooldownMs: 0 }, { seed: 7 }); for (let f = 0; f < 200; f++) { if (f % 5 === 0) { const m = g.marbles.find((m) => m.owner === (f % 4) && m.state === 0); if (m) g.flick(f % 4, m.id, Math.cos(f) * 20, Math.sin(f) * 20); } g.step(16.7); } return JSON.stringify(g.snapshot()); };
+  ok(mk() === mk(), "deterministic: identical seed+inputs → identical snapshot");
+
+  // match timer (SPEC §1.6): with a timer and no zero, the seat with the fewest owned wins at expiry
+  const s6 = makeSim({ N: 4, startStock: 5, radius: 10, timerMs: 2000, flickCooldownMs: 0 }, { seed: 6 });
+  // hand seat 2 one extra and seat 1 one fewer by flicking seat1→seat3 goal a couple times... simpler: just run to expiry
+  let timeoutWin = null, by = null;
+  for (let f = 0; f < 200 && timeoutWin == null; f++) { const ev = s6.step(16.7); for (const e of ev) if (e.type === "win") { timeoutWin = e.seat; by = e.by; } }
+  ok(timeoutWin != null, "match timer fires a winner at expiry");
+  ok(by === "timeout", "timer win is flagged by:'timeout'");
+  ok(s6.counts()[timeoutWin] === Math.min(...s6.counts()), "timer winner owns the fewest marbles");
+  ok(s6.timeLeftMs() === 0, "timeLeftMs hits 0 at expiry");
+
+  // ── goalie paddle (opt-in; mines/pummel-party-pong.md) ──
+  // helper: fire a marble (owner 1) straight out through seat 0's goal, paddle at tangent offset `pos`; return the sim after N steps
+  const fireAtGoal = (over, paddleOffset, settleFrames) => {
+    const sim = makeSim(Object.assign({ N: 4, startStock: 1, radius: 10, paddle: true, k_friction: 0.02, flickCooldownMs: 0 }, over), { seed: 21 });
+    const s0 = sim.arena.seats[0]; const out = s0.edge.goal.outward, ctr = s0.goalCenter; const tang = s0.edge.goal.dir;
+    // nudge the paddle to the requested tangential offset
+    if (paddleOffset) { const dir = Math.sign(paddleOffset); for (let i = 0; i < 400 && Math.abs(sim.paddleState(0).pos) < Math.abs(paddleOffset); i++) { sim.setPaddleInput(0, dir); sim.step(16.7); } sim.setPaddleInput(0, 0); }
+    // place a marble (owner 1) a bit inside seat 0's goal, moving outward toward it
+    const m = sim.marbles.find((x) => x.owner === 1);
+    m.state = 1; m.settled = false; m.x = ctr.x - out.x * 1.3; m.y = ctr.y - out.y * 1.3; m.vx = out.x * 12; m.vy = out.y * 12;
+    let deflected = false;
+    for (let i = 0; i < (settleFrames || 30); i++) { const ev = sim.step(16.7); for (const e of ev) if (e.type === "paddle" && e.seat === 0) deflected = true; }
+    return { sim, m, out, deflected, capturedBy0: sim.byId(m.id).owner === 0 };
+  };
+  // centered paddle deflects a straight shot back INWARD (not captured), speed preserved
+  const r1 = fireAtGoal({}, 0, 20);
+  const vOut1 = r1.m.vx * r1.out.x + r1.m.vy * r1.out.y;
+  ok(r1.deflected, "centered paddle deflects a marble aimed at the goal");
+  ok(!r1.capturedBy0, "paddle-deflected marble is NOT captured by seat 0");
+  ok(vOut1 < 0, "deflected marble now moves INWARD (away from the goal)");
+  const sp1 = Math.hypot(r1.m.vx, r1.m.vy); ok(sp1 > 11 && sp1 < 13.5, "paddle preserves marble speed (" + sp1.toFixed(1) + " ≈ 12)");
+  // a shot the paddle is NOT covering (paddle slid fully aside) passes into the goal → captured
+  const r2 = fireAtGoal({}, 99, 40);   // shove paddle to its range limit, away from center
+  ok(r2.sim.paddleState(0).pos > 1.5, "paddle slid to the side");
+  ok(r2.capturedBy0 && !r2.deflected, "an uncovered goal still captures (paddle must actually be in the way)");
+  // off by default: paddle state is absent and a straight shot is captured exactly as before
+  const r3 = fireAtGoal({ paddle: false }, 0, 30);
+  ok(r3.capturedBy0 && !r3.deflected && r3.sim.snapshot().paddles === null, "paddle OFF (default) → no deflection, no paddle state (byte-identical game)");
+  // paddle motion is inertial + clamped to range
+  const sp = makeSim({ N: 4, paddle: true, radius: 10 }, { seed: 5 });
+  sp.setPaddleInput(0, 1); for (let i = 0; i < 120; i++) sp.step(16.7);
+  const range = 0.55 * (0.46 * sp.arena.seats[0].edge.length);
+  ok(Math.abs(sp.paddleState(0).pos - range) < 0.05, "paddle accelerates to and clamps at its range limit");
+  sp.setPaddleInput(0, 0); for (let i = 0; i < 120; i++) sp.step(16.7);
+  ok(Math.abs(sp.paddleState(0).vel) < 0.01, "paddle eases to a stop with no input");
+
+  // ── closed seats (empty-goal blocker) ──
+  const sc = makeSim({ N: 4, startStock: 3, radius: 10, closedSeats: [1], flickCooldownMs: 0, k_friction: 0.02 }, { seed: 9 });
+  ok(sc.marbles.length === 9, "closed seat seeds no marbles (3 open × 3 = 9)");
+  ok(sc.counts()[1] === 0 && sc.isClosed(1), "closed seat owns 0 and is flagged");
+  for (let i = 0; i < 120; i++) sc.step(16.7); ok(sc.winner == null, "a closed seat owning 0 never wins");
+  // a marble aimed at the closed seat's goal bounces (walled) instead of being captured
+  { const s1 = sc.arena.seats[1], out = s1.edge.goal.outward, ctr = s1.goalCenter; const m = sc.marbles.find((x) => x.owner === 0);
+    m.state = 1; m.settled = false; m.x = ctr.x - out.x * 2.2; m.y = ctr.y - out.y * 2.2; m.vx = out.x * 14; m.vy = out.y * 14;
+    for (let i = 0; i < 40; i++) sc.step(16.7);
+    ok(sc.byId(m.id).owner === 0, "marble into a CLOSED goal is not captured (walled)"); }
+
+  // ── seat groups: win by GROUP total (2 players, each owning 2 opposite goals on a square) ──
+  const sg = makeSim({ N: 4, startStock: 1, radius: 10, seatGroups: [0, 1, 0, 1], flickCooldownMs: 0, k_friction: 0.2 }, { seed: 31 });
+  const gc0 = sg.groupCounts(); ok(gc0[0] === 2 && gc0[1] === 2, "group counts sum across a group's seats (2 each)");
+  // group 0 = seats 0 & 2; send each of their marbles into an opponent goal → group 0 empties → group 0 wins
+  let gWin = null;
+  for (let f = 0; f < 600 && gWin == null; f++) {
+    if (f === 0) {
+      for (const seat of [0, 2]) { const m = sg.marbles.find((x) => x.owner === seat); const tgt = sg.arena.seats[(seat + 1) % 4].goalCenter; const dx = tgt.x - m.x, dy = tgt.y - m.y, L = Math.hypot(dx, dy); sg.flick(seat, m.id, dx / L * 24, dy / L * 24); }
+    }
+    sg.step(16.7); gWin = sg.winner;
+  }
+  ok(gWin === 0, "group 0 (seats 0 & 2) empties both its goals → group 0 wins (winner=group id)");
+
+  // ── accelerating rally (opt-in): a slow live marble SPEEDS UP vs. only damping ──
+  const mkRally = (accel) => { const s = makeSim({ N: 4, startStock: 1, radius: 10, rallyAccel: accel, k_friction: 0.3 }, { seed: 4 }); const m = s.marbles[0]; m.state = 1; m.settled = false; m.x = 0; m.y = 0; m.vx = 6; m.vy = 0; for (let i = 0; i < 60; i++) s.step(16.7); return Math.hypot(m.vx, m.vy); };
+  ok(mkRally(0) < 6, "no rally → marble only damps (slower)");
+  ok(mkRally(1.2) > mkRally(0) + 2, "rally accel speeds the marble up over time");
+  ok(mkRally(1.2) <= 22 + 1, "rally speed stays under the cap");
+
+  // ── stun-on-hit (Penguin Wars): a FAST shot knocks out the goalie; a slow one just deflects ──
+  const fireStun = (speed) => {
+    const s = makeSim({ N: 4, startStock: 2, radius: 10, paddle: true, paddleStun: true, paddleStunSpeed: 15, paddleStunMs: 1000, flickCooldownMs: 0, k_friction: 0.02 }, { seed: 41 });
+    const s0 = s.arena.seats[0], out = s0.edge.goal.outward, ctr = s0.goalCenter; const m = s.marbles.find((x) => x.owner === 1);
+    m.state = 1; m.settled = false; m.x = ctr.x - out.x * 2.0; m.y = ctr.y - out.y * 2.0; m.vx = out.x * speed; m.vy = out.y * speed;
+    let stunned = false; for (let i = 0; i < 30; i++) { const ev = s.step(16.7); for (const e of ev) if (e.type === "stun" && e.seat === 0) stunned = true; }
+    return { s, stunned, nowStunned: s.snapshot().stunned ? s.snapshot().stunned[0] : false };
+  };
+  ok(!fireStun(10).stunned, "a slow shot does NOT stun the goalie (just deflects)");
+  const hard = fireStun(22);
+  ok(hard.stunned, "a hard/charged shot (≥ stun speed) KNOCKS OUT the goalie");
+  ok(hard.nowStunned, "the struck paddle is flagged stunned in the snapshot");
+  // while stunned the paddle can't move: a steer input has no effect
+  { const before = hard.s.paddleState(0).pos; hard.s.setPaddleTarget(0, 3); for (let i = 0; i < 20; i++) hard.s.step(16.7); const during = hard.s.snapshot().stunned[0];
+    ok(during ? Math.abs(hard.s.paddleState(0).pos - before) < 0.2 : true, "a stunned goalie cannot reposition"); }
+
+  // ── pinball bumper (data-driven obstacle) ──
+  const sb = makeSim({ N: 4, startStock: 1, radius: 10, k_friction: 0.02, obstacles: [{ type: "bumper", x: 3, y: 0, r: 0.8, kick: 8 }] }, { seed: 7 });
+  { const m = sb.marbles[0]; m.state = 1; m.settled = false; m.x = 0; m.y = 0; m.vx = 10; m.vy = 0;   // fire straight at the bumper at (3,0)
+    let hit = false, sp0 = 10;
+    for (let i = 0; i < 40; i++) { const ev = sb.step(16.7); for (const e of ev) if (e.type === "bumper") hit = true; }
+    const vOutX = sb.byId(m.id).vx;   // should have reversed (bounced back toward -x)
+    ok(hit, "a marble hitting a bumper fires a 'bumper' event");
+    ok(vOutX < 0, "bumper reflects the marble back");
+    ok(Math.hypot(m.vx, m.vy) > sp0 * 0.9, "bumper imparts a kick (speed not lost)"); }
+  ok(sb.snapshot().obstacles && sb.snapshot().obstacles.length === 1, "obstacles exposed in snapshot for render");
+  // helper: fire a marble from origin toward +x at `speed`, collect obstacle events
+  const fireThru = (obstacles, speed, frames) => {
+    const s = makeSim({ N: 4, startStock: 1, radius: 12, k_friction: 0.02, obstacles }, { seed: 8 });
+    const m = s.marbles[0]; m.state = 1; m.settled = false; m.x = 0; m.y = 0; m.vx = speed; m.vy = 0;
+    const ev = []; for (let i = 0; i < (frames || 30); i++) for (const e of s.step(16.7)) ev.push(e);
+    return { s, m, ev };
+  };
+  // POST: passive bounce, NO speed gain (unlike a bumper's kick)
+  const rp = fireThru([{ type: "post", x: 3, y: 0, r: 0.8 }], 10, 40);
+  ok(rp.ev.some((e) => e.type === "post") && rp.m.vx < 0, "post reflects the marble");
+  ok(Math.hypot(rp.m.vx, rp.m.vy) <= 10.1, "post adds NO kick (speed not increased)");
+  // SPINNER: pass-through (marble keeps going +x past it) + a 'spinner' score event
+  const rs = fireThru([{ type: "spinner", x: 3, y: 0, r: 0.9, boost: 3 }], 10, 45);
+  ok(rs.ev.some((e) => e.type === "spinner"), "spinner fires a score event");
+  ok(rs.m.x > 3.5 && rs.m.vx > 0, "spinner is pass-through (marble continues past it)");
+  // TARGET (drop): scores once then disappears — a second marble passes with no event
+  const td = makeSim({ N: 4, startStock: 2, radius: 12, k_friction: 0.02, obstacles: [{ type: "target", x: 3, y: 0, r: 0.6, drop: true }] }, { seed: 8 });
+  { const m1 = td.marbles[0]; m1.state = 1; m1.settled = false; m1.x = 0; m1.y = 0; m1.vx = 10; m1.vy = 0;
+    let t1 = 0; for (let i = 0; i < 40; i++) for (const e of td.step(16.7)) if (e.type === "target") t1++;
+    ok(t1 >= 1 && td.snapshot().obstacles[0]._dropped, "drop target scores then drops");
+    const m2 = td.marbles[1]; m2.state = 1; m2.settled = false; m2.x = 0; m2.y = 0; m2.vx = 10; m2.vy = 0;
+    let t2 = 0; for (let i = 0; i < 40; i++) for (const e of td.step(16.7)) if (e.type === "target") t2++;
+    ok(t2 === 0, "a dropped target no longer collides"); }
+  // SLINGSHOT: segment reflect + kick (speed up)
+  const rsl = fireThru([{ type: "slingshot", a: { x: 3, y: -2 }, b: { x: 3, y: 2 }, kick: 9 }], 10, 40);
+  ok(rsl.ev.some((e) => e.type === "slingshot") && rsl.m.vx < 0, "slingshot reflects the marble");
+  ok(Math.hypot(rsl.m.vx, rsl.m.vy) > 11, "slingshot kicks the marble away harder");
+  // off by default: no obstacles → snapshot.obstacles null (byte-identical)
+  ok(makeSim({ N: 4 }, { seed: 1 }).snapshot().obstacles == null, "no obstacles by default (byte-identical)");
+
+  if (fails) { console.log("sim.mjs: " + fails + " FAILED"); process.exit(1); }
+  console.log("sim.mjs self-test PASSED — conservation, capture, win, flick, no-escape, determinism, timer, goalie-paddle, closed-seats, win-by-group, rally-accel, stun-on-hit, pinball-bumper.");
+}

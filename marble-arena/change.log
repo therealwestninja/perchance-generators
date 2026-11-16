@@ -1,0 +1,110 @@
+2026-11-15  Phase 1 (local, vs bots) built + proven.
+  engine/config.mjs   frozen contracts, N-clamp (even/lozenge), tunables, seat palette — node self-test green.
+  engine/geometry.mjs N-gon(4/6/8)+lozenge, seats/goals/walls, outward normals, dome field — green.
+  engine/sim.mjs      authoritative 2D sim: conservation, dome+friction, marble/marble + SWEPT walls (no goal-gap tunnel),
+                      capture→transfer→re-serve, out-of-bounds backstop, win-on-zero, match-timer — green + deterministic.
+  engine/bots.mjs     local AI flickers; all-N matches terminate (zero or timer); spread targeting — green.
+  src/render.mjs      dome floor + goal-gap walls + glowing pockets + InstancedMesh marbles + seat-rotated camera + juice.
+  src/input.mjs       slingshot pull-back flick + predicted aim arc.
+  src/hud.mjs         count/pips/timer/win-banner (createElement, no brace-word strings).
+  src/client.mjs      sim+bots+render+input+hud+haptics loop; shared tick(dt) drives both rAF and the harness.
+  vendor/{ease,juice3d}.mjs  borrowed from home-editor; guards repointed; self-tests green.
+  build-perchance.mjs IIFE-wrap de-dup + alias-import rewrite + self-test strip + {word} scan → marble-arena-html.txt (0 risks).
+  VERIFIED in real browser: full matches to a winner, captures+bounces+win FX+HUD all fire, bundle runs standalone, no throws.
+  Fixes caught by tests: N=0 falsy-clamp, lozenge winding (inward normal), partial-config NaN launch, corner-escape runaway,
+                         ok()-returns-undefined loop bug, juice3d positional API + #rrggbb colors, bundle name collision
+                         (mulberry32) + {word} destructure + aliased-import (easeAt) breakage.
+  marble-arena-server.txt  Phase 2 server-plugin SKELETON — BLOCKED on the §5.3 self-tick probe. Not wired.
+
+2026-11-15  Phase 2 (multiplayer, server-plugin) built + proven LOCALLY (no perchance.org needed — modeled on Chloe-bot's
+            root.createServerSocket usage; our own in-process emulator stands in for the platform runtime).
+  net/protocol.mjs   binary wire (FLICK/MARBLE_STATE/CAPTURE/COUNTS/MATCH_OVER, build-id gate) — round-trip + junk-safe green.
+  net/server.mjs     installServer(ctx) = the text/x-server-plugin block: rooms/seats, FLICK validation, server-side bots fill
+                     empty seats, packs + broadcasts state; reuses engine/sim.mjs (clock-agnostic); MODEL A self-tick default,
+                     MODEL C host-TICK wired. Exact real API: self.rpc/onopen/onmessage/onclose, conn.id/.send/.subscribe, pubsub.
+  net/emulator.mjs   faithful in-process stand-in for root.createServerSocket + the server runtime (manual/real clock) — green.
+  net/netclient.mjs  join handshake + FLICK + decode MARBLE_STATE → SIM-SHAPED facade (interpolated) so render/input/hud are
+                     source-agnostic (local sim OR net — client.mjs picks via a unified `core`).
+  net/nettest.mjs    PROVE-THE-WIRE: emulator+server+2 net clients → state sync (byte-identical), CHEAT rejection (foreign-marble
+                     FLICK), capture/win propagation + AGREEMENT across clients+server, conserved counts. Green.
+  build-perchance.mjs now also emits the <script type="text/x-server-plugin"> block (config+geometry+sim+bots+protocol+server
+                     inlined) + inlines net modules into the client; </script> + shorthand-{word} escaping. 0 parser risks, 126 KB.
+  VERIFIED in browser: net-demo.html (networked match renders live from server snapshots) + the BUNDLED file (local + online both
+            play to a winner with A/B winner-agreement). Fixes caught: emulator conn._deliver bridge, shorthand {conn}/{createServerSocket}
+            → explicit colons, game.html missing </script>, </script-in-JS escaping.
+
+2026-11-16  GOALIE PADDLE (opt-in cfg.paddle) — mined from Pummel Party "Pong" (mines/pummel-party-pong.md), BUILT + PROVEN.
+  Control per user: paddle + flick, SINGLE POINTER — grabbing your goalie stops you flicking; flicks fire outward from your line.
+  engine/sim.mjs    per-seat paddle: inertial motion (setPaddleInput/setPaddleTarget, accel/clamp/friction), deflect-by-hit-
+                    position collision (±45° off inward normal, SPEED PRESERVED, + paddleImpart), worldToPaddlePos, snapshot.paddles.
+                    OFF by default = byte-identical. Dir-sign bug caught by test (inward normal).
+  engine/bots.mjs   intercept-goalie AI (port of PongPlayer): steer paddle to the soonest incoming marble + wander; gated on cfg.paddle.
+  src/render.mjs    a paddle bar per seat at its goal line (local seat brighter) + deflect particle burst/shake.
+  src/input.mjs     single-pointer: touch near your paddle → paddle-drag (setPaddleTarget), else slingshot flick. Mutually exclusive.
+  net/protocol.mjs  PADDLE_TARGET (client→server, NaN=release) + PADDLES (server→clients) frames; round-trip tested.
+  net/server.mjs    applies paddle target to the authoritative sim (own seat); broadcasts PADDLES. net/netclient.mjs + client.mjs
+                    netCore wire the paddle through the same core facade; nettest asserts server-moves-paddle + B-receives-PADDLES.
+  game.html         paddle:true for local + online. build-perchance.mjs bundle now 149 KB, 0 parser risks.
+  VERIFIED in browser (bundled): human paddle 164 deflects + 3 bot-goalies 474 deflects, only 3 captures/45s, 4 paddles at distinct
+            positions, no throws. 9 suites green.
+
+2026-11-16  Pummel Party "Pong" SECOND-PASS mine (camera / goal-width / juice / empty-goals + extras) → mines/pummel-party-pong.md.
+  Findings (source-cited): camera is STATIC per player-count (4p close/corner/70°, 8p high+back/straight-on, team low/cinematic) —
+  a design fork vs our per-seat rotation; match tuning scales with N (ball vel 7→15, spawn 15s→6s); ArcadePaddleBall = accelerating-
+  rally Pong (speed 300→1500, +150/s) with a ±0.1 deflection JITTER (breaks infinite rallies) + paddle covers only ~18% (must
+  position); CameraShake is a TRAUMA model (trauma², Perlin, linear decay, rumble=trauma·0.25); ball tinted last-hitter w/ HDR ×12
+  emissive; owner colors clamped ≥0.25 brightness; particle budgets 10 bounce / 100 goal; empty goals WALLED OFF (vs our bot-fill).
+  PORTED (cheap, additive, tested): paddleDeflectJitter (0.1 rad) + paddleHalfLenFrac 0.42→0.30 (paddle ≈0.6× mouth, positioning
+  matters: deflects/caps went 474/3 → 214/10); count-scaled camera framing in render (height R·(1.7+N·0.12), dist R·(2.1+N·0.10) —
+  verified N=4 → 21.8/25). 9 suites green, bundle 0 risks. Documented-not-built: trauma² shake shaping, HDR ball emissive,
+  empty-goal blocker toggle (cfg.closeEmptyGoals), accelerating-rally.
+
+2026-11-16  More Pummel wins + modes + pinball START (all opt-in, tested; 9 suites green, bundle 0 risks).
+  Remaining Pummel wins: rallyAccel (live marbles speed up toward cap), HDR per-marble emissive (vColor→emissive via onBeforeCompile,
+    ball self-glows its owner color), trauma² camera shake (one trauma scalar, shake∝trauma², linear decay — Pummel CameraShake).
+  Empty-seat mode: cfg.fillEmptyWithBots (server) → bots fill (default) OR cfg.closedSeats WALLS them (no marbles/capture/win/paddle,
+    excluded pips). Menu toggle "Fill w/ bots | Close goals". sim: closedSeats + render full-edge wall.
+  2-player DUAL-GOAL: cfg.seatGroups (win by GROUP total) + client controlSeats (one gesture → mirrored paddles on both goals,
+    flick from either, HUD sums group). Menu "2P DUAL-GOAL". Proven: paddles [+P,_,-P,_] mirrored, win-by-group.
+  Research mine → mines/ball-arena-genre.md: Crash Bash BALLISTIX (points+elimination+active-kick+char-asymmetry+ice/shield variants),
+    Mario Party SPEED HOCKEY (2v2 goalie). Modes menu for next: elimination/points, active-kick defense, shields, ice preset, 2v2 teams,
+    "truer Pong" (center-spawn balls + last-hitter). All map onto capture events / paddles / seatGroups / closedSeats / tunables.
+  Pinball furniture STARTED (SPEC §2 data-driven colliders): cfg.obstacles=[{type:"bumper",x,y,r,kick}] — circle reflect + outward
+    kick, substep-tested; render gold cylinders + pop FX. Hazard/spinner/rail are the same contract (next).
+  Parser fix: bare [seat] array literals → [].concat(seat) (read as Perchance [word]).
+
+2026-11-16  Penguin Wars (Penguin-Kun Wars) mine → stun-on-hit + charge/cancel (opt-in, tested; 9 suites, bundle 0 risks).
+  Genre doc updated (mines/ball-arena-genre.md): Penguin Wars = clear-your-side duel (our core loop) + stun-on-hit + charge/cancel juke.
+  STUN (cfg.paddleStun): a marble ≥ paddleStunSpeed(15) striking a goalie KNOCKS IT OUT for paddleStunMs(1100) — frozen (can't
+    reposition) + can't deflect (follow-ups pass). sim: paddleStunUntil + isStunned gating in paddleCollide + integration; snapshot.stunned.
+    render: paddle tips over (rotation.z) + dims + stun spark burst + trauma. Proven: hard shot stuns, slow doesn't, stunned can't move.
+  CHARGE/CANCEL (input): hold before release adds power beyond maxFlickPower (sim.flick cap raised by chargeBonusPower) → stun-capable
+    attack; release at/near the marble = CANCEL/juke (aim arc already telegraphed). cfg.chargeFullMs/chargeBonusPower.
+  Enabled paddleStun in all paddle game configs (local / dual / host). Verified in bundle: stun fires + visual tip-over, charged shot speed 36 > cap 26.
+
+2026-11-16  Real pinball mine (Stern Pinball Arcade + The Pinball Arcade, FarSight native → string-table + ConstructionSet.rez + Dev/*.txt).
+  mines/pinball-elements.md: full element vocabulary (pop bumper ring/flange, slingshot L/R/upper +"extended", spinner, drop/standup
+    targets, rollover lanes, kicker/kickout/popper, saucer/scoop, posts metal/rubber, one-way gates, magnet, captive ball, flipper,
+    plunger) + controls (flipper/plunger/nudge/tilt) + scoring (Bonus×416, Jackpot×255, Mode, Multiball+Lock, Combo, Multiplier,
+    Award, Kickback, Skill Shot, Extra Ball, Replay) + LightSets per-object-class lighting model.
+  EXTENDED cfg.obstacles contract + BUILT 4 new furniture types (sim + render + FX, tested):
+    post (passive elastic bounce, no kick), spinner (pass-through: english + score event, visually spins), target (reflect + score;
+    drop → one-shot disappears), slingshot (wall SEGMENT: reflect + kick along face normal). Dispatch in collideObstacles; segment+circle.
+  Queued (same contract): one-way gate, saucer (capture+eject), magnet; + a points/combo/multiball SCORING OVERLAY on the event bus.
+  9 suites green, bundle 0 risks.
+
+2026-11-16  HEAD-TO-HEAD PINBALL mode (2-player). engine/presets.mjs: headToHead() = N=2 lozenge (tall table, drain+paddle-flipper at
+  each short end) + MIRRORED pinball furniture (mirrorObstacles across y=0 → both players face an identical table). Default layout
+  = bumpers + slingshots (flipper-side) + spinner + drop-target bank + posts, authored in the lower half + mirrored up. Camera
+  special-cased for N=2 (longest arena) to pull back + top-down (R*2.7 dist / R*2.9 height) to fit the whole table. Menu button
+  "HEAD-TO-HEAD PINBALL (2P)". Proven headless (presets self-test: symmetric, in-bounds, 2P lozenge cfg) + in-browser (all 5
+  furniture types fire: bumper/spinner/target/slingshot/post; camera frames the table) — also confirms last turn's furniture render.
+  10 suites green (presets added), bundle 0 risks.
+
+2026-11-16  Re-mine pinball MODEL GEOMETRY (The Pinball Arcade Resource/Tables/T*_Enums.csv — name→id indexes for MODELS/COLLISION/
+  PLACEMENT; numeric transforms are in the binary .rez, not parsed). Doc mines/pinball-model-geometry.md: per-element part
+  composition + collision primitive (from CSV) + sizes in BALL DIAMETERS from the public Williams/WPC spec (bumper cap ~2.4 BD,
+  post ~0.4 BD, target face ~0.7×0.95 BD, spinner blade ~1.3 BD, flipper ~2.8 BD, playfield ~1:2.07) + orientation facts.
+  APPLIED to render meshes (BD = 2·marbleRadius): bumper → mushroom cap+skirt; post → slim vertical cylinder; target → upright
+  tilted plate facing centre; SPINNER → upright blade spinning about the HORIZONTAL lane axle (was a flat disc about vertical —
+  the key correction). Collision math unchanged. Verified in browser (head-to-head renders authentic furniture, no throws).
