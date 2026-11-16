@@ -45,6 +45,9 @@ export function headToHead(over) {
   const cfg = makeConfig(Object.assign({
     N: 2, radius: R, startStock: 6, paddle: true, paddleStun: true, timerMs: 180000,
     k_friction: 0.9,          // a touch slippier than default so the ball keeps pinging off the furniture
+    // physics pass: a real pinball table wants english off the furniture, a touch of energy loss on hard hits, and balls that
+    // actually park for re-flick. All moderate + overridable; the base FFA game stays on the plain billiard model.
+    spin: 1, spinCurve: 0.8, restitutionCurve: 0.012, stopEps: 0.25, maxBallSpeed: 60,
   }, o));
   // obstacles: an explicit list, the hand-authored symmetric default, or "random" for a seeded procedural table.
   if (o.obstacles === "random") cfg.obstacles = makeObstacles(cfg, { seed: o.seed, total: o.obstacleCount });
@@ -58,7 +61,8 @@ export function headToHead(over) {
 export function randomMatch(over) {
   const o = over || {};
   const seed = (o.seed == null ? ((Date.now() >>> 0) ^ 0x9e3779b9) : o.seed) | 0;
-  const cfg = makeConfig(Object.assign({ N: 4, obstacles: null }, o, { obstacles: null }));
+  // a random table is pinball-flavoured too → the same moderate physics profile (overridable), default off only for plain FFA.
+  const cfg = makeConfig(Object.assign({ N: 4, spin: 1, spinCurve: 0.8, restitutionCurve: 0.012, stopEps: 0.25, maxBallSpeed: 60 }, o, { obstacles: null }));
   cfg.obstacles = makeObstacles(cfg, { seed, total: o.obstacleCount, kinds: o.kinds, minSepFrac: o.minSepFrac });
   cfg.seed = seed;   // surface the chosen seed so a host can broadcast it for netplay determinism
   return cfg;

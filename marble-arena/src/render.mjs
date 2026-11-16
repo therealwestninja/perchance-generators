@@ -58,19 +58,48 @@ export function makeRenderer(THREE, opts) {
   buildWalls();
   const pockets = buildGoalPockets();
 
-  // ── goalie paddles (cfg.paddle): one bar per seat, sitting at its goal line, owner-colored ──
-  const paddles = cfg.paddle ? buildPaddles() : [];
+  // ── goalie paddles (cfg.paddle): one bar per seat at its goal line, owner-colored. Reshaped from a flat slab into a solid,
+  // rounded, flattened CAPSULE bar (cylinder body + sphere end-caps, flattened front-to-back) so it reads as a real paddle with
+  // a face toward the field — not a thin plate. (The TRUE pinball flipper look is the opt-in pivoting flippers; see buildFlippers.)
+  const paddles = (cfg.paddle && !cfg.flippers) ? buildPaddles() : [];
   function buildPaddles() {
     const out = [];
     for (const s of arena.seats) {
       if (closedSet.has(s.index)) continue;   // closed seats have no paddle
       const g = s.edge.goal; const color = SEAT_COLORS[s.index % SEAT_COLORS.length];
       const len = (cfg.paddleHalfLenFrac * 2) * g.width;
-      const geo = new THREE.BoxGeometry(len, 0.55, 0.3);
-      const mat = new THREE.MeshStandardMaterial({ color, metalness: 0.4, roughness: 0.35, emissive: new THREE.Color(color).multiplyScalar(s.index === seat ? 0.5 : 0.22) });
-      const mesh = new THREE.Mesh(geo, mat);
-      mesh.rotation.y = -Math.atan2(g.dir.y, g.dir.x);
-      root.add(mesh); out.push({ mesh, seat: s.index, g });
+      const r = 0.32;
+      const mat = new THREE.MeshStandardMaterial({ color, metalness: 0.45, roughness: 0.3, emissive: new THREE.Color(color).multiplyScalar(s.index === seat ? 0.5 : 0.22) });
+      const grp = new THREE.Group();
+      const body = new THREE.Mesh(new THREE.CylinderGeometry(r, r, Math.max(0.1, len - r * 2), 14), mat);
+      body.rotation.z = Math.PI / 2;                                   // lay the cylinder along local X (the goal edge)
+      grp.add(body);
+      for (const sgn of [-1, 1]) { const cap = new THREE.Mesh(new THREE.SphereGeometry(r, 12, 10), mat); cap.position.x = sgn * (len / 2 - r); grp.add(cap); }
+      grp.scale.set(1, 0.92, 0.72);                                    // flatten front-to-back → a rounded bar, not a tube
+      grp.rotation.y = -Math.atan2(g.dir.y, g.dir.x);
+      root.add(grp); out.push({ mesh: grp, seat: s.index, g, mat });
+    }
+    return out;
+  }
+
+  // ── pivoting flippers (cfg.flippers): two tapered bats per goal, each pivoting at its wide BASE about the vertical axis — the
+  // authentic flipper the mines nailed (tapered base→tip, base pivot). Angles come from snapshot.flippers each frame. ──
+  const flippers = cfg.flippers ? buildFlippers() : [];
+  function buildFlippers() {
+    const out = [];
+    for (const s of arena.seats) {
+      if (closedSet.has(s.index)) continue;
+      const g = s.edge.goal, color = SEAT_COLORS[s.index % SEAT_COLORS.length];
+      const gw = g.width, len = cfg.flipperLenFrac * gw, pivotOff = cfg.flipperPivotFrac * gw;
+      for (let si = 0; si < 2; si++) {
+        const sd = si === 0 ? -1 : 1;
+        const mat = new THREE.MeshStandardMaterial({ color, metalness: 0.5, roughness: 0.28, emissive: new THREE.Color(color).multiplyScalar(s.index === seat ? 0.5 : 0.22) });
+        // tapered bat: wide base (radius 0.40) → narrow tip (0.18), laid along local +X with the BASE at local origin (the pivot)
+        const geo = new THREE.CylinderGeometry(0.18, 0.40, len, 12); geo.rotateZ(-Math.PI / 2); geo.translate(len / 2, 0, 0);
+        const mesh = new THREE.Mesh(geo, mat); mesh.scale.set(1, 0.7, 1);     // flatten a touch so it lies like a flipper
+        const pivot = new THREE.Group(); pivot.add(mesh); root.add(pivot);
+        out.push({ pivot, mat, seat: s.index, si, sd, pivotOff, len, g, s });
+      }
     }
     return out;
   }
@@ -267,7 +296,22 @@ export function makeRenderer(THREE, opts) {
         // knocked-out goalie (Penguin Wars stun): tip the bar over + dim it so it reads as "down"
         const stun = snap.stunned && snap.stunned[p.seat];
         p.mesh.rotation.z = stun ? 1.1 : 0;
-        if (p.mesh.material.emissive) p.mesh.material.emissive.setHex(SEAT_COLORS[p.seat % SEAT_COLORS.length]).multiplyScalar(stun ? 0.05 : (p.seat === seat ? 0.5 : 0.22));
+        if (p.mat && p.mat.emissive) p.mat.emissive.setHex(SEAT_COLORS[p.seat % SEAT_COLORS.length]).multiplyScalar(stun ? 0.05 : (p.seat === seat ? 0.5 : 0.22));
+      }
+    }
+
+    // position + rotate the pivoting flippers from the snapshot angles (each bat pivots at its base about the vertical axis)
+    if (snap.flippers) {
+      for (const fl of flippers) {
+        const angs = snap.flippers[fl.seat]; if (!angs) continue;
+        const phi = angs[fl.si], g = fl.g, sObj = fl.s, dir = g.dir, inward = sObj.inward, sd = fl.sd, toward = -sd;
+        const px = g.center.x + dir.x * (sd * fl.pivotOff) + inward.x * cfg.flipperInset;
+        const py = g.center.y + dir.y * (sd * fl.pivotOff) + inward.y * cfg.flipperInset;
+        const ax = (dir.x * toward) * Math.cos(phi) + inward.x * Math.sin(phi);
+        const ay = (dir.y * toward) * Math.cos(phi) + inward.y * Math.sin(phi);
+        fl.pivot.position.set(px, hAt(arena.radius) + 0.25, py);
+        fl.pivot.rotation.y = -Math.atan2(ay, ax);
+        if (fl.mat.emissive) fl.mat.emissive.setHex(SEAT_COLORS[fl.seat % SEAT_COLORS.length]).multiplyScalar(fl.seat === seat ? 0.5 : 0.22);
       }
     }
 
@@ -319,6 +363,10 @@ export function makeRenderer(THREE, opts) {
       const color = hexs(SEAT_COLORS[e.seat % SEAT_COLORS.length]);
       juice.burst(e.x, hAt(Math.hypot(e.x, e.y)) + 0.25, e.y, { n: 10, color, speed: 5, life: 0.4, gravity: -5 });
       if (e.seat === seat) addTrauma(0.22);
+    } else if (e.type === "flipper") {
+      const color = hexs(SEAT_COLORS[e.seat % SEAT_COLORS.length]);
+      juice.burst(e.x, hAt(Math.hypot(e.x, e.y)) + 0.25, e.y, { n: 12, color, speed: 6, life: 0.4, gravity: -5 });
+      if (e.seat === seat) addTrauma(0.26);
     } else if (e.type === "bumper") {
       juice.burst(e.x, hAt(Math.hypot(e.x, e.y)) + 0.3, e.y, { n: 14, color: "#ffd35c", speed: 6, life: 0.4, gravity: -5 });
       addTrauma(0.18);

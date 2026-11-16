@@ -43,13 +43,37 @@ export const DEFAULTS = Object.freeze({
   paddleStunMs: 1100,      // how long a struck paddle stays knocked out
   chargeFullMs: 600,       // hold time to a full charge (Penguin Wars charge-up throw); builds EXTRA power for a stun-capable attack
   chargeBonusPower: 12,    // extra impulse added at full charge (lets a charged shot exceed maxFlickPower)
+  // ── pivoting flippers (opt-in; REPLACES the sliding goalie with two classic pinball flippers per goal that the player FLIPS.
+  //    Mined from js_flipper_redux_tree / js_pinball / JensonChoi + FarSight geometry: a segment pivoting about a fixed base,
+  //    snapping between a rest and active angle; the launch is the tip velocity ω·r at the contact — hardest at the tip.) ──
+  flippers: false,          // enable pivoting flippers (off → the sliding goalie paddle is used instead)
+  flipperLenFrac: 0.40,     // flipper arm length as a fraction of the goal-mouth width
+  flipperPivotFrac: 0.46,   // each flipper's pivot offset from goal center (± along the edge); with the length above this leaves a
+                            // real CENTER DRAIN GAP at rest (~1 marble-plus wide) — you flip to bat balls off the flippers, and a
+                            // ball through the center gap drains into the goal (gets captured), exactly like a real table.
+  flipperRestDeg: -24,      // rest elevation of the arm above the goal line (tips angled DOWN toward the drain)
+  flipperActiveDeg: 32,     // flipped elevation (tips swing UP); sweep = active − rest ≈ 56° (mined ~35–60°)
+  flipperSpeedDps: 1100,    // angular slew toward the target angle (deg/s) — a snappy flip
+  flipperInset: 0.5,        // how far inside the goal line the pivots sit (sim units)
+  flipperRestitution: 0.85, // bounce off a flipper face
+  flipperTipImpart: 0.55,   // extra punch: fraction of the flipper's tip velocity (ω·r) added to a struck marble on the flip
   // ── seat occupancy + grouping ──
   closedSeats: null,       // array of seat indices whose goal is WALLED (no marbles seeded, never captures, excluded from win) — the empty-goal blocker
   fillEmptyWithBots: true,  // online: seats with no human → bots (true) OR closed/walled (false). Few players / uneven teams.
   seatGroups: null,        // length-N seat→groupId map; win is by GROUP total (default: each seat its own group). [0,1,0,1] = 2 players each owning 2 opposite goals
   // ── accelerating rally (opt-in; ArcadePaddleBall) — live marbles speed up over time instead of only damping, for escalating tension ──
-  rallyAccel: 0,           // per-second fractional speed growth for live marbles (0 = off)
+  rallyAccel: 0,           // per-second approach-rate toward rallyMaxSpeed for live marbles (0 = off; eases in, no hard snap)
   rallyMaxSpeed: 22,       // cap on rally-accelerated marble speed
+  // ── physics pass (ALL opt-in; each 0/off → byte-identical to the base billiard model). Refines how balls move + bounce. ──
+  spin: 0,                 // enable ball ENGLISH/spin: a per-marble angular scalar that curves flight + kicks off surfaces (0 = off)
+  spinCurve: 0.9,          // Magnus: sideways curve applied to velocity per unit spin per second
+  spinDecay: 1.1,          // spin damping per second (how fast english bleeds off)
+  spinGrip: 0.3,           // contact friction that trades tangential slip ↔ spin on every wall/obstacle/paddle bounce
+  spinMax: 40,             // clamp on |spin| so a scrape can't runaway
+  restitutionCurve: 0,     // speed-dependent restitution slope (0 = constant e): effective e = e0 − curve·|vn|, floored at restitutionMin
+  restitutionMin: 0.45,    // floor for the restitution curve (hard hits stay bouncy enough)
+  stopEps: 0,              // hard-stop deadzone (0 = off): a near-still marble the dome is too weak to push parks EXACTLY (no creep)
+  maxBallSpeed: 0,         // global speed clamp (0 = off): tames charge + slingshot-kick + rally stacking into absurd speeds
   // ── pinball furniture (SPEC §2): a data-driven collider list so bumpers/hazards/spinners drop in as new types. See mines/ball-arena-genre.md ──
   obstacles: null,         // e.g. [{ type:"bumper", x, y, r, kick }] — circular bumper: reflect + an outward restitution kick
 });
@@ -88,6 +112,7 @@ if (typeof process !== "undefined" && process.argv?.[1]?.replace(/\\/g, "/").end
   ok(c.N === 8 && c.startStock === 5 && c.radius === DEFAULTS.radius, "makeConfig merges + clamps N");
   ok(makeConfig().N === 4, "default config N=4");
   ok(SEAT_COLORS.length >= 8, "at least 8 seat colors");
+  ok(DEFAULTS.spin === 0 && DEFAULTS.restitutionCurve === 0 && DEFAULTS.stopEps === 0 && DEFAULTS.maxBallSpeed === 0, "physics pass is off by default (byte-identical base model)");
   let threw = false; try { makeConfig(null); makeConfig(undefined); } catch (_e) { threw = true; } ok(!threw, "makeConfig junk-safe");
   if (fails) { console.log("config.mjs: " + fails + " FAILED"); process.exit(1); }
   console.log("config.mjs self-test PASSED — frozen marble enum, N clamp (even-only / 2-lozenge), makeConfig merge, seat palette.");

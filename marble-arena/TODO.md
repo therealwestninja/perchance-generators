@@ -25,6 +25,17 @@
    XSS → escape on render, malformed RPC args, disconnect spam. Tunneling at goal gaps (swept collision already in sim —
    red-room it at extreme speeds). Netcode desync/latency, mobile perf (InstancedMesh draw calls, GC).
 
+## Mined pinball wins + roadmap (2026-11-16 — 4 mines: FarSight model-geometry + js_flipper_redux_tree + js_pinball + JensonChoi)
+Mine docs in `mines/`: `pinball-model-geometry-2.md` (cracked FarSight `.rez`!), `-stern.md`, `mine-js-flipper-redux-tree.md`, `mine-js-pinball.md`, `mine-jensonchoi-pinball.md`.
+- **DONE this pass:** pivoting flippers (opt-in `cfg.flippers`) — segment pivoting at the base, rest/active angles, **tip-velocity launch ω·r** (harder at the tip), center drain gap, flip FX; bot flipper defense; A/B menu button. Goalie paddle reshaped flat-slab → rounded capsule. Lozenge containment backstop made geometry-aware.
+- **Scoring overlay (HIGH — 3 mines converge):** add a `points`/`score` field on each `cfg.obstacles` entry; the sim already fires bumper/spinner/target/slingshot/flipper events — carry `o.points` in them and tally in the HUD, so the sim stays determinism-pure (score never in the sim state). Then **drop-target banks**: group targets by `bankId`, fire a `bankComplete` event (+combo/multiball hook) when all are dropped.
+- **Asset-free WebAudio SFX (2 mines):** a ~10-line procedural oscillator `beep(freq,dur)` → `src/sfx.mjs` off the drained event stream (thock/click/flip/capture/win). Satisfies the SFX backlog AND the no-proprietary-assets rule. CSP-safe.
+- **Nudge/tilt (data model mined):** `sim.nudge(dx,dy)` = a small impulse to all live marbles, gated by a per-seat cooldown mirroring `seatCooldownUntil`; a `tiltWarnings` budget → `tilt` event (penalty: freeze flippers briefly). 
+- **Sensor/trigger furniture → gate/saucer/magnet (ROADMAP):** a pass-through collider that fires an effect without reflecting — model on the existing spinner `continue` branch in `collideObstacles`. (`isSensor` from the mines.)
+- **Small WINS:** per-collider hit **cooldown** for bumper/target (debounce the event while the ball overlaps across frames — we already do it for spinners); a one-scalar **hit-flash** per collider (emissive glow + scale pop) in `render.mjs`; velocity-based **ball-roll** render spin.
+- **Flipper follow-ups:** FLIP over the wire (`net/protocol.mjs` + `netCore.setFlipper` — flippers are local-only now); the kinematic flipper is snappy + deterministic (good for netcode) but won't *cradle* a held ball like a compliant joint — accept or add a hold-dampen.
+- **Authoring (IMPROVEMENT):** js_pinball's declarative table JSON (`{flippers, walls, bumpers, dropTargetBanks, physics, meta}`) is a cleaner authoring shape than inline `cfg.obstacles`; consider a `cfg.walls` list for authored non-polygon tables + theme tokens for arena skins.
+
 ## Open design decisions (SPEC §12)
 - Final title / branding (codename marble-arena); marble art style; hippo mascots or pure marbles.
 - Flick scheme: slingshot pull-back (current default) vs shuffleboard push — playtest.

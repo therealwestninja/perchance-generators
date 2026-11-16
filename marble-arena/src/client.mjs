@@ -24,6 +24,7 @@ function localCore(o) {
     snapshot: () => { const s = sim.snapshot(); s.timeLeftMs = sim.timeLeftMs(); return s; },
     advance: (dt) => { bots.tick(sim); return sim.step(dt); },   // local = authoritative step here
     paddleEnabled: !!sim.cfg.paddle, paddleSeg: (s) => sim.paddleSeg(s), worldToPaddle: (s, x, y) => sim.worldToPaddlePos(s, x, y), setPaddleTarget: (s, p) => sim.setPaddleTarget(s, p),
+    setFlipper: (s, side, active) => sim.setFlipper(s, side, active),
     groupOf: (s) => sim.groupOf(s),
     sim,
   };
@@ -71,6 +72,19 @@ export function makeClient(THREE, opts) {
   });
   input.attach();
 
+  // ── flipper controls (cfg.flippers): hold to flip. Keyboard A/← = left, D/→ = right; touch = bottom-left / bottom-right zones.
+  // One gesture flips the matching flipper on every controlled goal (mirrored on the others, like the paddle).
+  const flipPointers = {};
+  function flipAll(side, active) { if (core.setFlipper) for (const s of controlSeats) core.setFlipper(s, side * mirrorSign(s), active); vibrate(active ? 8 : 0); }
+  function onKeyDown(e) { if (!core.cfg.flippers || e.repeat) return; if (e.code === "ArrowLeft" || e.code === "KeyA") flipAll(-1, true); else if (e.code === "ArrowRight" || e.code === "KeyD") flipAll(1, true); }
+  function onKeyUp(e) { if (!core.cfg.flippers) return; if (e.code === "ArrowLeft" || e.code === "KeyA") flipAll(-1, false); else if (e.code === "ArrowRight" || e.code === "KeyD") flipAll(1, false); }
+  function onFlipDown(e) { if (!core.cfg.flippers) return; const w = canvas.clientWidth || window.innerWidth; let side = 0; if (e.clientX < w * 0.4) side = -1; else if (e.clientX > w * 0.6) side = 1; if (side) { flipPointers[e.pointerId] = side; flipAll(side, true); } }
+  function onFlipUp(e) { const side = flipPointers[e.pointerId]; if (side) { flipAll(side, false); delete flipPointers[e.pointerId]; } }
+  if (core.cfg.flippers) {
+    window.addEventListener("keydown", onKeyDown); window.addEventListener("keyup", onKeyUp);
+    canvas.addEventListener("pointerdown", onFlipDown); window.addEventListener("pointerup", onFlipUp); window.addEventListener("pointercancel", onFlipUp);
+  }
+
   function fit() { render.resize(canvas.clientWidth || window.innerWidth, canvas.clientHeight || window.innerHeight); }
   window.addEventListener("resize", fit); fit();
 
@@ -92,7 +106,11 @@ export function makeClient(THREE, opts) {
   function frame(ts) { if (!running) return; const dt = last ? Math.min(60, ts - last) : 16.7; last = ts; tick(dt); raf = requestAnimationFrame(frame); }
   function start() { if (running) return; running = true; last = 0; raf = requestAnimationFrame(frame); }
   function stop() { running = false; cancelAnimationFrame(raf); }
-  function destroy() { stop(); input.detach(); hud.destroy(); window.removeEventListener("resize", fit); if (core.net) core.net.close(); }
+  function destroy() {
+    stop(); input.detach(); hud.destroy(); window.removeEventListener("resize", fit);
+    if (core.cfg.flippers) { window.removeEventListener("keydown", onKeyDown); window.removeEventListener("keyup", onKeyUp); canvas.removeEventListener("pointerdown", onFlipDown); window.removeEventListener("pointerup", onFlipUp); window.removeEventListener("pointercancel", onFlipUp); }
+    if (core.net) core.net.close();
+  }
 
-  return { start, stop, destroy, tick, core, sim: core.sim, net: core.net, render, hud, seat, N };
+  return { start, stop, destroy, tick, core, sim: core.sim, net: core.net, render, hud, seat, N, flip: (side, active) => flipAll(side, active) };
 }

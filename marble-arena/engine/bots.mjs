@@ -13,7 +13,22 @@ export function makeBot(seat, opts) {
   let wander = 0, wanderN = 0;
   // goalie defense (port of Pummel Party's PongPlayer AI, mines/pummel-party-pong.md): steer the paddle to intercept the
   // soonest incoming marble heading into our goal, plus a slow wander so the bot isn't a perfect wall.
+  // flipper defense: flip the side an incoming marble is arriving on, but only once it's CLOSE (so a flip actually bats it).
+  function defendFlippers(sim) {
+    const s = sim.arena.seats[seat], out = s.edge.goal.outward, ctr = s.goalCenter, tang = s.edge.goal.dir;
+    const react = 0.30 + skill * 0.25;                 // better bots react from further out (longer look-ahead window)
+    let wantL = false, wantR = false;
+    for (const m of sim.marbles) {
+      if (m.state !== 1) continue;
+      const vOut = m.vx * out.x + m.vy * out.y; if (vOut <= 0.02) continue;
+      const t = ((ctr.x - m.x) * out.x + (ctr.y - m.y) * out.y) / vOut; if (t < 0 || t > react) continue;
+      const lat = (m.x + m.vx * t - ctr.x) * tang.x + (m.y + m.vy * t - ctr.y) * tang.y;
+      if (lat < 0) wantL = true; else wantR = true;
+    }
+    sim.setFlipper(seat, -1, wantL); sim.setFlipper(seat, 1, wantR);
+  }
   function defend(sim) {
+    if (sim.cfg.flippers && sim.setFlipper) return defendFlippers(sim);
     if (!sim.cfg.paddle || !sim.setPaddleTarget) return;
     if (wanderN-- <= 0) { wander = (rng() * 2 - 1) * sim.cfg.marbleRadius * 2.5; wanderN = 120; }
     const s = sim.arena.seats[seat], out = s.edge.goal.outward, ctr = s.goalCenter, tang = s.edge.goal.dir;
@@ -100,6 +115,15 @@ if (typeof process !== "undefined" && process.argv?.[1]?.replace(/\\/g, "/").end
   const aiH = makeBots(simH, { human: 1, seed: 3 });
   ok(aiH.bots.length === 3 && !aiH.bots.some((b) => b.seat === 1), "human seat excluded from bots");
 
+  // flipper mode: an all-bot flipper match runs clean (conserved, finite, terminates) and the bots actually work the flippers
+  { const sim = makeSim({ N: 2, startStock: 4, radius: 11, flippers: true, timerMs: 60000, flickCooldownMs: 200 }, { seed: 77 });
+    const ai = makeBots(sim, { seed: 77, skill: 0.8 }); const total = sim.marbles.length;
+    let f = 0, flips = 0, conserved = true;
+    while (sim.winner == null && f < 60 * 80) { ai.tick(sim); for (const e of sim.step(16.7)) if (e.type === "flipper") flips++; if (sim.marbles.length !== total) { conserved = false; break; } f++; }
+    ok(conserved && sim.marbles.every((m) => Number.isFinite(m.x)), "flipper all-bot match: marbles conserved + finite");
+    ok(sim.winner != null, "flipper all-bot match terminates");
+    ok(flips > 0, "bots actually work the flippers (" + flips + " flipper deflections)"); }
+
   if (fails) { console.log("bots.mjs: " + fails + " FAILED"); process.exit(1); }
-  console.log("bots.mjs self-test PASSED — all-bot matches terminate with a 0-owned winner (N=2/4/6/8), deterministic, human-seat excluded.");
+  console.log("bots.mjs self-test PASSED — all-bot matches terminate with a 0-owned winner (N=2/4/6/8), deterministic, human-seat excluded, + flipper-mode defense.");
 }

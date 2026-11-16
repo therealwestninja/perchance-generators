@@ -25,6 +25,12 @@ export function makeSim(cfgIn, opts) {
   const rng = typeof o.rng === "function" ? o.rng : mulberry32((o.seed >>> 0) || 0xA11CE);
   const arena = buildArena(cfg);
   const N = arena.N;
+  // the real "outside the arena" radius = the furthest wall vertex from center, × a small margin. For an N-gon every vertex
+  // sits on the circumcircle so this is exactly radius×1.12 (FFA behavior byte-identical); for the 2-player LOZENGE the corners
+  // sit BEYOND `radius`, so this stops a ball legitimately deep in a corner from being wrongly yanked by the backstop.
+  let _maxVertR = 0;
+  for (const e of arena.edges) { const ra = Math.hypot(e.a.x, e.a.y), rb = Math.hypot(e.b.x, e.b.y); if (ra > _maxVertR) _maxVertR = ra; if (rb > _maxVertR) _maxVertR = rb; }
+  const escapeR = (_maxVertR || arena.radius) * 1.12;
   const h = 1 / cfg.tickHz;                  // fixed step seconds
   const friction = cfg.k_friction;
 
@@ -49,6 +55,24 @@ export function makeSim(cfgIn, opts) {
   const isStunned = (seat) => cfg.paddleStun && timeMs < paddleStunUntil[seat];
   const paddleHalfLen = () => cfg.paddleHalfLenFrac * (cfg.goalWidthFrac * arena.seats[0].edge.length);
   const paddleRange = () => cfg.paddleRangeFrac * (cfg.goalWidthFrac * arena.seats[0].edge.length);
+
+  // ── pivoting flippers (opt-in, cfg.flippers): two per seat (si 0=left/-1, 1=right/+1), each a segment pivoting about a fixed
+  // base near the goal-mouth ends, snapping between a rest and active angle. REPLACES the sliding paddle when enabled. ──
+  const SIDE = [-1, 1];
+  const flipRestA = cfg.flipperRestDeg * Math.PI / 180, flipActiveA = cfg.flipperActiveDeg * Math.PI / 180;
+  const flipAngle = [], flipOmega = [], flipActive = [];
+  for (let s = 0; s < N; s++) { flipAngle[s] = [flipRestA, flipRestA]; flipOmega[s] = [0, 0]; flipActive[s] = [false, false]; }
+  // the current segment (pivot → tip) of seat's flipper si, in sim coords; the arm points toward the goal CENTER, elevated by phi.
+  function flipperSeg(seat, si) {
+    const s = arena.seats[seat], g = s.edge.goal, dir = g.dir, inward = s.inward, sd = SIDE[si];
+    const gw = g.width, len = cfg.flipperLenFrac * gw, pivotOff = cfg.flipperPivotFrac * gw;
+    const px = g.center.x + dir.x * (sd * pivotOff) + inward.x * cfg.flipperInset;
+    const py = g.center.y + dir.y * (sd * pivotOff) + inward.y * cfg.flipperInset;
+    const phi = flipAngle[seat][si], toward = -sd;      // left pivot (sd=-1) → arm points +dir toward center, and vice-versa
+    const ax = (dir.x * toward) * Math.cos(phi) + inward.x * Math.sin(phi);
+    const ay = (dir.y * toward) * Math.cos(phi) + inward.y * Math.sin(phi);
+    return { px, py, tx: px + ax * len, ty: py + ay * len, ax, ay, len, sd, pivotOff };
+  }
   // the paddle's current segment for a seat: a line of length 2·halfLen centered at goalCenter + tangent·pos, inset inside the goal
   function paddleSeg(seat) {
     const s = arena.seats[seat], g = s.edge.goal;
@@ -75,7 +99,7 @@ export function makeSim(cfgIn, opts) {
       if (closedSet.has(seat)) continue;                 // a closed (walled) seat owns no marbles
       for (let k = 0; k < cfg.startStock; k++) {
         const p = stockPos(seat, k);
-        marbles.push({ id: nextId++, owner: seat, x: p.x, y: p.y, vx: 0, vy: 0, state: MARBLE.inStock, settled: true, stockSlot: k, reserveAt: 0 });
+        marbles.push({ id: nextId++, owner: seat, x: p.x, y: p.y, vx: 0, vy: 0, spin: 0, state: MARBLE.inStock, settled: true, stockSlot: k, reserveAt: 0 });
       }
     }
     timeMs = 0; winner = null; events = []; seatCooldownUntil.fill(0);
@@ -99,7 +123,7 @@ export function makeSim(cfgIn, opts) {
     if (mag < 1e-4) return false;
     const cap = cfg.maxFlickPower + (cfg.chargeBonusPower || 0);   // charged shots may exceed the normal clamp (Penguin Wars)
     if (mag > cap) { const s = cap / mag; ix *= s; iy *= s; }
-    m.state = MARBLE.live; m.settled = false; m.vx = ix; m.vy = iy;
+    m.state = MARBLE.live; m.settled = false; m.vx = ix; m.vy = iy; m.spin = 0;
     seatCooldownUntil[seat] = timeMs + cfg.flickCooldownMs;
     return true;
   }
@@ -157,10 +181,54 @@ export function makeSim(cfgIn, opts) {
       if (cfg.paddleStun && sp >= cfg.paddleStunSpeed) { paddleStunUntil[seat] = timeMs + cfg.paddleStunMs; events.push({ type: "stun", seat, x: m.x, y: m.y }); }
       m.vx = dx * sp + seg.tang.x * seg.vel * cfg.paddleImpart;
       m.vy = dy * sp + seg.tang.y * seg.vel * cfg.paddleImpart;
+      // the goalie scrapes english onto the ball: a moving paddle imparts spin (opt-in, clamped)
+      if (cfg.spin) { m.spin += seg.vel * cfg.spinGrip; if (m.spin > cfg.spinMax) m.spin = cfg.spinMax; else if (m.spin < -cfg.spinMax) m.spin = -cfg.spinMax; }
       events.push({ type: "paddle", id: m.id, seat, x: m.x, y: m.y });
       return true;
     }
     return false;
+  }
+
+  // pivoting-flipper collision: reflect the marble off the flipper segment RELATIVE to the moving surface (so a swinging flipper
+  // LAUNCHES the ball, not just blocks it), with the tip-velocity gradient ω·r — hardest at the tip, zero at the pivot. Returns
+  // true if it hit (caller skips capture/walls this substep). The deflection reuses our aim-by-geometry + english; the flip
+  // "punch" is the extra tip-velocity term (the one thing a sliding paddle can't do).
+  function flipperCollide(m) {
+    for (let seat = 0; seat < N; seat++) {
+      if (closedSet.has(seat)) continue;
+      for (let si = 0; si < 2; si++) {
+        const f = flipperSeg(seat, si);
+        const cp = closestOnSeg(m.x, m.y, f.px, f.py, f.tx, f.ty);
+        const nx = m.x - cp.x, ny = m.y - cp.y; const d = Math.hypot(nx, ny);
+        if (d >= cfg.marbleRadius || d <= 1e-9) continue;
+        const ux = nx / d, uy = ny / d; m.x += ux * (cfg.marbleRadius - d); m.y += uy * (cfg.marbleRadius - d);
+        const rC = Math.hypot(cp.x - f.px, cp.y - f.py), om = flipOmega[seat][si];   // contact surface speed = ω·r ⟂ to the arm
+        const vtx = -f.ay * om * rC, vty = f.ax * om * rC;
+        const relvn = (m.vx - vtx) * ux + (m.vy - vty) * uy;                         // closing speed relative to the moving face
+        if (relvn < 0) { const j = -(1 + restad(cfg.flipperRestitution, relvn)) * relvn; m.vx += j * ux; m.vy += j * uy; }
+        const vn = vtx * ux + vty * uy; if (vn > 0) { m.vx += ux * vn * cfg.flipperTipImpart; m.vy += uy * vn * cfg.flipperTipImpart; }  // flip punch
+        applyEnglish(m, ux, uy);
+        m.settled = false; events.push({ type: "flipper", id: m.id, seat, side: f.sd, x: m.x, y: m.y });
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // ── physics-pass helpers (all no-ops unless their cfg flag is on, so the base model stays byte-identical) ──
+  // speed-dependent restitution: hard hits lose a touch more energy (realistic + kills perpetual high-energy pinging).
+  function restad(e0, vn) { if (!cfg.restitutionCurve) return e0; const e = e0 - cfg.restitutionCurve * Math.abs(vn); return e < cfg.restitutionMin ? cfg.restitutionMin : (e > e0 ? e0 : e); }
+  // ENGLISH: at a contact with outward normal (ux,uy), friction trades the marble's tangential SLIP with its spin — a ball with
+  // sidespin kicks off at an angle, and a sliding ball picks up spin. (ball "surface speed" = spin·radius along the tangent.)
+  function applyEnglish(m, ux, uy, extraSpin) {
+    if (!cfg.spin) return;
+    const tx = -uy, ty = ux;                                  // tangent (left-perp of the normal)
+    const vt = m.vx * tx + m.vy * ty;                         // tangential velocity at the contact
+    const slip = vt - m.spin * cfg.marbleRadius;              // difference between sliding and rolling
+    const dvt = cfg.spinGrip * slip;
+    m.vx -= tx * dvt; m.vy -= ty * dvt;                       // friction removes slip from the tangential velocity …
+    m.spin += dvt / cfg.marbleRadius + (extraSpin || 0);      // … and feeds it into spin (plus any scrape from a moving paddle)
+    if (m.spin > cfg.spinMax) m.spin = cfg.spinMax; else if (m.spin < -cfg.spinMax) m.spin = -cfg.spinMax;
   }
 
   // ── pinball furniture (SPEC §2, data-driven): the obstacle list. Bumper = a circle that reflects + kicks. New types (hazard,
@@ -170,7 +238,8 @@ export function makeSim(cfgIn, opts) {
   function reflectKick(m, ux, uy, pen, kick, evType, oref) {
     m.x += ux * pen; m.y += uy * pen;
     const vn = m.vx * ux + m.vy * uy;
-    if (vn < 0) { const j = -(1 + cfg.marbleRestitution) * vn; m.vx += j * ux; m.vy += j * uy; }
+    if (vn < 0) { const j = -(1 + restad(cfg.marbleRestitution, vn)) * vn; m.vx += j * ux; m.vy += j * uy; }
+    applyEnglish(m, ux, uy);
     if (kick) { m.vx += ux * kick; m.vy += uy * kick; }
     m.settled = false; events.push({ type: evType, id: m.id, x: m.x, y: m.y });
     if (oref && oref.drop) oref._dropped = true;   // a drop target falls after one hit
@@ -209,16 +278,26 @@ export function makeSim(cfgIn, opts) {
     m.vx += (m.x / r) * a * dt; m.vy += (m.y / r) * a * dt;
     const fr = Math.max(0, 1 - friction * dt);
     m.vx *= fr; m.vy *= fr;
-    // accelerating rally (opt-in): live marbles speed UP over time toward a cap, for escalating tension (ArcadePaddleBall)
-    if (cfg.rallyAccel > 0) { const sp0 = Math.hypot(m.vx, m.vy); if (sp0 > 0.5 && sp0 < cfg.rallyMaxSpeed) { const g = 1 + cfg.rallyAccel * dt; m.vx *= g; m.vy *= g; } }
+    // ENGLISH (opt-in): spin curves the flight (Magnus) and bleeds off over time — gives bounces a lingering "english" feel
+    if (cfg.spin && m.spin) {
+      const sp = Math.hypot(m.vx, m.vy);
+      if (sp > 1e-4) { const px = -m.vy / sp, py = m.vx / sp; const curve = m.spin * cfg.spinCurve * dt; m.vx += px * curve; m.vy += py * curve; }
+      m.spin *= Math.max(0, 1 - cfg.spinDecay * dt);
+      if (Math.abs(m.spin) < 1e-4) m.spin = 0;
+    }
+    // accelerating rally (opt-in): live marbles EASE toward a cap over time (asymptotic approach, no hard snap) — ArcadePaddleBall
+    if (cfg.rallyAccel > 0) { const sp0 = Math.hypot(m.vx, m.vy); if (sp0 > 0.5 && sp0 < cfg.rallyMaxSpeed) { const ns = sp0 + (cfg.rallyMaxSpeed - sp0) * Math.min(1, cfg.rallyAccel * dt); if (ns > sp0) { const g = ns / sp0; m.vx *= g; m.vy *= g; } } }
+    // global speed clamp (opt-in): keep charge + slingshot-kick + rally stacking from producing absurd (tunnel-risking) speeds
+    if (cfg.maxBallSpeed > 0) { const sp = Math.hypot(m.vx, m.vy); if (sp > cfg.maxBallSpeed) { const k = cfg.maxBallSpeed / sp; m.vx *= k; m.vy *= k; } }
     // substep the displacement so a fast marble can't tunnel a wall or skip the capture band
     const speed = Math.hypot(m.vx, m.vy);
     const steps = Math.max(1, Math.ceil((speed * dt) / (cfg.marbleRadius * 0.5)));
     const sdt = dt / steps;
     for (let s = 0; s < steps; s++) {
       m.x += m.vx * sdt; m.y += m.vy * sdt;
-      // a goalie paddle guards the goal before the capture band — if it deflects, no capture/wall this substep
-      if (cfg.paddle && paddleCollide(m)) continue;
+      // a goalie (sliding paddle OR pivoting flippers) guards the goal before the capture band — if it deflects, skip this substep
+      if (cfg.flippers) { if (flipperCollide(m)) continue; }
+      else if (cfg.paddle && paddleCollide(m)) continue;
       // pinball furniture (bumpers, …) — interior colliders
       if (obstacles.length && collideObstacles(m)) continue;
       // capture takes priority over walls (the goal is a gap in the wall)
@@ -234,7 +313,7 @@ export function makeSim(cfgIn, opts) {
             const pen = cfg.marbleRadius - dist;
             m.x += ux * pen; m.y += uy * pen;                        // push out of the wall
             const vn = m.vx * ux + m.vy * uy;
-            if (vn < 0) { const j = -(1 + cfg.wallRestitution) * vn; m.vx += j * ux; m.vy += j * uy; events.push({ type: "bounce", id: m.id, x: m.x, y: m.y }); }
+            if (vn < 0) { const j = -(1 + restad(cfg.wallRestitution, vn)) * vn; m.vx += j * ux; m.vy += j * uy; applyEnglish(m, ux, uy); events.push({ type: "bounce", id: m.id, x: m.x, y: m.y }); }
           }
         }
       }
@@ -244,8 +323,21 @@ export function makeSim(cfgIn, opts) {
 
   // one fixed step of the whole world
   function fixedStep() {
+    // integrate the pivoting flippers: slew each flipper's angle toward its rest/active target, capturing ω for the launch
+    if (cfg.flippers) {
+      const slew = cfg.flipperSpeedDps * Math.PI / 180;
+      for (let seat = 0; seat < N; seat++) {
+        if (closedSet.has(seat)) continue;
+        for (let si = 0; si < 2; si++) {
+          const target = flipActive[seat][si] ? flipActiveA : flipRestA;
+          const cur = flipAngle[seat][si], diff = target - cur, maxStep = slew * h;
+          const na = Math.abs(diff) <= maxStep ? target : cur + Math.sign(diff) * maxStep;
+          flipOmega[seat][si] = (na - cur) / h; flipAngle[seat][si] = na;
+        }
+      }
+    }
     // integrate the goalie paddles (inertial: accelerate on input, clamp speed, friction to a stop, clamp to the edge range)
-    if (cfg.paddle) {
+    else if (cfg.paddle) {
       const range = paddleRange();
       for (let seat = 0; seat < N; seat++) {
         if (closedSet.has(seat)) continue;
@@ -269,7 +361,7 @@ export function makeSim(cfgIn, opts) {
       // (never by its own — that one gets pulled back inside instead, so a flick toward your own wall can't self-capture).
       if (cap < 0) {
         const r = Math.hypot(m.x, m.y);
-        if (r > arena.radius * 1.12) {
+        if (r > escapeR) {
           const owner = nearestGoalOwner(m.x, m.y);
           if (owner !== m.owner) cap = owner;
           else { const k = (arena.radius * 0.88) / (r || 1e-6); m.x *= k; m.y *= k; const vn = (m.vx * m.x + m.vy * m.y) / (r * r || 1e-6); m.vx -= 2 * vn * m.x; m.vy -= 2 * vn * m.y; m.vx *= 0.4; m.vy *= 0.4; }
@@ -277,7 +369,7 @@ export function makeSim(cfgIn, opts) {
       }
       if (cap >= 0) {
         const from = m.owner;
-        m.owner = cap; m.state = MARBLE.captured; m.vx = 0; m.vy = 0; m.settled = true;
+        m.owner = cap; m.state = MARBLE.captured; m.vx = 0; m.vy = 0; m.spin = 0; m.settled = true;
         m.reserveAt = timeMs + cfg.reserveDelayMs;
         events.push({ type: "capture", id: m.id, from, to: cap, x: m.x, y: m.y });
       }
@@ -293,7 +385,7 @@ export function makeSim(cfgIn, opts) {
           const ux = dx / d, uy = dy / d; const pen = (min - d) / 2;
           a.x -= ux * pen; a.y -= uy * pen; b.x += ux * pen; b.y += uy * pen;
           const rvx = b.vx - a.vx, rvy = b.vy - a.vy; const vn = rvx * ux + rvy * uy;
-          if (vn < 0) { const j2 = -(1 + cfg.marbleRestitution) * vn / 2; a.vx -= j2 * ux; a.vy -= j2 * uy; b.vx += j2 * ux; b.vy += j2 * uy; a.settled = b.settled = false; }
+          if (vn < 0) { const j2 = -(1 + restad(cfg.marbleRestitution, vn)) * vn / 2; a.vx -= j2 * ux; a.vy -= j2 * uy; b.vx += j2 * ux; b.vy += j2 * uy; a.settled = b.settled = false; }
         }
       }
     }
@@ -301,12 +393,19 @@ export function makeSim(cfgIn, opts) {
     for (const m of marbles) {
       if (m.state === MARBLE.live) {
         const sp = Math.hypot(m.vx, m.vy);
+        // hard-stop deadzone (opt-in): if the marble is near-still AND the dome here is too weak to push it, PARK it exactly —
+        // no perpetual creep down a shallow slope, so a rested marble can actually be re-flicked.
+        if (cfg.stopEps > 0 && sp < cfg.stopEps) {
+          const rr = Math.hypot(m.x, m.y) || 1e-6;
+          // terminal creep speed here = domeAccel / friction; if that is below the deadzone, the dome can't sustain motion → park.
+          if (domeAccel(arena, rr, cfg.k_dome) < friction * cfg.stopEps) { m.vx = 0; m.vy = 0; m.spin = 0; m.settled = true; m._restN = cfg.restSteps; continue; }
+        }
         if (sp < cfg.restEps) { m._restN = (m._restN || 0) + 1; if (m._restN >= cfg.restSteps) m.settled = true; }
         else { m._restN = 0; m.settled = false; }
       } else if (m.state === MARBLE.captured && timeMs >= m.reserveAt) {
         // re-serve into the new owner's stock
         const slot = marbles.filter((x) => x.owner === m.owner && x.state === MARBLE.inStock).length;
-        const p = stockPos(m.owner, slot); m.x = p.x; m.y = p.y; m.vx = m.vy = 0;
+        const p = stockPos(m.owner, slot); m.x = p.x; m.y = p.y; m.vx = m.vy = 0; m.spin = 0;
         m.state = MARBLE.inStock; m.settled = true; m._restN = 0;
       }
     }
@@ -345,21 +444,24 @@ export function makeSim(cfgIn, opts) {
   function worldToPaddlePos(seat, x, y) { const g = arena.seats[seat].edge.goal; return (x - g.center.x) * g.dir.x + (y - g.center.y) * g.dir.y; }
   // a seat's paddle state (pos along edge, vel, normalized pos ∈ [-1,1]) — for render + net.
   function paddleState(seat) { const range = paddleRange() || 1; return { pos: paddlePos[seat], vel: paddleVel[seat], norm: paddlePos[seat] / range }; }
+  // flip a seat's flipper (side: -1 left / +1 right; active true = flipped up, false = release to rest). No-op unless cfg.flippers.
+  function setFlipper(seat, side, active) { if (cfg.flippers && seat >= 0 && seat < N && !closedSet.has(seat)) flipActive[seat][side < 0 ? 0 : 1] = !!active; }
 
   // lightweight snapshot for rendering / netcode
   function snapshot() {
     return {
       t: timeMs, winner, N,
       counts: counts(),
-      marbles: marbles.map((m) => ({ id: m.id, owner: m.owner, x: m.x, y: m.y, vx: m.vx, vy: m.vy, state: m.state })),
-      paddles: cfg.paddle ? paddlePos.slice() : null,
+      marbles: marbles.map((m) => (cfg.spin ? { id: m.id, owner: m.owner, x: m.x, y: m.y, vx: m.vx, vy: m.vy, spin: m.spin, state: m.state } : { id: m.id, owner: m.owner, x: m.x, y: m.y, vx: m.vx, vy: m.vy, state: m.state })),
+      paddles: (cfg.paddle && !cfg.flippers) ? paddlePos.slice() : null,
+      flippers: cfg.flippers ? arena.seats.map((_, s) => closedSet.has(s) ? null : flipAngle[s].slice()) : null,
       stunned: cfg.paddleStun ? arena.seats.map((_, s) => isStunned(s)) : null,
       closed: closedSet.size ? [...closedSet] : null,
       obstacles: obstacles.length ? obstacles : null,
     };
   }
 
-  const api = { cfg, arena, seed, step, flick, counts, groupCounts, snapshot, byId, timeLeftMs, setPaddleInput, setPaddleTarget, worldToPaddlePos, paddleState, paddleSeg,
+  const api = { cfg, arena, seed, step, flick, counts, groupCounts, snapshot, byId, timeLeftMs, setPaddleInput, setPaddleTarget, worldToPaddlePos, paddleState, paddleSeg, setFlipper, flipperSeg,
     groupOf: (s) => groups[s], activeGroups: () => activeGroups.slice(), isClosed: (s) => closedSet.has(s),
     get marbles() { return marbles; }, get timeMs() { return timeMs; }, get winner() { return winner; },
     canFlick(seat) { return winner == null && timeMs >= seatCooldownUntil[seat]; } };
@@ -435,6 +537,32 @@ if (typeof process !== "undefined" && process.argv?.[1]?.replace(/\\/g, "/").end
   const maxR = Math.max(...s5.marbles.map((m) => Math.hypot(m.x, m.y)));
   ok(maxR < 10 + 1.5, "no marble escapes the arena (maxR=" + maxR.toFixed(2) + " < radius+margin)");
   ok(s5.marbles.every((m) => Number.isFinite(m.x) && Number.isFinite(m.y) && Number.isFinite(m.vx)), "no NaN positions/velocities");
+
+  // ── lozenge containment backstop (geometry-aware escape radius) ──
+  // the 2-player lozenge CORNERS sit beyond `radius`, so the old radius×1.12 backstop would wrongly yank a ball legitimately
+  // deep in a corner. A marble placed in a real corner (inside the polygon, but r > the old threshold) must stay put.
+  const sl2 = makeSim({ N: 2, radius: 11, startStock: 1 }, { seed: 13 });
+  { const hw = 11 * 0.62, hh = 11; const m = sl2.marbles[0];
+    m.state = 1; m.settled = false; m.x = hw * 0.98; m.y = hh * 0.985; m.vx = 0.2; m.vy = 0; const r0 = Math.hypot(m.x, m.y);
+    ok(Math.abs(m.x) < hw && Math.abs(m.y) < hh, "test marble is INSIDE the lozenge polygon");
+    ok(r0 > 11 * 1.12, "…yet sits beyond the OLD backstop radius (r=" + r0.toFixed(2) + " > 12.32)");
+    sl2.step(16.7); const m2 = sl2.byId(m.id); const r1 = Math.hypot(m2.x, m2.y);
+    ok(m2.owner === 0 && m2.state === 1 && r1 > 10.5, "a ball in a legit lozenge corner is NOT yanked to center (stays, still owned)"); }
+  // …while a TRUE escape (well outside the geometry) is still caught
+  const sl3 = makeSim({ N: 2, radius: 11, startStock: 1 }, { seed: 14 });
+  { const m = sl3.marbles[0]; m.state = 1; m.settled = false; m.x = 20; m.y = 0; m.vx = 0; m.vy = 0;   // teleported outside
+    sl3.step(16.7); const m2 = sl3.byId(m.id); ok(Math.hypot(m2.x, m2.y) < 14 || m2.state === 2, "a ball truly outside the lozenge is still contained (pulled back or captured)"); }
+  // heavy 2-player play never escapes the lozenge geometry
+  const sl = makeSim({ N: 2, startStock: 6, radius: 11, flickCooldownMs: 50 }, { seed: 12 });
+  let lozMaxR = 0;
+  for (let frame = 0; frame < 700; frame++) {
+    for (const seat of [0, 1]) if (sl.canFlick(seat)) { const mine = sl.marbles.filter((m) => m.owner === seat && (m.state === 0 || (m.state === 1 && m.settled))); if (mine.length) { const m = mine[frame % mine.length]; const ang = frame * 1.1 + seat * 3; sl.flick(seat, m.id, Math.cos(ang) * 24, Math.sin(ang) * 24); } }
+    sl.step(16.7); for (const m of sl.marbles) { const r = Math.hypot(m.x, m.y); if (r > lozMaxR) lozMaxR = r; }
+  }
+  const cornerR = Math.max(...sl.arena.edges.flatMap((e) => [Math.hypot(e.a.x, e.a.y), Math.hypot(e.b.x, e.b.y)]));
+  ok(cornerR > 11 * 1.12, "lozenge corner distance exceeds radius×1.12 (the old backstop was below the geometry)");
+  ok(lozMaxR < cornerR * 1.12 + 0.5, "heavy lozenge play never escapes the geometry (maxR=" + lozMaxR.toFixed(2) + ")");
+  ok(sl.marbles.length === 12 && sl.marbles.every((m) => Number.isFinite(m.x)), "lozenge play stays conserved + finite");
 
   // determinism: same seed + same inputs → identical snapshot
   const mk = (seed) => { const g = makeSim({ N: 4, startStock: 4, radius: 10, flickCooldownMs: 0 }, { seed: 7 }); for (let f = 0; f < 200; f++) { if (f % 5 === 0) { const m = g.marbles.find((m) => m.owner === (f % 4) && m.state === 0); if (m) g.flick(f % 4, m.id, Math.cos(f) * 20, Math.sin(f) * 20); } g.step(16.7); } return JSON.stringify(g.snapshot()); };
@@ -572,6 +700,90 @@ if (typeof process !== "undefined" && process.argv?.[1]?.replace(/\\/g, "/").end
   // off by default: no obstacles → snapshot.obstacles null (byte-identical)
   ok(makeSim({ N: 4 }, { seed: 1 }).snapshot().obstacles == null, "no obstacles by default (byte-identical)");
 
+  // ── PHYSICS PASS (all opt-in; each null control = the base billiard model) ──
+  // byte-identical: an EXPLICIT all-off physics config matches a bare default config, step for step
+  const baseA = makeSim({ N: 4, startStock: 3, radius: 10, flickCooldownMs: 0 }, { seed: 77 });
+  const baseB = makeSim({ N: 4, startStock: 3, radius: 10, flickCooldownMs: 0, spin: 0, restitutionCurve: 0, stopEps: 0, maxBallSpeed: 0 }, { seed: 77 });
+  for (let f = 0; f < 150; f++) { for (const sx of [baseA, baseB]) { if (f === 0) { const m = sx.marbles.find((m) => m.owner === 0); sx.flick(0, m.id, 14, 9); } sx.step(16.7); } }
+  ok(JSON.stringify(baseA.snapshot()) === JSON.stringify(baseB.snapshot()), "physics flags all-off ≡ base model (byte-identical)");
+  ok(baseA.snapshot().marbles[0].spin === undefined, "spin absent from snapshot when off (default shape)");
+
+  // SPIN / Magnus: a ball given sidespin curves; spin 0 flies straight; opposite spin curves the other way. (k_dome:0 isolates.)
+  const mkCurve = (spin) => { const s = makeSim({ N: 4, startStock: 1, radius: 14, spin: 1, k_dome: 0, k_friction: 0.02 }, { seed: 50 });
+    const m = s.marbles[0]; m.state = 1; m.settled = false; m.x = 0; m.y = 0; m.vx = 10; m.vy = 0; m.spin = spin; for (let i = 0; i < 28; i++) s.step(16.7); return s.byId(m.id).y; };
+  ok(Math.abs(mkCurve(0)) < 0.05, "spin=0 → straight flight (y≈0)");
+  ok(mkCurve(22) > 0.3, "sidespin curves the flight (Magnus, +y)");
+  ok(mkCurve(-22) < -0.3, "opposite sidespin curves the other way");
+  ok(mkCurve(22) > 0 && Math.abs(mkCurve(22) + mkCurve(-22)) < 1e-6, "curve is symmetric in spin sign");
+
+  // ENGLISH off a surface: sidespin changes the sideways exit off a bumper vs. a head-on no-spin hit (which exits ~straight)
+  const mkEnglish = (spin) => { const s = makeSim({ N: 4, startStock: 1, radius: 14, spin: 1, k_dome: 0, k_friction: 0.02, obstacles: [{ type: "bumper", x: 3, y: 0, r: 0.8, kick: 0 }] }, { seed: 51 });
+    const m = s.marbles[0]; m.state = 1; m.settled = false; m.x = 0; m.y = 0; m.vx = 10; m.vy = 0; m.spin = spin; for (let i = 0; i < 22; i++) s.step(16.7); return s.byId(m.id).vy; };
+  ok(Math.abs(mkEnglish(0)) < 0.5, "head-on bumper, no spin → exits roughly straight");
+  ok(Math.abs(mkEnglish(30)) > Math.abs(mkEnglish(0)) + 0.8, "sidespin throws the ball sideways off the bumper (english)");
+
+  // RESTITUTION CURVE: a hard hit rebounds slower with the curve on; off → full constant restitution. (fire at a WALLED goal.)
+  const reb = (curve) => { const s = makeSim({ N: 4, startStock: 1, radius: 10, k_dome: 0, k_friction: 0, restitutionCurve: curve, restitutionMin: 0.3, wallRestitution: 0.8, closedSeats: [1] }, { seed: 52 });
+    const s1 = s.arena.seats[1], out = s1.edge.goal.outward, ctr = s1.goalCenter; const m = s.marbles.find((x) => x.owner === 0);
+    m.state = 1; m.settled = false; m.x = ctr.x - out.x * 2.0; m.y = ctr.y - out.y * 2.0; m.vx = out.x * 30; m.vy = out.y * 30;
+    for (let i = 0; i < 30; i++) { s.step(16.7); const mm = s.byId(m.id); if (mm.vx * out.x + mm.vy * out.y < 0) return Math.hypot(mm.vx, mm.vy); } return Math.hypot(s.byId(m.id).vx, s.byId(m.id).vy); };
+  ok(reb(0) > 20, "restitution curve OFF → hard hit keeps ~constant e (fast rebound)");
+  ok(reb(0) > reb(0.02) + 5, "restitution curve ON → a hard hit rebounds notably slower");
+
+  // HARD-STOP deadzone: a slow marble on a weak slope PARKS exactly (v=0) with stopEps; without it, it creeps forever.
+  const creep = (stopEps) => { const s = makeSim({ N: 4, startStock: 1, radius: 10, stopEps, k_friction: 1.15 }, { seed: 53 });
+    const m = s.marbles[0]; m.state = 1; m.settled = false; m.x = 1.0; m.y = 0; m.vx = 0.3; m.vy = 0; for (let i = 0; i < 150; i++) s.step(16.7); const mm = s.byId(m.id); return { sp: Math.hypot(mm.vx, mm.vy), settled: mm.settled }; };
+  ok(creep(0).sp > 0.05, "stopEps OFF → a marble creeps down the dome (never truly rests, sp=" + creep(0).sp.toFixed(2) + ")");
+  const parked = creep(0.3); ok(parked.sp === 0 && parked.settled, "stopEps ON (> terminal creep) → the marble parks EXACTLY (v=0, settled) so it can be re-flicked");
+
+  // MAX BALL SPEED clamp: an absurd velocity is capped within one step; off → uncapped.
+  const clampSim = makeSim({ N: 4, startStock: 1, radius: 10, maxBallSpeed: 20, k_dome: 0, k_friction: 0 }, { seed: 54 });
+  { const m = clampSim.marbles[0]; m.state = 1; m.settled = false; m.x = 0; m.y = 0; m.vx = 100; m.vy = 0; clampSim.step(16.7); ok(Math.hypot(m.vx, m.vy) <= 20.01, "maxBallSpeed clamps velocity (100 → ≤20)"); }
+
+  // ANTI-TUNNEL at extreme speed (DEFAULT config, no clamp): a 300 u/s marble fired at a wall never tunnels out — the swept
+  // substep count scales with speed, so it still bounces and stays contained. This is the null the sweep must survive.
+  const se = makeSim({ N: 4, startStock: 1, radius: 8, k_friction: 0.02, closedSeats: [1, 2, 3] }, { seed: 55 });
+  { const s1 = se.arena.seats[1], out = s1.edge.goal.outward, ctr = s1.goalCenter; const m = se.marbles.find((x) => x.owner === 0);
+    m.state = 1; m.settled = false; m.x = ctr.x - out.x * 1.0; m.y = ctr.y - out.y * 1.0; m.vx = out.x * 300; m.vy = out.y * 300;
+    let maxR = 0, finite = true; for (let i = 0; i < 80; i++) { se.step(16.7); const mm = se.byId(m.id); maxR = Math.max(maxR, Math.hypot(mm.x, mm.y)); if (!Number.isFinite(mm.x) || !Number.isFinite(mm.vx)) finite = false; }
+    ok(finite, "extreme-speed (300 u/s) marble stays finite");
+    ok(maxR < 8 + 2, "a 300 u/s marble does NOT tunnel the wall (swept substep holds); maxR=" + maxR.toFixed(1)); }
+
+  // ── pivoting flippers (opt-in; mined from js_flipper_redux_tree / js_pinball / JensonChoi + FarSight geometry) ──
+  ok(makeSim({ N: 2 }, { seed: 1 }).snapshot().flippers === null, "flippers off by default (snapshot.flippers null)");
+  ok(makeSim({ N: 2, paddle: true }, { seed: 1 }).snapshot().paddles !== null, "sliding paddle present when flippers off");
+  const fOn = makeSim({ N: 2, flippers: true }, { seed: 1 });
+  ok(fOn.snapshot().flippers && fOn.snapshot().paddles === null, "flippers ON → flipper angles in snapshot, sliding paddle suppressed");
+  let fThrew = false; try { makeSim({ N: 4 }, { seed: 1 }).setFlipper(0, -1, true); } catch (_e) { fThrew = true; } ok(!fThrew, "setFlipper is a safe no-op when flippers off");
+  const mkFlip = (over) => makeSim(Object.assign({ N: 4, startStock: 1, radius: 10, flippers: true, k_friction: 0.02, k_dome: 0, flickCooldownMs: 0 }, over), { seed: 60 });
+
+  // a marble driven into a flipper is DEFLECTED, not captured
+  { const s = mkFlip(); const s0 = s.arena.seats[0], inw = s0.inward, out = s0.edge.goal.outward, r = s.cfg.marbleRadius;
+    const f = s.flipperSeg(0, 0); const mx = (f.px + f.tx) / 2, my = (f.py + f.ty) / 2;
+    const m = s.marbles.find((x) => x.owner === 1); m.state = 1; m.settled = false;
+    m.x = mx + inw.x * r * 0.8; m.y = my + inw.y * r * 0.8; m.vx = out.x * 8; m.vy = out.y * 8;
+    let deflected = false; for (let i = 0; i < 20; i++) for (const e of s.step(16.7)) if (e.type === "flipper" && e.seat === 0) deflected = true;
+    ok(deflected, "a marble driven into a flipper fires a 'flipper' deflection");
+    ok(s.byId(m.id).owner === 1 && s.byId(m.id).state !== 2, "a flipper-blocked marble is NOT captured by the goal"); }
+
+  // FLIP LAUNCH + tip-velocity gradient: flipping bats a resting marble, and the TIP launches harder than near the pivot (ω·r).
+  // (Use a gentler slew so the swept arm stays in contact with the static marble across steps — at full slew the tip jumps a
+  // whole marble-width between integration ticks; the launch physics is the same, the test just needs the arm to keep touching.)
+  const launchAt = (frac) => { const s = mkFlip({ flipperSpeedDps: 240 }); const f = s.flipperSeg(0, 0); const s0 = s.arena.seats[0], inw = s0.inward, r = s.cfg.marbleRadius;
+    const cx = f.px + (f.tx - f.px) * frac, cy = f.py + (f.ty - f.py) * frac;
+    const m = s.marbles.find((x) => x.owner === 1); m.state = 1; m.settled = false; m.vx = 0; m.vy = 0; m.x = cx + inw.x * r * 0.6; m.y = cy + inw.y * r * 0.6;
+    s.setFlipper(0, -1, true); for (let i = 0; i < 16; i++) s.step(16.7); return Math.hypot(s.byId(m.id).vx, s.byId(m.id).vy); };
+  const tipV = launchAt(0.85), pivV = launchAt(0.2);
+  ok(tipV > 0.5, "flipping a flipper launches a resting marble (tip)");
+  ok(tipV > pivV + 0.3, "tip launch beats near-pivot (ω·r gradient): tip=" + tipV.toFixed(1) + " base=" + pivV.toFixed(1));
+
+  // CENTER DRAIN GAP: with flippers at rest, a marble straight through the center gap drains into the goal (captured)
+  { const s = mkFlip(); const s0 = s.arena.seats[0], out = s0.edge.goal.outward, ctr = s0.goalCenter;
+    const m = s.marbles.find((x) => x.owner === 1); m.state = 1; m.settled = false;
+    m.x = ctr.x - out.x * 2.5; m.y = ctr.y - out.y * 2.5; m.vx = out.x * 14; m.vy = out.y * 14;
+    let captured = false; for (let i = 0; i < 40 && !captured; i++) for (const e of s.step(16.7)) if (e.type === "capture" && e.to === 0) captured = true;
+    ok(captured, "flippers at rest leave a center drain gap — a centered marble reaches the goal (captured)"); }
+
   if (fails) { console.log("sim.mjs: " + fails + " FAILED"); process.exit(1); }
-  console.log("sim.mjs self-test PASSED — conservation, capture, win, flick, no-escape, determinism, timer, goalie-paddle, closed-seats, win-by-group, rally-accel, stun-on-hit, pinball-bumper.");
+  console.log("sim.mjs self-test PASSED — conservation, capture, win, flick, no-escape, lozenge-containment, determinism, timer, goalie-paddle, closed-seats, win-by-group, rally-accel, stun-on-hit, pinball-bumper, physics pass (spin/english, restitution, hard-stop, speed-clamp, anti-tunnel, all-off≡base), + pivoting flippers (deflect, flip-launch ω·r gradient, center drain).");
 }

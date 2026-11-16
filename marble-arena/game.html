@@ -42,6 +42,7 @@
       <div class="row" id="empty"></div>
       <button class="go" id="goLocal">PLAY vs BOTS</button>
       <button class="ghost" id="goPinball">HEAD-TO-HEAD PINBALL (2P)</button>
+      <button class="ghost" id="goFlippers">HEAD-TO-HEAD FLIPPERS (2P)</button>
       <button class="ghost" id="goDual">2P DUAL-GOAL (you defend 2)</button>
       <button class="ghost" id="goRandom">RANDOM TABLE (seeded)</button>
       <button class="alt" id="goHost">HOST ONLINE</button>
@@ -106,6 +107,10 @@ $('goLocal').onclick = () => launch({ canvas, hudMount, cfg: cfgNow(), seat: 0, 
 // ── HEAD-TO-HEAD PINBALL: a tall 2-player table, your drain + flipper at the bottom, opponent mirrored at the top, pinball furniture ──
 $('goPinball').onclick = () => launch({ canvas, hudMount, cfg: headToHead(), seat: 0, vsBots: true, botSkill: skill, seed: (Date.now() & 0xffff) });
 
+// ── HEAD-TO-HEAD FLIPPERS: the same tall 2-player table, but the sliding goalie is replaced by two PIVOTING flippers you FLIP
+//    (A/← left, D/→ right, or tap the bottom-left / bottom-right of the screen). A ball through the center gap drains to the goal. ──
+$('goFlippers').onclick = () => launch({ canvas, hudMount, cfg: headToHead({ flippers: true }), seat: 0, vsBots: true, botSkill: skill, seed: (Date.now() & 0xffff) });
+
 // ── 2-player DUAL-GOAL: you control two opposite goals on a square (mirrored movement); the bot player controls the other two ──
 $('goDual').onclick = () => launch({ canvas, hudMount, cfg: makeConfig({ N: 4, startStock: 7, radius: 10, timerMs: 180000, paddle: true, paddleStun: true, seatGroups: [0, 1, 0, 1] }), controlSeats: [0, 2], vsBots: true, botSkill: skill, seed: (Date.now() & 0xffff) });
 
@@ -140,6 +145,7 @@ $('joinBtn').onclick = async () => {
 window.__launchLocal = () => $('goLocal').onclick();
 window.__launchDual = () => $('goDual').onclick();
 window.__launchPinball = () => $('goPinball').onclick();
+window.__launchFlippers = () => $('goFlippers').onclick();
 window.__launchRandom = () => $('goRandom').onclick();
 window.__headToHead = headToHead;
 window.__randomMatch = randomMatch;
