@@ -43,26 +43,39 @@ export function makeScore(opts) {
   }
 
   // ── render surface (ONLY if mount is a real element AND document exists) ──
+  // allSeats=false (default): one pill for the LOCAL seat, top-right (byte-identical to the original overlay).
+  // allSeats=true: one tinted pill PER seat in a top-right stack, local seat first + emphasized (larger, shows the combo),
+  //   opponents smaller/dimmer — so you can see who's ahead. The tally already tracks every seat; this just surfaces them.
+  const allSeats = !!o.allSeats;
   const live = !!mount && typeof document !== "undefined";
-  let wrap = null, scoreEl = null, comboEl = null;
+  let wrap = null;
+  const rows = [];   // { seat, scoreEl, comboEl|null }
   if (live) {
     const doc = mount.ownerDocument || document;
     const el = (tag, css) => { const e = doc.createElement(tag); if (css) e.setAttribute("style", css); return e; };
-    const tint = hex(colors[seat] == null ? 0xffffff : colors[seat]);
-    wrap = el("div", "position:absolute;top:max(10px,env(safe-area-inset-top));right:max(12px,env(safe-area-inset-right));pointer-events:none;user-select:none;-webkit-user-select:none;text-align:right;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;");
-    const pill = el("div", "display:inline-flex;align-items:baseline;gap:8px;background:rgba(10,14,24,.5);border-radius:12px;padding:6px 14px;");
-    scoreEl = el("span", "font-size:26px;font-weight:800;color:" + tint + ";text-shadow:0 0 12px " + tint + "88;");
-    scoreEl.textContent = "0";
-    comboEl = el("span", "font-size:16px;font-weight:700;opacity:.9;color:" + tint + ";");
-    comboEl.textContent = "";
-    pill.appendChild(scoreEl); pill.appendChild(comboEl); wrap.appendChild(pill);
+    wrap = el("div", "position:absolute;top:max(10px,env(safe-area-inset-top));right:max(12px,env(safe-area-inset-right));pointer-events:none;user-select:none;-webkit-user-select:none;display:flex;flex-direction:column;align-items:flex-end;gap:5px;text-align:right;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;");
+    // seat order: local first, then the rest ascending — only the local seat when !allSeats
+    const order = allSeats ? [seat, ...Array.from({ length: N }, (_, i) => i).filter((i) => i !== seat)] : [seat];
+    for (const si of order) {
+      const isLocal = si === seat;
+      const tint = hex(colors[si] == null ? 0xffffff : colors[si]);
+      const pill = el("div", "display:inline-flex;align-items:baseline;gap:8px;background:rgba(10,14,24," + (isLocal ? ".5" : ".32") + ");border-radius:12px;padding:" + (isLocal ? "6px 14px" : "3px 10px") + ";" + (isLocal ? "" : "opacity:.78;"));
+      const scoreEl = el("span", "font-size:" + (isLocal ? "26px" : "16px") + ";font-weight:800;color:" + tint + ";text-shadow:0 0 " + (isLocal ? "12" : "7") + "px " + tint + "88;");
+      scoreEl.textContent = "0";
+      let comboEl = null;
+      if (isLocal) { comboEl = el("span", "font-size:16px;font-weight:700;opacity:.9;color:" + tint + ";"); comboEl.textContent = ""; }
+      pill.appendChild(scoreEl); if (comboEl) pill.appendChild(comboEl); wrap.appendChild(pill);
+      rows.push({ seat: si, scoreEl, comboEl });
+    }
     mount.appendChild(wrap);
   }
 
   function paint() {
     if (!live || !wrap) return;
-    scoreEl.textContent = comma(perSeat[seat] || 0);
-    comboEl.textContent = comboCount > 1 ? ("×" + comboCount) : "";
+    for (const r of rows) {
+      r.scoreEl.textContent = comma(perSeat[r.seat] || 0);
+      if (r.comboEl) r.comboEl.textContent = comboCount > 1 ? ("×" + comboCount) : "";
+    }
   }
 
   // ── event consumption (drained from sim.step) ──
@@ -114,7 +127,7 @@ export function makeScore(opts) {
 
   function destroy() {
     if (wrap && wrap.remove) wrap.remove();
-    wrap = scoreEl = comboEl = null;
+    wrap = null; rows.length = 0;
   }
 
   return { onEvent, tick, reset, state, destroy };
@@ -179,7 +192,7 @@ if (typeof process !== "undefined" && process.argv?.[1]?.replace(/\\/g, "/").end
 
   // fail-open: makeScore(null) / makeScore({}) and all methods with mount null do NOT throw
   try {
-    for (const inst of [makeScore(null), makeScore({}), makeScore(undefined)]) {
+    for (const inst of [makeScore(null), makeScore({}), makeScore(undefined), makeScore({ seat: 1, N: 4, allSeats: true })]) {
       inst.onEvent({ type: "bumper", by: 0, points: 10 });
       inst.onEvent({ type: "capture", to: 0 });
       inst.onEvent(null); inst.onEvent({}); inst.onEvent({ type: "tilt", seat: 0 });

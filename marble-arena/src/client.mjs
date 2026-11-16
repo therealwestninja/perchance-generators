@@ -62,7 +62,7 @@ export function makeClient(THREE, opts) {
   const hud = makeHud({ mount: hudMount, seat, N, mineSeats: controlSeats, myGroup, closedSeats: core.cfg.closedSeats });
   // sound (always; silent until a user gesture resumes the AudioContext) + score overlay (only when there's furniture to score)
   const sfx = makeSfx({ volume: 0.5 });
-  const score = makeScore({ mount: (core.cfg.obstacles && core.cfg.obstacles.length) ? hudMount : null, seat, N, colors: SEAT_COLORS });
+  const score = makeScore({ mount: (core.cfg.obstacles && core.cfg.obstacles.length) ? hudMount : null, seat, N, colors: SEAT_COLORS, allSeats: true });
   const resumeAudio = () => { sfx.resume(); window.removeEventListener("pointerdown", resumeAudio); window.removeEventListener("keydown", resumeAudio); };
   window.addEventListener("pointerdown", resumeAudio); window.addEventListener("keydown", resumeAudio);
   // NUDGE (cfg.nudge): Space / N shoves the table toward the field to save a drain — over-use TILTS your defense (sim-gated).

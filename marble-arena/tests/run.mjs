@@ -15,6 +15,7 @@ const SUITES = [
   "engine/bots.mjs",
   "engine/presets.mjs",
   "engine/procgen.mjs",
+  "engine/symmetry.mjs",
   "engine/sensors.mjs",
   "src/ballbillboard.mjs",
   "src/sfx.mjs",

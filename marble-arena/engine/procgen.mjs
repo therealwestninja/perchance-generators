@@ -12,6 +12,7 @@
 // so sim.mjs + render.mjs consume a random table with zero changes.
 
 import { buildArena } from "./geometry.mjs";
+import { lozengeImages } from "./symmetry.mjs";
 
 const TAU = Math.PI * 2;
 
@@ -114,8 +115,8 @@ export function makeObstacles(arenaOrCfg, opts) {
   // FUNDAMENTAL DOMAIN (one rotational wedge, or the lower half) so the orbit tiles the whole arena without gaps.
   let images, domainAngle0, domainAngle1, authorLowerHalf = false;
   if (N === 2) {
-    images = [(p) => ({ x: p.x, y: p.y }), (p) => ({ x: p.x, y: -p.y })];
-    authorLowerHalf = true;                 // author in y<0, mirror up
+    images = lozengeImages(o.symmetry === "flip" ? "flip" : "mirror");   // identity + (y-mirror | 180° flip) copy
+    authorLowerHalf = true;                 // author in y<0, mirror/flip up
   } else {
     images = [];
     for (let k = 0; k < N; k++) { const a = (k * TAU) / N, c = Math.cos(a), s = Math.sin(a); images.push((p) => rot(p, c, s)); }

@@ -5,19 +5,14 @@
 
 import { makeConfig, LOZENGE_WIDTH_FRAC } from "./config.mjs";
 import { makeObstacles } from "./procgen.mjs";
+import { symmetrize } from "./symmetry.mjs";
 
-// mirror an obstacle list across the midline (y = 0) so the upper half matches the lower — symmetric, fair.
-export function mirrorObstacles(obs) {
-  const out = [];
-  for (const o of obs || []) {
-    out.push(o);
-    const m = Object.assign({}, o);
-    if (o.a && o.b) { m.a = { x: o.a.x, y: -o.a.y }; m.b = { x: o.b.x, y: -o.b.y }; }
-    else { m.y = -o.y; }
-    if (m.bankId != null) m.bankId = m.bankId + "^";   // namespace the mirrored bank so each half has its OWN drop-target bank
-    out.push(m);
-  }
-  return out;
+// Copy a LOWER-half obstacle list to the upper half so both players face the same table. `mode` picks the symmetry:
+//   "mirror" (default) — reflect across y=0 (chirally-opposite halves; byte-identical to the original inline mirror).
+//   "flip"             — rotate 180° about center (same-chirality halves; the only mode that carries a one-way GATE correctly).
+// Directional props (gate.pass, saucer.ejectAngle) are transformed correctly per mode — see engine/symmetry.mjs.
+export function mirrorObstacles(obs, mode) {
+  return symmetrize(obs, mode || "mirror");
 }
 
 // the default head-to-head furniture, authored in the LOWER half (seat 0, y < 0) then mirrored up to seat 1.
@@ -26,8 +21,9 @@ export function mirrorObstacles(obs) {
 // pops, a spinner, and the lower funnel slings toward the flipper. All positions are fractions of R (table-width-independent),
 // and nothing crosses the midline or sits in front of a goal mouth. (The old layout packed 13 props edge-to-edge with a huge
 // R*0.17 magnet ring that swallowed its neighbours — fixed to a tight R*0.082 ring + strength 70 to keep the pull.)
-export function headToHeadObstacles(radius) {
+export function headToHeadObstacles(radius, mode, opts) {
   const R = radius || 11;
+  const op = opts || {};
   const lower = [
     // back 3-wide drop-target BANK (near the midline) → bankComplete combo
     { type: "target", x: -R * 0.172, y: -R * 0.21, r: R * 0.044, drop: true, bankId: "mid", points: 50 },
@@ -46,7 +42,14 @@ export function headToHeadObstacles(radius) {
     { type: "slingshot", a: { x: -R * 0.455, y: -R * 0.90 }, b: { x: -R * 0.20, y: -R * 0.81 }, kick: 9 },
     { type: "slingshot", a: { x:  R * 0.455, y: -R * 0.90 }, b: { x:  R * 0.20, y: -R * 0.81 }, kick: 9 },
   ];
-  return mirrorObstacles(lower);
+  // opt-in one-way INLANE GATES in the flank corners: a ball rolling DOWN the flank passes through to the flipper, but can't
+  // travel back UP (a classic inlane feed). pass=+1 → downward-moving balls pass; they only work correctly in both halves now
+  // that symmetry.mjs transforms gate.pass per mode (that's what this feature exercises).
+  if (op.gates) lower.push(
+    { type: "gate", a: { x: -R * 0.56, y: -R * 0.70 }, b: { x: -R * 0.44, y: -R * 0.80 }, pass: 1 },
+    { type: "gate", a: { x:  R * 0.44, y: -R * 0.80 }, b: { x:  R * 0.56, y: -R * 0.70 }, pass: 1 },
+  );
+  return mirrorObstacles(lower, mode);
 }
 
 // a full head-to-head config. 2 players, paddle "flippers" + stun, mirrored pinball furniture.
@@ -62,8 +65,11 @@ export function headToHead(over) {
     nudge: true,              // the table can be nudged to save a drain (over-nudge TILTS your defense)
   }, o));
   // obstacles: an explicit list, the hand-authored symmetric default, or "random" for a seeded procedural table.
-  if (o.obstacles === "random") cfg.obstacles = makeObstacles(cfg, { seed: o.seed, total: o.obstacleCount });
-  else cfg.obstacles = (o.obstacles != null) ? o.obstacles : headToHeadObstacles(R);
+  // symmetry: "mirror" (default) | "flip" (180° rotation) — both fair; "flip" gives same-chirality halves + carries gates.
+  const mode = o.symmetry === "flip" ? "flip" : "mirror";
+  if (o.obstacles === "random") cfg.obstacles = makeObstacles(cfg, { seed: o.seed, total: o.obstacleCount, symmetry: mode });
+  else cfg.obstacles = (o.obstacles != null) ? o.obstacles : headToHeadObstacles(R, mode, { gates: !!o.gates });
+  cfg.symmetry = mode;
   return cfg;
 }
 
@@ -75,8 +81,10 @@ export function randomMatch(over) {
   const seed = (o.seed == null ? ((Date.now() >>> 0) ^ 0x9e3779b9) : o.seed) | 0;
   // a random table is pinball-flavoured too → the same moderate physics profile (overridable), default off only for plain FFA.
   const cfg = makeConfig(Object.assign({ N: 4, spin: 1, spinCurve: 0.8, restitutionCurve: 0.012, stopEps: 0.25, maxBallSpeed: 60, nudge: true }, o, { obstacles: null }));
-  cfg.obstacles = makeObstacles(cfg, { seed, total: o.obstacleCount, kinds: o.kinds, minSepFrac: o.minSepFrac });
+  const mode = o.symmetry === "flip" ? "flip" : "mirror";   // N=2 only (N-gon always uses N-fold rotation)
+  cfg.obstacles = makeObstacles(cfg, { seed, total: o.obstacleCount, kinds: o.kinds, minSepFrac: o.minSepFrac, symmetry: mode });
   cfg.seed = seed;   // surface the chosen seed so a host can broadcast it for netplay determinism
+  cfg.symmetry = mode;
   return cfg;
 }
 
@@ -106,16 +114,35 @@ if (typeof process !== "undefined" && process.argv?.[1]?.replace(/\\/g, "/").end
   const ptSeg = (px, py, a, b) => { const dx = b.x - a.x, dy = b.y - a.y, L2 = dx * dx + dy * dy || 1; let t = ((px - a.x) * dx + (py - a.y) * dy) / L2; t = Math.max(0, Math.min(1, t)); return Math.hypot(px - (a.x + t * dx), py - (a.y + t * dy)); };
   const segSeg = (A, B) => { let m = Infinity; for (let t = 0; t <= 1; t += 0.1) { const p = { x: A.a.x + (A.b.x - A.a.x) * t, y: A.a.y + (A.b.y - A.a.y) * t }; m = Math.min(m, ptSeg(p.x, p.y, B.a, B.b)); } return m; };
   const clearance = (o1, o2) => seg(o1) && seg(o2) ? segSeg(o1, o2) - rf(o1) - rf(o2) : seg(o1) ? ptSeg(o2.x, o2.y, o1.a, o1.b) - rf(o1) - rf(o2) : seg(o2) ? ptSeg(o1.x, o1.y, o2.a, o2.b) - rf(o1) - rf(o2) : Math.hypot(cxf(o1) - cxf(o2), cyf(o1) - cyf(o2)) - rf(o1) - rf(o2);
-  let noOverlap = true; for (let i = 0; i < obs.length; i++) for (let j = i + 1; j < obs.length; j++) if (clearance(obs[i], obs[j]) < GAP) noOverlap = false;
-  ok(noOverlap, "no two props overlap (a marble fits through every gap)");
-  const inside = obs.every((o) => { const xs = seg(o) ? [o.a.x, o.b.x] : [o.x], ys = seg(o) ? [o.a.y, o.b.y] : [o.y], rr = rf(o); return xs.every((x) => Math.abs(x) + rr < hw - mr) && ys.every((y) => Math.abs(y) + rr < hh - mr); });
-  ok(inside, "all furniture sits inside the lozenge bounds (clear of walls)");
-  const midClear = obs.every((o) => Math.abs(cyf(o)) - rf(o) > 1.2);
-  ok(midClear, "nothing crosses the midline into the opponent's half");
-  const mouthClear = obs.every((o) => { const y = cyf(o), x = cxf(o), rr = rf(o); return !((hh - Math.abs(y)) < (rr + 1.4) && Math.abs(x) - rr < mouthHalf); });
-  ok(mouthClear, "no prop sits in front of a goal mouth (the drain stays open)");
+  // one reusable layout gate, run over EVERY variant (mirror / flip / gates) so no mode can crowd unnoticed.
+  const checkLayout = (list, tag) => {
+    let noOverlap = true; for (let i = 0; i < list.length; i++) for (let j = i + 1; j < list.length; j++) if (clearance(list[i], list[j]) < GAP) noOverlap = false;
+    ok(noOverlap, tag + ": no two props overlap (a marble fits through every gap)");
+    ok(list.every((o) => { const xs = seg(o) ? [o.a.x, o.b.x] : [o.x], ys = seg(o) ? [o.a.y, o.b.y] : [o.y], rr = rf(o); return xs.every((x) => Math.abs(x) + rr < hw - mr) && ys.every((y) => Math.abs(y) + rr < hh - mr); }), tag + ": inside the lozenge bounds (clear of walls)");
+    ok(list.every((o) => Math.abs(cyf(o)) - rf(o) > 1.2), tag + ": nothing crosses the midline");
+    ok(list.every((o) => { const y = cyf(o), x = cxf(o), rr = rf(o); return !((hh - Math.abs(y)) < (rr + 1.4) && Math.abs(x) - rr < mouthHalf); }), tag + ": no prop in front of a goal mouth");
+  };
+  checkLayout(obs, "mirror");
+  checkLayout(headToHeadObstacles(11, "flip"), "flip");
+  checkLayout(headToHeadObstacles(11, "mirror", { gates: true }), "mirror+gates");
+  checkLayout(headToHeadObstacles(11, "flip", { gates: true }), "flip+gates");
 
-  // random tables: seeded determinism + the "random" head-to-head path + a 4-player random match
+  // flip symmetry: same prop count, cfg tags the mode, and a flip half is NOT the same as a mirror half for an off-axis prop
+  const flipObs = headToHeadObstacles(11, "flip");
+  ok(flipObs.length === obs.length, "flip produces the same number of props as mirror");
+  ok(headToHead({ symmetry: "flip" }).symmetry === "flip" && headToHead().symmetry === "mirror", "headToHead surfaces the symmetry mode");
+  // the saucer is at x=-R*0.40 in the lower half → mirror keeps it at x<0 up top, flip sends it to x>0 up top (genuinely different)
+  const upMirrorSaucer = obs.find((o) => o.type === "saucer" && (o.y > 0));
+  const upFlipSaucer = flipObs.find((o) => o.type === "saucer" && (o.y > 0));
+  ok(upMirrorSaucer.x < 0 && upFlipSaucer.x > 0, "flip ≠ mirror: the upper-half saucer lands on the opposite side");
+  // gates opt-in: present only when asked, carry a pass side, and the copied gate exists
+  const withGates = headToHeadObstacles(11, "flip", { gates: true });
+  ok(withGates.filter((o) => o.type === "gate").length === 4 && obs.filter((o) => o.type === "gate").length === 0, "gates are opt-in (4 when asked, 0 by default)");
+
+  // random tables: seeded determinism + the "random" head-to-head path + a 4-player random match + the flip variant
+  const rf1 = headToHead({ obstacles: "random", seed: 5, symmetry: "flip" });
+  ok(Array.isArray(rf1.obstacles) && rf1.obstacles.length > 0 && rf1.symmetry === "flip", "random head-to-head honors symmetry:'flip'");
+  ok(JSON.stringify(headToHead({ obstacles: "random", seed: 5, symmetry: "mirror" }).obstacles) !== JSON.stringify(rf1.obstacles), "a flip random table differs from the mirror one at the same seed");
   const r1 = headToHead({ obstacles: "random", seed: 42 });
   const r2 = headToHead({ obstacles: "random", seed: 42 });
   ok(Array.isArray(r1.obstacles) && r1.obstacles.length > 0, "headToHead obstacles:'random' produces a table");
