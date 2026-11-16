@@ -1,0 +1,252 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Marble Arena — Diagnostics</title>
+<style>
+  :root { --bg:#0a0e18; --panel:#121a2e; --ink:#dfe7f5; --dim:#8da0c0; --line:#24314f; --hot:#ff5252; --warn:#ffca28; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif; font-size:13px; }
+  header { padding:8px 12px; border-bottom:1px solid var(--line); display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+  header b { font-size:15px; margin-right:6px; }
+  button, select { background:var(--panel); color:var(--ink); border:1px solid var(--line); border-radius:7px; padding:5px 10px; cursor:pointer; font-size:12px; }
+  button:hover { border-color:#3a4f7a; }
+  button.on { background:#1f6feb; border-color:#1f6feb; }
+  .wrap { display:flex; gap:12px; padding:12px; align-items:flex-start; flex-wrap:wrap; }
+  canvas { background:#070b14; border:1px solid var(--line); border-radius:10px; }
+  .panel { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:12px; min-width:300px; max-width:360px; }
+  .panel h3 { margin:0 0 8px; font-size:12px; letter-spacing:.06em; text-transform:uppercase; color:var(--dim); }
+  .row { display:flex; justify-content:space-between; padding:2px 0; }
+  .row b { font-variant-numeric:tabular-nums; }
+  .flag { color:var(--hot); font-weight:700; }
+  .ok { color:#6cc070; }
+  .mini { display:block; margin-top:6px; }
+  .legend { display:flex; gap:10px; flex-wrap:wrap; margin-top:4px; color:var(--dim); font-size:11px; }
+  .sw { display:inline-block; width:10px; height:10px; border-radius:2px; vertical-align:middle; margin-right:3px; }
+  .proplist { max-height:150px; overflow:auto; font-variant-numeric:tabular-nums; }
+</style>
+</head>
+<body>
+<header>
+  <b>Marble Arena · Diagnostics</b>
+  <select id="preset" title="table variant">
+    <option value="h2h">Head-to-head (flippers)</option>
+    <option value="h2h_gates">Head-to-head + gates</option>
+    <option value="h2h_flip">Head-to-head (flip symmetry)</option>
+    <option value="h2h_flip_gates">Flip + gates</option>
+    <option value="random2">Random 2P (seeded)</option>
+    <option value="random4">Random 4P (seeded)</option>
+  </select>
+  <button id="play" class="on">⏸ Pause</button>
+  <button id="step">Step</button>
+  <button id="fast">⏩ Fast-run 10k</button>
+  <button id="reset">Reset</button>
+  <span style="width:12px"></span>
+  <button id="lHeat" class="on">Heat</button>
+  <button id="lProps" class="on">Props</button>
+  <button id="lMarbles" class="on">Marbles</button>
+  <button id="lFlags" class="on">Flags</button>
+  <span id="status" style="margin-left:auto;color:var(--dim)"></span>
+</header>
+<div class="wrap">
+  <canvas id="c" width="420" height="640"></canvas>
+  <div class="panel">
+    <h3>Occupancy</h3>
+    <div class="row"><span>frames / live-ticks</span><b id="s_frames">0</b></div>
+    <div class="row"><span>center (r&lt;0.25R)</span><b id="s_center">0%</b></div>
+    <div class="row"><span>rim (r&gt;0.80R)</span><b id="s_rim">0%</b></div>
+    <div class="row"><span>center cells reached</span><b id="s_ccells">0</b></div>
+    <div class="legend"><span><span class="sw" style="background:#15306b"></span>cold</span><span><span class="sw" style="background:#2bd4c0"></span>mid</span><span><span class="sw" style="background:#ffca28"></span>warm</span><span><span class="sw" style="background:#ff5252"></span>hot</span></div>
+
+    <h3 style="margin-top:14px">Ball speed</h3>
+    <div class="row"><span>mean / p50</span><b id="s_sp">0 / 0</b></div>
+    <div class="row"><span>p90 / p99 / max</span><b id="s_sphi">0 / 0 / 0</b></div>
+    <canvas id="hist" class="mini" width="320" height="52"></canvas>
+    <div class="row" style="color:var(--dim)"><span>angle rose →</span><canvas id="rose" width="90" height="90"></canvas></div>
+
+    <h3 style="margin-top:10px">Health</h3>
+    <div class="row"><span>clip events</span><b id="s_clip">0</b></div>
+    <div class="row"><span>oob tolerated / escaped</span><b id="s_oob">0 / 0</b></div>
+    <div class="row"><span>stuck ep / recov / unrec</span><b id="s_stuck">0 / 0 / 0</b></div>
+    <div id="s_flags" class="ok">clean</div>
+
+    <h3 style="margin-top:14px">Prop hits</h3>
+    <div id="s_props" class="proplist"></div>
+  </div>
+</div>
+
+<script type="module">
+import { makeSim } from "./engine/sim.mjs";
+import { headToHead, randomMatch } from "./engine/presets.mjs";
+import { makeProbe } from "./engine/probe.mjs";
+import { SEAT_COLORS } from "./engine/config.mjs";
+
+const $ = (id) => document.getElementById(id);
+const c = $("c"), ctx = c.getContext("2d");
+const histC = $("hist").getContext("2d"), roseC = $("rose").getContext("2d");
+const hex = (n) => "#" + ((n>>>0)&0xffffff).toString(16).padStart(6,"0");
+
+let sim, probe, playing = true, layers = { Heat:true, Props:true, Marbles:true, Flags:true };
+const presets = {
+  h2h: () => headToHead({ flippers:true }),
+  h2h_gates: () => headToHead({ flippers:true, gates:true }),
+  h2h_flip: () => headToHead({ flippers:true, symmetry:"flip" }),
+  h2h_flip_gates: () => headToHead({ flippers:true, symmetry:"flip", gates:true }),
+  random2: () => randomMatch({ N:2, seed:1234, paddle:true }),
+  random4: () => randomMatch({ N:4, seed:1234, paddle:true }),
+};
+
+function build() {
+  const cfg = presets[$("preset").value]();
+  sim = makeSim(cfg, { seed: 7 });
+  probe = makeProbe(sim.arena, sim.cfg);
+  frame = 0;
+}
+
+// ── world→screen (fit the arena into the canvas with a margin) ──
+function bounds() {
+  const R = sim.cfg.radius, N = sim.arena.N;
+  const hw = N === 2 ? R * sim.cfg.lozengeWidthFrac : R, hh = R;
+  return { hw, hh, R };
+}
+function mapper() {
+  const { hw, hh } = bounds(); const pad = 18;
+  const sx = (c.width - pad*2) / (2*hw), sy = (c.height - pad*2) / (2*hh); const s = Math.min(sx, sy);
+  return (x, y) => [ c.width/2 + x*s, c.height/2 - y*s ];   // flip y (world +y up)
+}
+function heatColor(t) { // 0..1 → blue→teal→yellow→red
+  const stops = [[21,48,107],[43,212,192],[255,202,40],[255,82,82]];
+  const u = Math.max(0, Math.min(0.999, t)) * 3, i = Math.floor(u), f = u - i;
+  const a = stops[i], b = stops[i+1];
+  return `rgb(${a[0]+(b[0]-a[0])*f|0},${a[1]+(b[1]-a[1])*f|0},${a[2]+(b[2]-a[2])*f|0})`;
+}
+
+function drawArena(toPx) {
+  ctx.lineWidth = 2;
+  for (const e of sim.arena.edges) {
+    const isGoal = e.owner >= 0;
+    ctx.strokeStyle = isGoal ? hex(SEAT_COLORS[e.owner % SEAT_COLORS.length]) : "#2a3a5e";
+    // walls (sub-segments) solid; goal mouth drawn faint
+    for (const w of (e.walls || [{a:e.a,b:e.b}])) { const [ax,ay]=toPx(w.a.x,w.a.y),[bx,by]=toPx(w.b.x,w.b.y); ctx.beginPath(); ctx.moveTo(ax,ay); ctx.lineTo(bx,by); ctx.stroke(); }
+    if (e.goal) { const [ax,ay]=toPx(e.goal.a.x,e.goal.a.y),[bx,by]=toPx(e.goal.b.x,e.goal.b.y); ctx.strokeStyle = hex(SEAT_COLORS[e.owner%SEAT_COLORS.length])+"55"; ctx.setLineDash([5,4]); ctx.beginPath(); ctx.moveTo(ax,ay); ctx.lineTo(bx,by); ctx.stroke(); ctx.setLineDash([]); }
+  }
+}
+function drawHeat(toPx) {
+  const g = probe.grid(); if (!g.max) return;
+  const { hw, hh } = bounds(); const cw = (2*hw)/g.cols, ch = (2*hh)/g.rows;
+  for (let cy=0; cy<g.rows; cy++) for (let cx=0; cx<g.cols; cx++) {
+    const v = g.cells[cy*g.cols+cx]; if (v <= 0.001) continue;
+    const wx = -hw + cx*cw, wy = -hh + cy*ch; const [px,py] = toPx(wx, wy+ch); // top-left on screen (y flip)
+    const [px2,py2] = toPx(wx+cw, wy);
+    const g2 = Math.pow(v, 0.40);   // gamma so low-traffic cells are still visible (reachability map)
+    ctx.globalAlpha = 0.22 + 0.68*g2; ctx.fillStyle = heatColor(g2);
+    ctx.fillRect(px, py, px2-px+0.6, py2-py+0.6);
+  }
+  ctx.globalAlpha = 1;
+}
+const PROP_COL = { bumper:"#ffd35c", post:"#9aa7bd", target:"#ff5252", spinner:"#4fe3ff", slingshot:"#ff6ec7", rail:"#8899bb", saucer:"#4fe3ff", magnet:"#ff4fa3", gate:"#bfe0ff" };
+function drawProps(toPx) {
+  const hits = {}; for (const p of probe.report().props) hits[p.type+"@"+(Math.round(p.x*100)/100)+","+(Math.round(p.y*100)/100)] = p.count;
+  for (const o of (sim.cfg.obstacles || [])) {
+    const col = PROP_COL[o.type] || "#888"; ctx.strokeStyle = col; ctx.fillStyle = col+"33"; ctx.lineWidth = o._dropped ? 1 : 2;
+    if (o.a && o.b) {
+      const [ax,ay]=toPx(o.a.x,o.a.y),[bx,by]=toPx(o.b.x,o.b.y); ctx.setLineDash(o.type==="gate"?[4,3]:[]); ctx.beginPath(); ctx.moveTo(ax,ay); ctx.lineTo(bx,by); ctx.stroke(); ctx.setLineDash([]);
+    } else {
+      const [px,py]=toPx(o.x,o.y); const r = (o.r||0.5) * (toPx(1,0)[0]-toPx(0,0)[0]);
+      ctx.globalAlpha = o._dropped ? 0.25 : 1; ctx.beginPath(); ctx.arc(px,py,Math.max(2,r),0,7); ctx.stroke(); if(!o._dropped){ctx.fill();} ctx.globalAlpha=1;
+      const k = o.type+"@"+(Math.round(o.x*100)/100)+","+(Math.round(o.y*100)/100); const h = hits[k];
+      if (h) { ctx.fillStyle = col; ctx.font = "10px system-ui"; ctx.fillText(String(h), px+r+1, py+3); }
+    }
+  }
+}
+// instantaneous per-marble flags (visual only; the probe holds the rigorous accumulated stats)
+const SOLID = new Set(["bumper","post","target","slingshot","rail"]);
+function liveFlag(m) {
+  const { hw, hh } = bounds(); const mr = sim.cfg.marbleRadius;
+  if (Math.abs(m.x) > hw || Math.abs(m.y) > hh) return "oob";
+  for (const o of (sim.cfg.obstacles||[])) { if (!SOLID.has(o.type) || o._dropped || (o.a&&o.b)) continue; if (Math.hypot(m.x-o.x,m.y-o.y) < (o.r||0)-mr*0.5) return "clip"; }
+  if (Math.hypot(m.vx,m.vy) < 0.18 && !m.settled) return "slow";
+  return null;
+}
+function drawMarbles(toPx) {
+  const s = toPx(1,0)[0]-toPx(0,0)[0]; const mr = Math.max(2.5, sim.cfg.marbleRadius*s);
+  for (const m of sim.marbles) {
+    if (m.state !== 1) continue;
+    const [px,py] = toPx(m.x,m.y); const col = hex(SEAT_COLORS[m.owner % SEAT_COLORS.length]);
+    ctx.fillStyle = col; ctx.beginPath(); ctx.arc(px,py,mr,0,7); ctx.fill();
+    // velocity vector
+    const [vx,vy] = toPx(m.x+m.vx*0.12, m.y+m.vy*0.12); ctx.strokeStyle = col+"aa"; ctx.lineWidth=1.5; ctx.beginPath(); ctx.moveTo(px,py); ctx.lineTo(vx,vy); ctx.stroke();
+    if (layers.Flags) { const fl = liveFlag(m); if (fl) { ctx.strokeStyle = fl==="clip"?"#ff3030":fl==="oob"?"#ff8a00":"#ffd040"; ctx.lineWidth=2; ctx.beginPath(); ctx.arc(px,py,mr+3,0,7); ctx.stroke(); } }
+  }
+  // flippers / paddle from snapshot
+  const snap = sim.snapshot();
+  if (snap.flippers) for (let seat=0; seat<snap.flippers.length; seat++) { const fs = snap.flippers[seat]; if (!fs) continue;
+    for (const side of [-1,1]) { const seg = sim.flipperSeg ? sim.flipperSeg(seat, side) : null; if (!seg) continue; const [ax,ay]=toPx(seg.px,seg.py),[bx,by]=toPx(seg.tx,seg.ty); ctx.strokeStyle="#4fc3f7"; ctx.lineWidth=3; ctx.beginPath(); ctx.moveTo(ax,ay); ctx.lineTo(bx,by); ctx.stroke(); } }
+  else if (snap.paddles) for (let seat=0; seat<snap.paddles.length; seat++) { const seg = sim.paddleSeg ? sim.paddleSeg(seat) : null; if (!seg) continue; const [ax,ay]=toPx(seg.ax,seg.ay),[bx,by]=toPx(seg.bx,seg.by); ctx.strokeStyle=hex(SEAT_COLORS[seat%SEAT_COLORS.length]); ctx.lineWidth=4; ctx.beginPath(); ctx.moveTo(ax,ay); ctx.lineTo(bx,by); ctx.stroke(); }
+}
+
+// ── scripted attack: each seat flicks an available marble toward the opposite goal with spread ──
+let frame = 0;
+function drive() {
+  const N = sim.arena.N;
+  for (let seat=0; seat<N; seat++) {
+    if (!sim.canFlick(seat)) continue;
+    const mine = sim.marbles.filter((m)=>m.owner===seat && (m.state===0 || (m.state===1 && m.settled)));
+    if (!mine.length) continue;
+    const m = mine[(frame*7+seat)%mine.length]; const tgt = sim.arena.seats[(seat+1)%N].goalCenter;
+    let dx=tgt.x-m.x, dy=tgt.y-m.y; const L=Math.hypot(dx,dy)||1; dx/=L; dy/=L;
+    const spread=((frame*2654435761)%1000/1000-0.5)*1.3, ca=Math.cos(spread), sa=Math.sin(spread);
+    const power=17+((frame*40503)%1000/1000)*9;
+    sim.flick(seat, m.id, (dx*ca-dy*sa)*power, (dx*sa+dy*ca)*power);
+  }
+  const evs = sim.step(16.7); probe.observe(sim.marbles, evs, 16.7); frame++;
+}
+
+function drawHist(r) {
+  histC.clearRect(0,0,320,52); const h=r.speed.hist, mx=Math.max(1,...h); const bw=320/h.length;
+  for (let i=0;i<h.length;i++){ const v=h[i]/mx; histC.fillStyle=heatColor(i/h.length); histC.fillRect(i*bw, 52-v*50, bw-1, v*50); }
+}
+function drawRose(r) {
+  roseC.clearRect(0,0,90,90); const a=r.angleHist, mx=Math.max(1,...a); const cx=45,cy=45;
+  for (let i=0;i<a.length;i++){ const ang=(i+0.5)/a.length*Math.PI*2, rr=6+ (a[i]/mx)*36; roseC.strokeStyle=heatColor(i/a.length); roseC.lineWidth=3; roseC.beginPath(); roseC.moveTo(cx,cy); roseC.lineTo(cx+Math.cos(ang)*rr, cy-Math.sin(ang)*rr); roseC.stroke(); }
+}
+function stats() {
+  const r = probe.report();
+  $("s_frames").textContent = r.frames + " / " + r.liveTicks;
+  $("s_center").textContent = r.occupancy.centerPct.toFixed(2)+"%";
+  $("s_rim").textContent = r.occupancy.rimPct.toFixed(2)+"%";
+  $("s_ccells").textContent = r.occupancy.centerCellsSeen+"/"+r.occupancy.centerCells;
+  $("s_sp").textContent = r.speed.mean.toFixed(2)+" / "+r.speed.p50.toFixed(2);
+  $("s_sphi").textContent = r.speed.p90.toFixed(2)+" / "+r.speed.p99.toFixed(2)+" / "+r.speed.max.toFixed(2);
+  $("s_clip").textContent = r.health.clipEvents + (r.health.clipMaxDwellMs? " (max "+r.health.clipMaxDwellMs.toFixed(0)+"ms)":"");
+  $("s_oob").textContent = r.health.oobTolerated+" / "+r.health.oobEscaped;
+  $("s_stuck").textContent = r.health.stuckEpisodes+" / "+r.health.stuckRecovered+" / "+r.health.stuckUnrecovered;
+  $("s_flags").className = r.flags.length ? "flag" : "ok"; $("s_flags").textContent = r.flags.length ? r.flags.join(" · ") : "clean";
+  $("s_props").innerHTML = ""; for (const p of r.props.slice(0,12)) { const d=document.createElement("div"); d.className="row"; const a=document.createElement("span"); a.textContent=p.type; a.style.color=PROP_COL[p.type]||"#ccc"; const b=document.createElement("b"); b.textContent=p.count; d.appendChild(a); d.appendChild(b); $("s_props").appendChild(d); }
+  drawHist(r); drawRose(r);
+}
+function draw() {
+  ctx.clearRect(0,0,c.width,c.height); const toPx = mapper();
+  if (layers.Heat) drawHeat(toPx);
+  drawArena(toPx);
+  if (layers.Props) drawProps(toPx);
+  if (layers.Marbles) drawMarbles(toPx);
+  stats();
+  $("status").textContent = (playing?"running":"paused")+" · "+$("preset").options[$("preset").selectedIndex].text;
+}
+function loop() { if (playing) drive(); draw(); requestAnimationFrame(loop); }
+
+// ── controls ──
+$("play").onclick = () => { playing = !playing; $("play").textContent = playing?"⏸ Pause":"▶ Play"; $("play").classList.toggle("on", playing); };
+$("step").onclick = () => { drive(); draw(); };
+$("fast").onclick = () => { for (let i=0;i<10000;i++) drive(); draw(); };
+$("reset").onclick = () => { build(); draw(); };
+$("preset").onchange = () => { build(); draw(); };
+for (const L of ["Heat","Props","Marbles","Flags"]) { const btn=$("l"+L); btn.onclick=()=>{ layers[L]=!layers[L]; btn.classList.toggle("on",layers[L]); }; }
+
+build(); loop();
+window.__diag = { get sim(){return sim;}, get probe(){return probe;}, drive, fast:(n)=>{for(let i=0;i<n;i++)drive();}, build };
+</script>
+</body>
+</html>

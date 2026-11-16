@@ -38,6 +38,23 @@ Mine docs in `mines/`: `pinball-model-geometry-2.md` (cracked FarSight `.rez`!),
 - **Flipper follow-ups:** FLIP over the wire (`net/protocol.mjs` + `netCore.setFlipper` — flippers are local-only now); the kinematic flipper is snappy + deterministic (good for netcode) but won't *cradle* a held ball like a compliant joint — accept or add a hold-dampen.
 - **Authoring (IMPROVEMENT):** js_pinball's declarative table JSON (`{flippers, walls, bumpers, dropTargetBanks, physics, meta}`) is a cleaner authoring shape than inline `cfg.obstacles`; consider a `cfg.walls` list for authored non-polygon tables + theme tokens for arena skins.
 
+## Diagnostic harness (2026-11-16) — `engine/probe.mjs` + `diag.html`
+- **`engine/probe.mjs`** (PURE, headless, in the suite): `makeProbe(arena,cfg)` → observe `(marbles, step()events, dt)` each tick →
+  occupancy HEAT GRID + speed/angle histograms + per-prop hit counters + **dwell-classified CLIP** (matches sim's solid-vs-pass-through
+  contract: bumper/post/target/slingshot/rail reflect; spinner/gate/saucer/magnet pass through; respects live `_dropped`) +
+  **backstop-classified OOB** (tolerated overshoot vs true escape) + **STUCK-with-recovery**. 18 suites green.
+- **`diag.html`** (DEV TOOL, NOT bundled): top-down telemetry — heat map, prop outlines w/ hit-counts, live marbles + velocity vectors,
+  instantaneous clip/oob/stuck highlights, stats panel (speed histogram + angle rose + health flags). Preset switcher
+  (mirror/flip/gates/random-2P/4P), play/pause/step, **Fast-run 10k**, layer toggles. Served like game.html (needs the .mjs-mime server).
+- **Findings (head-to-head, 8-12k frames):** table is MECHANICALLY SOUND — **0 clip events, 0 escapes, stuck fully recovers**. But
+  it plays SLOW (ball-speed p50≈0.7, mean≈1.6, `maxBallSpeed=60` never approached — friction+dome park balls fast); the CENTER is
+  cold (~2-3% occupancy) while the RIM holds ~50% (dome pushes outward — center is a pass-through, not a dwell zone); prop usage is
+  LOPSIDED — **the magnet dominates (380+ hits)** while slingshots + targets get ~3 each (they sit in a dead zone marbles rarely
+  reach). **Opt-in gates** push rim occupancy 50%→71% and raise freezes (2 unrecovered-at-cutoff) — tune before making them default.
+- **Harness-driven follow-ups:** reposition/retune slingshots + drop-bank into actually-reached lanes (use the heat map); tone down
+  the magnet reach/strength (it's over-grabby); consider a center-draw mechanic if the empty center is undesirable; re-check the gate
+  freezes. The probe can also become a CI health-gate (assert 0 escapes / 0 clip-events on every preset).
+
 ## Open design decisions (SPEC §12)
 - Final title / branding (codename marble-arena); marble art style; hippo mascots or pure marbles.
 - Flick scheme: slingshot pull-back (current default) vs shuffleboard push — playtest.
