@@ -68,6 +68,7 @@ export function headToHead(over) {
     // actually park for re-flick. All moderate + overridable; the base FFA game stays on the plain billiard model.
     spin: 1, spinCurve: 0.8, restitutionCurve: 0.012, stopEps: 0.25, maxBallSpeed: 60,
     nudge: true,              // the table can be nudged to save a drain (over-nudge TILTS your defense)
+    unstickMs: 1600,          // reactive anti-stuck: a ball loitering >1.6s is nudged toward the nearest open goal (sweep-proven)
   }, o));
   // obstacles: an explicit list, the hand-authored symmetric default, or "random" for a seeded procedural table.
   // symmetry: "mirror" (default) | "flip" (180° rotation) — both fair; "flip" gives same-chirality halves + carries gates.
@@ -103,7 +104,9 @@ export function randomMatch(over) {
   // "dome feeds the ring of goals" theory was wrong (FFA goals are on all sides, so the dome just slowed play to a crawl).
   // auto-scale the arena + flick power to the player count so the per-seat goal mouth stays playable (captures flow at 2..24).
   const scale = arenaScale(clampN(o.N == null ? 4 : o.N), o);
-  const cfg = makeConfig(Object.assign({ N: 4, spin: 1, spinCurve: 0.8, restitutionCurve: 0.012, stopEps: 0.25, nudge: true, domeProfile: "flatbay", domeFlatFrac: 0.6 }, scale, o, { obstacles: null }));
+  // FFA anti-stall = a RIM GUTTER (proactive: near-pinned rim balls slide to the nearest open goal at a capped speed) + the
+  // unstick BACKSTOP (reactive: anything still in limbo after 1.6s). Sweep-proven best balance (stalls ~0, captures UP, 0 stuck).
+  const cfg = makeConfig(Object.assign({ N: 4, spin: 1, spinCurve: 0.8, restitutionCurve: 0.012, stopEps: 0.25, nudge: true, domeProfile: "flatbay", domeFlatFrac: 0.6, unstickMs: 1600, gutterSpeed: 5 }, scale, o, { obstacles: null }));
   const mode = o.symmetry === "flip" ? "flip" : "mirror";   // N=2 only (N-gon always uses N-fold rotation)
   cfg.obstacles = makeObstacles(cfg, { seed, total: o.obstacleCount, kinds: o.kinds, minSepFrac: o.minSepFrac, symmetry: mode });
   cfg.seed = seed;   // surface the chosen seed so a host can broadcast it for netplay determinism

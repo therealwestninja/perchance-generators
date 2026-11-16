@@ -44,6 +44,14 @@
     <option value="flat">flat floor k=0</option>
     <option value="bay6">flatbay f=0.6</option>
     <option value="bay65">flatbay f=0.65</option>
+    <option value="lip">lipbay (rim lip)</option>
+  </select>
+  <select id="anti" title="anti-stall mechanic override">
+    <option value="">anti-stall: preset</option>
+    <option value="none">none (show stalls)</option>
+    <option value="unstick">reactive unstick only</option>
+    <option value="gutter">rim gutter only</option>
+    <option value="both">gutter + unstick</option>
   </select>
   <button id="play" class="on">⏸ Pause</button>
   <button id="step">Step</button>
@@ -53,6 +61,7 @@
   <button id="lHeat" class="on">Heat</button>
   <button id="lProps" class="on">Props</button>
   <button id="lMarbles" class="on">Marbles</button>
+  <button id="lStalls">Stalls</button>
   <button id="lFlags" class="on">Flags</button>
   <span id="status" style="margin-left:auto;color:var(--dim)"></span>
 </header>
@@ -76,6 +85,9 @@
     <div class="row"><span>clip events</span><b id="s_clip">0</b></div>
     <div class="row"><span>oob tolerated / escaped</span><b id="s_oob">0 / 0</b></div>
     <div class="row"><span>stuck ep / recov / unrec</span><b id="s_stuck">0 / 0 / 0</b></div>
+    <div class="row"><span>stall rate (loiter)</span><b id="s_stallrate">0%</b></div>
+    <div class="row"><span>stall loc cen/mid/rim</span><b id="s_stallloc">0/0/0</b></div>
+    <div class="row"><span>unstick / gutter fires</span><b id="s_fixes">0</b></div>
     <div id="s_flags" class="ok">clean</div>
 
     <h3 style="margin-top:14px">Prop hits</h3>
@@ -94,7 +106,8 @@ const c = $("c"), ctx = c.getContext("2d");
 const histC = $("hist").getContext("2d"), roseC = $("rose").getContext("2d");
 const hex = (n) => "#" + ((n>>>0)&0xffffff).toString(16).padStart(6,"0");
 
-let sim, probe, playing = true, layers = { Heat:true, Props:true, Marbles:true, Flags:true };
+let sim, probe, playing = true, layers = { Heat:true, Props:true, Marbles:true, Stalls:false, Flags:true };
+let fixFires = 0;   // unstick events seen (gutter is continuous, not evented)
 const presets = {
   h2h: () => headToHead({ flippers:true }),
   h2h_gates: () => headToHead({ flippers:true, gates:true }),
@@ -111,9 +124,15 @@ function build() {
   else if (d === "flat") { cfg.domeProfile = "paraboloid"; cfg.k_dome = 0; }
   else if (d === "bay6") { cfg.domeProfile = "flatbay"; cfg.domeFlatFrac = 0.6; cfg.k_dome = 2.2; }
   else if (d === "bay65") { cfg.domeProfile = "flatbay"; cfg.domeFlatFrac = 0.65; cfg.k_dome = 2.2; }
+  else if (d === "lip") { cfg.domeProfile = "lipbay"; cfg.domeFlatFrac = 0.5; cfg.domeRimLip = 0.4; cfg.k_dome = 2.2; }
+  const a = $("anti").value;   // anti-stall override
+  if (a === "none") { cfg.unstickMs = 0; cfg.gutterSpeed = 0; }
+  else if (a === "unstick") { cfg.unstickMs = 1600; cfg.gutterSpeed = 0; }
+  else if (a === "gutter") { cfg.unstickMs = 0; cfg.gutterSpeed = 5; }
+  else if (a === "both") { cfg.unstickMs = 1600; cfg.gutterSpeed = 5; }
   sim = makeSim(cfg, { seed: 7 });
   probe = makeProbe(sim.arena, sim.cfg);
-  frame = 0;
+  frame = 0; fixFires = 0;
 }
 
 // ── world→screen (fit the arena into the canvas with a margin) ──
@@ -156,6 +175,19 @@ function drawHeat(toPx) {
     ctx.fillRect(px, py, px2-px+0.6, py2-py+0.6);
   }
   ctx.globalAlpha = 1;
+}
+function drawStalls(toPx) {
+  const g = probe.stallGrid(); if (!g.max) return;
+  const { hw, hh } = bounds(); const cw = (2*hw)/g.cols, ch = (2*hh)/g.rows;
+  for (let cy=0; cy<g.rows; cy++) for (let cx=0; cx<g.cols; cx++) {
+    const v = g.cells[cy*g.cols+cx]; if (v <= 0.02) continue;
+    const wx = -hw + cx*cw, wy = -hh + cy*ch; const [px,py] = toPx(wx, wy+ch); const [px2,py2] = toPx(wx+cw, wy);
+    ctx.globalAlpha = 0.3 + 0.6*Math.sqrt(v); ctx.fillStyle = "#ff3030";   // stalls in hot red
+    ctx.fillRect(px, py, px2-px+0.6, py2-py+0.6);
+  }
+  ctx.globalAlpha = 1;
+  // mark the top stall hotspots
+  for (const h of g.hotspots.slice(0,6)) { const [px,py]=toPx(h.x,h.y); ctx.strokeStyle="#ff6060"; ctx.lineWidth=1.5; ctx.beginPath(); ctx.arc(px,py,6,0,7); ctx.stroke(); }
 }
 const PROP_COL = { bumper:"#ffd35c", post:"#9aa7bd", target:"#ff5252", spinner:"#4fe3ff", slingshot:"#ff6ec7", rail:"#8899bb", saucer:"#4fe3ff", magnet:"#ff4fa3", gate:"#bfe0ff" };
 function drawProps(toPx) {
@@ -212,7 +244,7 @@ function drive() {
     const power=17+((frame*40503)%1000/1000)*9;
     sim.flick(seat, m.id, (dx*ca-dy*sa)*power, (dx*sa+dy*ca)*power);
   }
-  const evs = sim.step(16.7); probe.observe(sim.marbles, evs, 16.7); frame++;
+  const evs = sim.step(16.7); for (const e of evs) if (e.type === "unstick") fixFires++; probe.observe(sim.marbles, evs, 16.7); frame++;
 }
 
 function drawHist(r) {
@@ -234,6 +266,9 @@ function stats() {
   $("s_clip").textContent = r.health.clipEvents + (r.health.clipMaxDwellMs? " (max "+r.health.clipMaxDwellMs.toFixed(0)+"ms)":"");
   $("s_oob").textContent = r.health.oobTolerated+" / "+r.health.oobEscaped;
   $("s_stuck").textContent = r.health.stuckEpisodes+" / "+r.health.stuckRecovered+" / "+r.health.stuckUnrecovered;
+  $("s_stallrate").textContent = (100*r.stall.perLiveTick).toFixed(1)+"%";
+  $("s_stallloc").textContent = r.stall.centerPct.toFixed(0)+"/"+r.stall.midPct.toFixed(0)+"/"+r.stall.rimPct.toFixed(0);
+  $("s_fixes").textContent = fixFires + (sim.cfg.gutterSpeed>0?" +gutter":"");
   $("s_flags").className = r.flags.length ? "flag" : "ok"; $("s_flags").textContent = r.flags.length ? r.flags.join(" · ") : "clean";
   $("s_props").innerHTML = ""; for (const p of r.props.slice(0,12)) { const d=document.createElement("div"); d.className="row"; const a=document.createElement("span"); a.textContent=p.type; a.style.color=PROP_COL[p.type]||"#ccc"; const b=document.createElement("b"); b.textContent=p.count; d.appendChild(a); d.appendChild(b); $("s_props").appendChild(d); }
   drawHist(r); drawRose(r);
@@ -241,6 +276,7 @@ function stats() {
 function draw() {
   ctx.clearRect(0,0,c.width,c.height); const toPx = mapper();
   if (layers.Heat) drawHeat(toPx);
+  if (layers.Stalls) drawStalls(toPx);
   drawArena(toPx);
   if (layers.Props) drawProps(toPx);
   if (layers.Marbles) drawMarbles(toPx);
@@ -256,7 +292,8 @@ $("fast").onclick = () => { for (let i=0;i<10000;i++) drive(); draw(); };
 $("reset").onclick = () => { build(); draw(); };
 $("preset").onchange = () => { build(); draw(); };
 $("dome").onchange = () => { build(); draw(); };
-for (const L of ["Heat","Props","Marbles","Flags"]) { const btn=$("l"+L); btn.onclick=()=>{ layers[L]=!layers[L]; btn.classList.toggle("on",layers[L]); }; }
+$("anti").onchange = () => { build(); draw(); };
+for (const L of ["Heat","Props","Marbles","Stalls","Flags"]) { const btn=$("l"+L); btn.onclick=()=>{ layers[L]=!layers[L]; btn.classList.toggle("on",layers[L]); draw(); }; }
 
 build(); loop();
 window.__diag = { get sim(){return sim;}, get probe(){return probe;}, drive, fast:(n)=>{for(let i=0;i<n;i++)drive();}, build };

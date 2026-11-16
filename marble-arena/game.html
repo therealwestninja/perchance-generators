@@ -97,8 +97,9 @@ mkButtons($('diff'), [{ label: 'Chill', val: 0.5 }, { label: 'Normal', val: 0.7 
 mkButtons($('empty'), [{ label: 'Fill w/ bots', val: true }, { label: 'Close goals', val: false }], fillBots, v => fillBots = v);
 
 function show(cardId) { for (const c of ['home', 'lobby', 'joinCard']) $(c).classList.toggle('hide', c !== cardId); }
-// flatbay center geometry (sweep-proven: the paraboloid dome loiters balls + starves the center in every mode; see tools/sweep.mjs)
-const DOME = { domeProfile: 'flatbay', domeFlatFrac: 0.6 };
+// flatbay center geometry + reactive anti-stuck (sweep-proven: the paraboloid dome loiters balls; a stalled ball is nudged
+// toward the nearest open goal rather than dying at the rim — reactive beats proactive here since goals live at the rim). tools/sweep.mjs
+const DOME = { domeProfile: 'flatbay', domeFlatFrac: 0.6, unstickMs: 1600, gutterSpeed: 5 };
 // FFA config auto-scales the arena + flick power to the player count so goal mouths stay playable up to 8+ players (tools/sweep.mjs).
 function cfgNow() { return makeConfig(Object.assign({ N: players, startStock: 7, timerMs: 180000, paddle: true, paddleStun: true }, DOME, arenaScale(players))); }
 

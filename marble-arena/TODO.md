@@ -91,6 +91,27 @@ Mine docs in `mines/`: `pinball-model-geometry-2.md` (cracked FarSight `.rez`!),
   stretch-goal tuning (cap R growth / rally / gentler flatbay at high N) if 24P becomes a priority. 8P verified live (octagon renders + plays, 0 console errors).
 - tools/sweep.mjs gained `modes` + `scale` sections (`node tools/sweep.mjs modes|scale`).
 
+## Round 3 — stall mapping + anti-stall mechanics (2026-11-16)
+- **Heat-mapper upgraded to find STALLS:** `probe.stallGrid()` (where marbles loiter slow+unsettled) + radial distribution
+  (center/mid/rim %) + hotspots; `diag.html` gained a red **Stalls** layer, stall stats, and an **anti-stall selector**
+  (none / unstick / gutter / both) + a **lipbay** dome option — so you can SEE stalls and A/B the fixes live.
+- **Stalls are RIM-PINNING, not center** (overturned the assumption): 95-99% of stalls at r>0.72R, hotspot r≈0.95R — the flatbay
+  lets balls cross the center fine but its rim ramp shoves them INTO the wall where they pin + die. Stall rate climbs with N (7%→21%).
+- **Mechanics tested (proactive vs reactive):**
+  - PROACTIVE wall-restitution 0.9 → WORSE (more rim ricochet; stall up, captures down). Rejected.
+  - PROACTIVE rim-lip (`domeProfile:"lipbay"` — push reverses to inward at the wall) → kills stalls (N=24 21%→0.5%) but CRASHES
+    captures (322→84): the goals live AT the rim, so keeping balls off the rim starves scoring. Kept as an engine option, not default.
+  - REACTIVE unstick (`cfg.unstickMs`): a ball loitering slow+unsettled >1.6s is nudged toward the nearest OPEN goal → stalls ~8%,
+    stuck 0, captures UP (322→611) because it sends stalled balls productively to goals. Time-gated so it never touches in-play balls.
+  - RIM GUTTER (`cfg.gutterSpeed`, the owner's idea): a SLOW ball in the rim band is channelled along the wall to the nearest open
+    goal at a CAPPED speed (the "reduced speed" = anti-abuse; fast shots pass through). A TIGHT gutter (band 0.90, catchEps 0.8)
+    beats everything.
+- **SHIPPED for FFA:** gutter (speed 5) + unstick (1.6s) BACKSTOP. Result across N=2..24: **stuckU=0 at every N** (was up to 67),
+  captures way up (N=24 360→1026), 0 clips/escapes, perf fine. `randomMatch` + game.html FFA configs enable both; head-to-head keeps
+  just the unstick (cleaner pinball walls). All opt-in/off-by-default (18 suites green, paraboloid still byte-identical).
+- Lessons: you can't PROACTIVELY keep balls off the rim without starving rim-goals; the reactive/positional fixes that send stalled
+  balls TOWARD goals win. "Reduced speed" is the key gutter anti-abuse lever (a defendable consolation drain, not a wall-chuck score).
+
 ## Open design decisions (SPEC §12)
 - Final title / branding (codename marble-arena); marble art style; hippo mascots or pure marbles.
 - Flick scheme: slingshot pull-back (current default) vs shuffleboard push — playtest.

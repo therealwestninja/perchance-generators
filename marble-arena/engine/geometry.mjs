@@ -93,8 +93,15 @@ export function domeHeight(arena, r) {
 //                 balls travel straight there) with only a rim slope to still feed the goals.
 export function domeAccel(arena, r, k_dome) {
   const t = Math.min(1, Math.abs(r) / arena.radius), cfg = (arena && arena.cfg) || {};
+  const prof = cfg.domeProfile || "paraboloid";
   let shape = t;
-  if ((cfg.domeProfile || "paraboloid") === "flatbay") { const f = cfg.domeFlatFrac == null ? 0.45 : cfg.domeFlatFrac; shape = t <= f ? 0 : (t - f) / (1 - f); }
+  if (prof === "flatbay") { const f = cfg.domeFlatFrac == null ? 0.45 : cfg.domeFlatFrac; shape = t <= f ? 0 : (t - f) / (1 - f); }
+  else if (prof === "lipbay") {
+    // a flat center BAY, an outward ramp, then a RIM LIP: the push REVERSES to inward in the last stretch before the wall, so a
+    // ball that reaches the rim is nudged back toward play instead of PINNING against it (the stall the diagnostics found at r≈0.95R).
+    const f = cfg.domeFlatFrac == null ? 0.45 : cfg.domeFlatFrac, tp = 0.82, lip = cfg.domeRimLip == null ? 0.4 : cfg.domeRimLip;
+    if (t <= f) shape = 0; else if (t <= tp) shape = (t - f) / (tp - f); else shape = 1 - (1 + lip) * (t - tp) / (1 - tp);   // 1 at tp → −lip at the wall
+  }
   return k_dome * shape;
 }
 
@@ -140,6 +147,9 @@ if (typeof process !== "undefined" && process.argv?.[1]?.replace(/\\/g, "/").end
   ok(near(domeAccel(bay, 4, 2), 0) && domeAccel(bay, 8, 2) > 0 && near(domeAccel(bay, 10, 2), 2), "flatbay: 0 accel in the center bay, ramps to k at the rim");
   ok(near(domeHeight(bay, 4), 1) && domeHeight(bay, 10) < 0.01, "flatbay height: flat plateau in the bay, falls to 0 at rim");
   ok(near(domeAccel(hex, 5, 2), 1), "paraboloid default unchanged (linear accel ramp)");
+  // lipbay profile: flat center, outward ramp, then the RIM LIP reverses to INWARD (negative accel) at the wall → anti-pin
+  const lip = buildArena({ N: 6, radius: 10, domeProfile: "lipbay", domeFlatFrac: 0.45, domeRimLip: 0.4 });
+  ok(near(domeAccel(lip, 3, 2), 0) && domeAccel(lip, 7, 2) > 0 && domeAccel(lip, 10, 2) < 0, "lipbay: 0 in the bay, outward mid, INWARD at the wall (the rim lip)");
   let threw = false; try { buildArena(); buildArena({ N: 3 }); } catch (_e) { threw = true; } ok(!threw, "buildArena junk-safe (N=3→square)");
   ok(buildArena({ N: 3 }).seats.length === 4, "N=3 bumps to square (4 seats)");
 

@@ -153,6 +153,13 @@ export function makeSim(cfgIn, opts) {
     return best < 0 ? (arena.seats.find((s) => !closedSet.has(s.index)) || arena.seats[0]).index : best;
   }
 
+  // the nearest OPEN opponent goal to a marble (not its own, not closed) — used by the anti-stuck nudge + the rim gutter.
+  function nearestOpenGoal(m) {
+    let best = null, bd = Infinity;
+    for (const s of arena.seats) { if (s.index === m.owner || closedSet.has(s.index)) continue; const d = Math.hypot(s.goalCenter.x - m.x, s.goalCenter.y - m.y); if (d < bd) { bd = d; best = s; } }
+    return best;
+  }
+
   // one goal-capture check for a live marble at (x,y); returns the owning seat if captured, else -1
   function captureCheck(m) {
     for (const e of arena.edges) {
@@ -453,6 +460,27 @@ export function makeSim(cfgIn, opts) {
         }
         if (sp < cfg.restEps) { m._restN = (m._restN || 0) + 1; if (m._restN >= cfg.restSteps) m.settled = true; }
         else { m._restN = 0; m.settled = false; }
+        // RIM GUTTER (opt-in, PROACTIVE): a SLOW ball in the rim band is channelled toward the nearest open goal at a capped
+        // speed before it can pin + stall (a bowling-alley gutter; the cap keeps it defendable, not a wall-chuck auto-score).
+        if (cfg.gutterSpeed > 0 && sp < cfg.gutterCatchEps) {
+          const rr = Math.hypot(m.x, m.y);
+          if (rr > cfg.gutterBandFrac * arena.radius) {
+            const g = nearestOpenGoal(m);
+            if (g) { const dx = g.goalCenter.x - m.x, dy = g.goalCenter.y - m.y, L = Math.hypot(dx, dy) || 1e-6; m.vx = (dx / L) * cfg.gutterSpeed; m.vy = (dy / L) * cfg.gutterSpeed; m.settled = false; m._restN = 0; }
+          }
+        }
+        // reactive ANTI-STUCK (opt-in): a marble loitering slow + UNSETTLED (not a genuine park) for unstickMs is nudged toward
+        // the nearest OPEN goal, so a rim-pinned/limbo ball rejoins play instead of dying in place. Settled stock is never nudged.
+        if (cfg.unstickMs > 0) {
+          if (!m.settled && sp < cfg.unstickEps) {
+            m._stallN = (m._stallN || 0) + 1;
+            if (m._stallN * h * 1000 >= cfg.unstickMs) {
+              const best = nearestOpenGoal(m);
+              if (best) { const dx = best.goalCenter.x - m.x, dy = best.goalCenter.y - m.y, L = Math.hypot(dx, dy) || 1e-6; m.vx = (dx / L) * cfg.unstickSpeed; m.vy = (dy / L) * cfg.unstickSpeed; m.settled = false; m._restN = 0; events.push({ type: "unstick", id: m.id, x: m.x, y: m.y, by: m.owner }); }
+              m._stallN = 0;
+            }
+          } else m._stallN = 0;
+        }
       } else if (m.state === MARBLE.captured && timeMs >= m.reserveAt) {
         // re-serve into the new owner's stock
         const slot = marbles.filter((x) => x.owner === m.owner && x.state === MARBLE.inStock).length;
@@ -800,6 +828,24 @@ if (typeof process !== "undefined" && process.argv?.[1]?.replace(/\\/g, "/").end
     let maxR = 0, finite = true; for (let i = 0; i < 80; i++) { se.step(16.7); const mm = se.byId(m.id); maxR = Math.max(maxR, Math.hypot(mm.x, mm.y)); if (!Number.isFinite(mm.x) || !Number.isFinite(mm.vx)) finite = false; }
     ok(finite, "extreme-speed (300 u/s) marble stays finite");
     ok(maxR < 8 + 2, "a 300 u/s marble does NOT tunnel the wall (swept substep holds); maxR=" + maxR.toFixed(1)); }
+
+  // ── reactive ANTI-STUCK + rim GUTTER (opt-in; default off → byte-identical) ──
+  { // OFF: a stalled marble is NOT auto-nudged (base model)
+    const s = makeSim({ N: 4, radius: 10, startStock: 1, k_dome: 0, k_friction: 0.02 }, { seed: 9 });
+    const m = s.marbles[0]; m.owner = 2; m.state = 1; m.settled = false; m.x = 1; m.y = 1; m.vx = 0.01; m.vy = 0;
+    for (let i = 0; i < 200; i++) s.step(16.7); ok(Math.hypot(s.byId(m.id).vx, s.byId(m.id).vy) < 0.5, "anti-stuck OFF → a stalled marble is not auto-nudged (byte-identical)"); }
+  { // UNSTICK: a marble loitering in the slow-but-UNSETTLED window (too fast to park, too slow to progress) is nudged + fires an event
+    const s = makeSim({ N: 4, radius: 10, startStock: 1, k_dome: 0, k_friction: 0.02, unstickMs: 500, unstickSpeed: 7 }, { seed: 9 });
+    const m = s.marbles[0]; m.owner = 2; m.state = 1; m.settled = false; m.x = 1; m.y = 1; m.vx = 0.2; m.vy = 0;   // 0.2 > restEps (won't settle), < unstickEps (counts as loiter)
+    let ev = false; for (let i = 0; i < 60; i++) for (const e of s.step(16.7)) if (e.type === "unstick") ev = true;
+    ok(ev && Math.hypot(s.byId(m.id).vx, s.byId(m.id).vy) > 1, "unstick → a loitering marble is nudged toward a goal + fires an event"); }
+  { // GUTTER: a SLOW rim-band marble is channelled toward a goal at ~gutterSpeed; a FAST one is NOT caught (no free drain)
+    const s = makeSim({ N: 4, radius: 10, startStock: 2, k_dome: 0, k_friction: 0, gutterSpeed: 5, gutterBandFrac: 0.9, gutterCatchEps: 0.8 }, { seed: 9 });
+    const slow = s.marbles[0]; slow.owner = 2; slow.state = 1; slow.settled = false; slow.x = 9.2; slow.y = 0; slow.vx = 0.1; slow.vy = 0;   // near a wall vertex (N=4 goals are on the diagonals)
+    const fast = s.marbles[1]; fast.owner = 2; fast.state = 1; fast.settled = false; fast.x = 9.2; fast.y = 0.3; fast.vx = 0; fast.vy = 8;
+    s.step(16.7); const ms = s.byId(slow.id), mf = s.byId(fast.id);
+    ok(Math.abs(Math.hypot(ms.vx, ms.vy) - 5) < 0.6, "gutter → a slow rim marble is channelled toward the nearest open goal at ~gutterSpeed");
+    ok(Math.hypot(mf.vx, mf.vy) > 6, "gutter does NOT catch a FAST rim shot (the capped-speed anti-abuse)"); }
 
   // ── pivoting flippers (opt-in; mined from js_flipper_redux_tree / js_pinball / JensonChoi + FarSight geometry) ──
   ok(makeSim({ N: 2 }, { seed: 1 }).snapshot().flippers === null, "flippers off by default (snapshot.flippers null)");

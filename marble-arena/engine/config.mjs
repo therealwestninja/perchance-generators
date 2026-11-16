@@ -19,8 +19,9 @@ export const DEFAULTS = Object.freeze({
   marbleRadius: 0.42,
   startStock: 7,           // marbles each seat starts owning
   k_dome: 2.2,             // outward radial accel scale (a nudge, not a slide): + = dome (expels to rim), 0 = flat floor
-  domeProfile: "paraboloid", // center-floor shape: "paraboloid" (whole floor slopes out, starves the center) | "flatbay"
-  domeFlatFrac: 0.45,      // flatbay only: inner fraction of the radius with ZERO radial accel (a flat center play bay)
+  domeProfile: "paraboloid", // center-floor shape: "paraboloid" (whole floor slopes out, starves the center) | "flatbay" | "lipbay"
+  domeFlatFrac: 0.45,      // flatbay/lipbay: inner fraction of the radius with ZERO radial accel (a flat center play bay)
+  domeRimLip: 0.4,         // lipbay only: how hard the RIM LIP pulls a ball back inward at the wall (anti-pin proactive lever)
   k_friction: 1.15,        // velocity damping per second
   wallRestitution: 0.72,
   marbleRestitution: 0.9,
@@ -90,6 +91,18 @@ export const DEFAULTS = Object.freeze({
   restitutionMin: 0.45,    // floor for the restitution curve (hard hits stay bouncy enough)
   stopEps: 0,              // hard-stop deadzone (0 = off): a near-still marble the dome is too weak to push parks EXACTLY (no creep)
   maxBallSpeed: 0,         // global speed clamp (0 = off): tames charge + slingshot-kick + rally stacking into absurd speeds
+  // ── reactive anti-stuck (opt-in; 0 = off → byte-identical). The field is SUPPOSED to shed a stalled ball toward a wall/goal;
+  //    when it doesn't (a ball pinned slow+unsettled against the rim), give it a gentle nudge toward the nearest OPEN goal so it
+  //    rejoins play instead of dying in place. Deterministic (direction from geometry, no RNG). Pairs with the diagnostics' stall map.
+  unstickMs: 0,            // how long a marble must loiter (slow + unsettled + live) before the nudge fires
+  unstickSpeed: 7,         // the nudge speed (toward the nearest open goal)
+  unstickEps: 0.4,         // "loitering" speed threshold for the stall timer (a bit above restEps so a slow creeper still counts)
+  // ── RIM GUTTER (opt-in; proactive anti-pin, like a bowling-alley gutter). A SLOW ball that reaches the rim band (where it
+  //    would otherwise pin + stall) is channelled ALONG the wall toward the nearest OPEN goal at a CAPPED speed — a slow
+  //    consolation drain the goalie can still defend (the cap prevents wall-chucking abuse). Fast shots pass through untouched. ──
+  gutterSpeed: 0,          // 0 = off. the capped speed the gutter slides a caught ball toward the goal
+  gutterBandFrac: 0.90,    // the rim band (r > this × radius) where the gutter acts (tight → only near-pinned balls, not in-play shots)
+  gutterCatchEps: 0.8,     // only CATCH balls slower than this (a fast/mid shot bounces off the wall normally — no free drain)
   // ── pinball furniture (SPEC §2): a data-driven collider list so bumpers/hazards/spinners drop in as new types. See mines/ball-arena-genre.md ──
   obstacles: null,         // e.g. [{ type:"bumper", x, y, r, kick }] — circular bumper: reflect + an outward restitution kick
 });

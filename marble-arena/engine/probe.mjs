@@ -34,6 +34,9 @@ export function makeProbe(arena, cfg, opts) {
   const solids = ((cfg && cfg.obstacles) || []).filter((p) => p && SOLID_TYPES.has(p.type || "bumper"));
 
   const grid = new Float64Array(COLS * ROWS);
+  const stallGridArr = new Float64Array(COLS * ROWS);   // WHERE marbles loiter/stall (slow + unsettled) — the stall heat map
+  const STALL_BANDS = 12; const stallBands = new Float64Array(STALL_BANDS);   // radial distribution of stalls (r/R → band)
+  let stallTicks = 0, stallGridMax = 0, stallCenter = 0, stallMid = 0, stallRim = 0;
   let frames = 0, liveTicks = 0, gridMax = 0;
   const SPEED_BINS = 24, SPEED_MAX = 30; const speedHist = new Float64Array(SPEED_BINS);
   const ANGLE_BINS = 16; const angleHist = new Float64Array(ANGLE_BINS);
@@ -103,6 +106,15 @@ export function makeProbe(arena, cfg, opts) {
       let st = stuckState.get(m.id);
       if (sv >= STUCK_MS && (!st || !st.active)) { health.stuckEpisodes++; stuckState.set(m.id, { active: true, startTick: frames }); }
       else if (sv === 0 && st && st.active) { st.active = false; health.stuckRecovered++; }   // it moved again → recovered
+
+      // ── STALL HEAT: WHERE marbles loiter (slow + unsettled) — the map the dome is supposed to prevent ──
+      if (nowStill) {
+        if (c >= 0) { stallGridArr[c] += 1; if (stallGridArr[c] > stallGridMax) stallGridMax = stallGridArr[c]; }
+        stallTicks++;
+        const rr = Math.hypot(m.x, m.y) / (R || 1);
+        stallBands[Math.min(STALL_BANDS - 1, Math.floor(rr * STALL_BANDS))]++;
+        if (rr < 0.33) stallCenter++; else if (rr > 0.72) stallRim++; else stallMid++;
+      }
     }
     return this;
   }
@@ -111,6 +123,16 @@ export function makeProbe(arena, cfg, opts) {
     const cells = new Float64Array(COLS * ROWS);
     const mx = gridMax || 1; for (let i = 0; i < cells.length; i++) cells[i] = grid[i] / mx;
     return { cols: COLS, rows: ROWS, hw, hh, lozenge, max: gridMax, cells };
+  }
+  // the STALL heat map — normalized, same frame as grid(). Where marbles loiter slow+unsettled (what we want the field to prevent).
+  function stallGrid_() {
+    const cells = new Float64Array(COLS * ROWS);
+    const mx = stallGridMax || 1; for (let i = 0; i < cells.length; i++) cells[i] = stallGridArr[i] / mx;
+    // the top stall hotspots (cell center → world, with tick count), most-stalled first
+    const hot = [];
+    for (let cy = 0; cy < ROWS; cy++) for (let cx = 0; cx < COLS; cx++) { const v = stallGridArr[cy * COLS + cx]; if (v > 0) hot.push({ x: -hw + (cx + 0.5) / COLS * 2 * hw, y: -hh + (cy + 0.5) / ROWS * 2 * hh, ticks: v }); }
+    hot.sort((a, b) => b.ticks - a.ticks);
+    return { cols: COLS, rows: ROWS, hw, hh, lozenge, max: stallGridMax, cells, bands: [...stallBands], hotspots: hot.slice(0, 12) };
   }
 
   function pctl(p) { if (!spSamples.length) return 0; const s = spSamples.slice().sort((a, b) => a - b); return s[Math.min(s.length - 1, Math.floor(p * s.length))]; }
@@ -138,12 +160,13 @@ export function makeProbe(arena, cfg, opts) {
       hits: Object.assign({}, hitTally),
       props: [...perProp.values()].sort((a, b) => b.count - a.count),
       occupancy: { centerPct: total ? 100 * centerOcc / total : 0, rimPct: total ? 100 * rimOcc / total : 0, centerCellsSeen: centerSeen, centerCells },
+      stall: { ticks: stallTicks, centerPct: stallTicks ? 100 * stallCenter / stallTicks : 0, midPct: stallTicks ? 100 * stallMid / stallTicks : 0, rimPct: stallTicks ? 100 * stallRim / stallTicks : 0, bands: [...stallBands], perLiveTick: liveTicks ? stallTicks / liveTicks : 0 },
       health: Object.assign({}, health),
       flags,
     };
   }
 
-  return { observe, grid: grid_, report, bounds: { hw, hh, lozenge, R, escapeR } };
+  return { observe, grid: grid_, stallGrid: stallGrid_, report, bounds: { hw, hh, lozenge, R, escapeR } };
 }
 
 // ── guarded self-test — `node engine/probe.mjs` ──
@@ -199,6 +222,20 @@ if (typeof process !== "undefined" && process.argv?.[1]?.replace(/\\/g, "/").end
   // occupancy: center vs rim
   { const p = makeProbe(arena, cfg); for (let i = 0; i < 10; i++) p.observe([{ id: 1, state: 1, x: 0, y: 0, vx: 0, vy: 0, settled: false }], [], 16.7);
     const r = p.report(); ok(r.occupancy.centerPct === 100, "a marble sitting at origin is 100% center occupancy"); }
+
+  // STALL heat: a slow+unsettled marble accumulates a stall map at its cell + the right radial band; a moving or settled one does NOT
+  { const p = makeProbe(arena, cfg);
+    for (let i = 0; i < 20; i++) p.observe([{ id: 1, state: 1, x: 0, y: 0, vx: 0, vy: 0, settled: false }], [], 16.7);   // stalled at center
+    const sg = p.stallGrid(), r = p.report();
+    ok(sg.max === 20 && sg.cells.some((v) => v > 0.99), "stall grid accumulates where a marble loiters");
+    ok(r.stall.ticks === 20 && r.stall.centerPct === 100, "stall is classified at the CENTER for a center loiter");
+    ok(sg.hotspots.length > 0 && Math.hypot(sg.hotspots[0].x, sg.hotspots[0].y) < 1, "top stall hotspot is at the loiter location"); }
+  { const p = makeProbe(arena, cfg);
+    for (let i = 0; i < 20; i++) p.observe([{ id: 1, state: 1, x: 0, y: 0, vx: 9, vy: 0, settled: false }], [], 16.7);   // fast → no stall
+    ok(p.report().stall.ticks === 0 && p.stallGrid().max === 0, "a fast marble never registers as a stall");
+    const p2 = makeProbe(arena, cfg);
+    for (let i = 0; i < 20; i++) p2.observe([{ id: 1, state: 1, x: 0, y: 0, vx: 0, vy: 0, settled: true }], [], 16.7);   // settled → not a stall
+    ok(p2.report().stall.ticks === 0, "a SETTLED (parked, re-flickable) marble is not a stall"); }
 
   // fail-open: junk args never throw
   { let threw = false; try { const p = makeProbe(null, null); p.observe(null, null); p.observe([{ id: 1, state: 1, x: NaN, y: 0, vx: 0, vy: 0 }], [{}], 0); p.report(); p.grid(); } catch (_e) { threw = true; } ok(!threw, "junk-safe: null arena/cfg/marbles/events never throw"); }
