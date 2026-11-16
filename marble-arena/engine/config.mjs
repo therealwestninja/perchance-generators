@@ -6,10 +6,16 @@
 
 export const MARBLE = Object.freeze({ inStock: 0, live: 1, captured: 2 });
 
+// The 2-player LOZENGE half-width as a fraction of the radius (the tall head-to-head table's narrowness). Single source of
+// truth — geometry builds the arena from it, presets/procgen author furniture against it, the containment self-test reads it.
+// Widened 0.62 → 0.66 so the pinball furniture breathes (no prop overlap in the hand-authored head-to-head layout).
+export const LOZENGE_WIDTH_FRAC = 0.66;
+
 // The default tunables. A match overrides any of these via ArenaConfig (SPEC §10).
 export const DEFAULTS = Object.freeze({
   N: 4,                    // players / edges (even: 4 square, 6 hex, 8 oct; 2 → lozenge handled in geometry)
   radius: 10,              // arena circumradius (sim units)
+  lozengeWidthFrac: LOZENGE_WIDTH_FRAC,  // N=2 lozenge half-width = radius × this (overridable per match; see LOZENGE_WIDTH_FRAC)
   marbleRadius: 0.42,
   startStock: 7,           // marbles each seat starts owning
   k_dome: 2.2,             // outward radial accel scale (a nudge, not a slide)
@@ -57,6 +63,14 @@ export const DEFAULTS = Object.freeze({
   flipperInset: 0.5,        // how far inside the goal line the pivots sit (sim units)
   flipperRestitution: 0.85, // bounce off a flipper face
   flipperTipImpart: 0.55,   // extra punch: fraction of the flipper's tip velocity (ω·r) added to a struck marble on the flip
+  // ── nudge / tilt (opt-in; the third anti-stalemate skill layer: NUDGE the table to save a drain, but over-nudge TILTS —
+  //    your defense (flippers/paddle) freezes briefly, so you can't just nudge forever). Mined from js_pinball physics.nudge*. ──
+  nudge: false,            // enable sim.nudge(seat, dx, dy)
+  nudgeImpulse: 6,         // speed delta applied to every live marble per nudge
+  nudgeCooldownMs: 550,    // per-seat minimum time between nudges
+  tiltWarnings: 3,         // nudges by one seat within tiltWindowMs before a TILT fires
+  tiltWindowMs: 2500,      // sliding window over which a seat's nudges count toward a tilt
+  tiltFreezeMs: 1500,      // how long a tilted seat's flippers/paddle stay frozen (the penalty)
   // ── seat occupancy + grouping ──
   closedSeats: null,       // array of seat indices whose goal is WALLED (no marbles seeded, never captures, excluded from win) — the empty-goal blocker
   fillEmptyWithBots: true,  // online: seats with no human → bots (true) OR closed/walled (false). Few players / uneven teams.
@@ -113,6 +127,7 @@ if (typeof process !== "undefined" && process.argv?.[1]?.replace(/\\/g, "/").end
   ok(makeConfig().N === 4, "default config N=4");
   ok(SEAT_COLORS.length >= 8, "at least 8 seat colors");
   ok(DEFAULTS.spin === 0 && DEFAULTS.restitutionCurve === 0 && DEFAULTS.stopEps === 0 && DEFAULTS.maxBallSpeed === 0, "physics pass is off by default (byte-identical base model)");
+  ok(DEFAULTS.lozengeWidthFrac === LOZENGE_WIDTH_FRAC && makeConfig({ lozengeWidthFrac: 0.7 }).lozengeWidthFrac === 0.7, "lozenge width is a single-source overridable knob");
   let threw = false; try { makeConfig(null); makeConfig(undefined); } catch (_e) { threw = true; } ok(!threw, "makeConfig junk-safe");
   if (fails) { console.log("config.mjs: " + fails + " FAILED"); process.exit(1); }
   console.log("config.mjs self-test PASSED — frozen marble enum, N clamp (even-only / 2-lozenge), makeConfig merge, seat palette.");

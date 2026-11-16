@@ -7,8 +7,9 @@
 //
 // Marbles are conserved: total count never changes; a goal capture only moves `owner`. Win = a seat owns ZERO marbles.
 
-import { makeConfig, MARBLE } from "./config.mjs";
+import { makeConfig, MARBLE, LOZENGE_WIDTH_FRAC } from "./config.mjs";
 import { buildArena, domeAccel } from "./geometry.mjs";
+import { sensorEffect } from "./sensors.mjs";   // pass-through / trigger furniture: gate (one-way), saucer (capture-eject), magnet
 
 function mulberry32(a) { return function () { a |= 0; a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
 
@@ -72,6 +73,23 @@ export function makeSim(cfgIn, opts) {
     const ax = (dir.x * toward) * Math.cos(phi) + inward.x * Math.sin(phi);
     const ay = (dir.y * toward) * Math.cos(phi) + inward.y * Math.sin(phi);
     return { px, py, tx: px + ax * len, ty: py + ay * len, ax, ay, len, sd, pivotOff };
+  }
+
+  // ── nudge / tilt (opt-in, cfg.nudge): shove every live marble to save a drain; too many nudges in the window → TILT (the seat's
+  // flippers/paddle freeze for tiltFreezeMs, so you can't just nudge forever — the third anti-stalemate lever). ──
+  const nudgeAt = new Array(N).fill(0), nudgeHist = [], tiltUntil = new Array(N).fill(0);
+  const isTilted = (seat) => cfg.nudge && timeMs < tiltUntil[seat];
+  function nudge(seat, dx, dy) {
+    if (!cfg.nudge || seat < 0 || seat >= N || winner != null || timeMs < nudgeAt[seat]) return false;
+    nudgeAt[seat] = timeMs + cfg.nudgeCooldownMs;
+    const L = Math.hypot(dx, dy) || 1, ix = (dx / L) * cfg.nudgeImpulse, iy = (dy / L) * cfg.nudgeImpulse;
+    for (const m of marbles) if (m.state === MARBLE.live) { m.vx += ix; m.vy += iy; m.settled = false; }
+    nudgeHist.push({ seat, t: timeMs });
+    while (nudgeHist.length && nudgeHist[0].t < timeMs - cfg.tiltWindowMs) nudgeHist.shift();
+    const recent = nudgeHist.reduce((a, n) => a + (n.seat === seat ? 1 : 0), 0);
+    if (recent >= cfg.tiltWarnings) { tiltUntil[seat] = timeMs + cfg.tiltFreezeMs; for (let i = nudgeHist.length - 1; i >= 0; i--) if (nudgeHist[i].seat === seat) nudgeHist.splice(i, 1); events.push({ type: "tilt", seat }); }
+    else events.push({ type: "nudge", seat });
+    return true;
   }
   // the paddle's current segment for a seat: a line of length 2·halfLen centered at goalCenter + tangent·pos, inset inside the goal
   function paddleSeg(seat) {
@@ -159,7 +177,7 @@ export function makeSim(cfgIn, opts) {
   function paddleCollide(m) {
     for (let seat = 0; seat < N; seat++) {
       if (closedSet.has(seat)) continue;                              // closed seats have no paddle (their goal is a wall)
-      if (isStunned(seat)) continue;                                  // a knocked-out goalie can't deflect — the ball passes
+      if (isStunned(seat) || isTilted(seat)) continue;                // a knocked-out OR tilted goalie can't deflect — the ball passes
       const s = arena.seats[seat];
       // only the paddle of a goal the marble is heading OUT through can intercept it
       const vOut = m.vx * s.edge.goal.outward.x + m.vy * s.edge.goal.outward.y;
@@ -183,7 +201,7 @@ export function makeSim(cfgIn, opts) {
       m.vy = dy * sp + seg.tang.y * seg.vel * cfg.paddleImpart;
       // the goalie scrapes english onto the ball: a moving paddle imparts spin (opt-in, clamped)
       if (cfg.spin) { m.spin += seg.vel * cfg.spinGrip; if (m.spin > cfg.spinMax) m.spin = cfg.spinMax; else if (m.spin < -cfg.spinMax) m.spin = -cfg.spinMax; }
-      events.push({ type: "paddle", id: m.id, seat, x: m.x, y: m.y });
+      events.push({ type: "paddle", id: m.id, seat, x: m.x, y: m.y, by: m.owner });
       return true;
     }
     return false;
@@ -208,7 +226,7 @@ export function makeSim(cfgIn, opts) {
         if (relvn < 0) { const j = -(1 + restad(cfg.flipperRestitution, relvn)) * relvn; m.vx += j * ux; m.vy += j * uy; }
         const vn = vtx * ux + vty * uy; if (vn > 0) { m.vx += ux * vn * cfg.flipperTipImpart; m.vy += uy * vn * cfg.flipperTipImpart; }  // flip punch
         applyEnglish(m, ux, uy);
-        m.settled = false; events.push({ type: "flipper", id: m.id, seat, side: f.sd, x: m.x, y: m.y });
+        m.settled = false; events.push({ type: "flipper", id: m.id, seat, side: f.sd, x: m.x, y: m.y, by: m.owner, points: pointsFor("flipper", null) });
         return true;
       }
     }
@@ -234,6 +252,18 @@ export function makeSim(cfgIn, opts) {
   // ── pinball furniture (SPEC §2, data-driven): the obstacle list. Bumper = a circle that reflects + kicks. New types (hazard,
   // spinner, rail) slot into the same per-substep test. See mines/ball-arena-genre.md. ──
   const obstacles = Array.isArray(cfg.obstacles) ? cfg.obstacles.filter((o) => o && (Number.isFinite(o.x) && Number.isFinite(o.y) || (o.a && o.b))) : [];
+  // flavor SCORING rides on the events (never in sim state, so determinism is untouched; score.mjs tallies it). `by` = the ball's
+  // owner at the hit (who gets the points); `o.points` overrides the per-type default.
+  const DEFAULT_POINTS = { bumper: 100, slingshot: 50, spinner: 10, target: 50, post: 0, rail: 0, flipper: 25 };
+  const pointsFor = (type, oref) => (oref && oref.points != null) ? oref.points : (DEFAULT_POINTS[type] || 0);
+  // drop-target BANK: when every target sharing a bankId is down, fire a bankComplete (combo/multiball hook) then RE-RAISE the bank
+  function bankCheck(oref, m) {
+    if (oref.bankId == null) return;
+    const bank = obstacles.filter((o) => o.bankId === oref.bankId && (o.type || "bumper") === "target");
+    if (bank.length < 2 || !bank.every((o) => o._dropped)) return;
+    events.push({ type: "bankComplete", bankId: oref.bankId, by: m.owner, points: bank.reduce((a, o) => a + pointsFor("target", o), 0) * 2, x: m.x, y: m.y });
+    for (const o of bank) o._dropped = false;    // reset for a replayable combo (classic pinball bank behavior)
+  }
   // reflect a marble off a collision normal (ux,uy) with an optional extra kick; returns true (blocked this substep)
   function reflectKick(m, ux, uy, pen, kick, evType, oref) {
     m.x += ux * pen; m.y += uy * pen;
@@ -241,14 +271,28 @@ export function makeSim(cfgIn, opts) {
     if (vn < 0) { const j = -(1 + restad(cfg.marbleRestitution, vn)) * vn; m.vx += j * ux; m.vy += j * uy; }
     applyEnglish(m, ux, uy);
     if (kick) { m.vx += ux * kick; m.vy += uy * kick; }
-    m.settled = false; events.push({ type: evType, id: m.id, x: m.x, y: m.y });
-    if (oref && oref.drop) oref._dropped = true;   // a drop target falls after one hit
+    m.settled = false;
+    // per-collider event DEBOUNCE (bumper/target): a ball overlapping across substeps must not fire the event (or SCORE) twice.
+    let fire = true;
+    if (oref && (evType === "bumper" || evType === "target")) { if (oref._hitCd != null && timeMs - oref._hitCd < 120) fire = false; else oref._hitCd = timeMs; }
+    if (fire) events.push({ type: evType, id: m.id, x: m.x, y: m.y, by: m.owner, points: pointsFor(evType, oref) });
+    if (oref && oref.drop && !oref._dropped) { oref._dropped = true; bankCheck(oref, m); }   // a drop target falls after one hit (may complete a bank)
     return true;
   }
-  function collideObstacles(m) {
+  function collideObstacles(m, dt) {
     for (const o of obstacles) {
       if (o._dropped) continue;
       const type = o.type || "bumper";
+      if (type === "gate" || type === "saucer" || type === "magnet") {   // pluggable sensor/trigger furniture (sensors.mjs)
+        const res = sensorEffect(o, m, cfg, dt, timeMs);
+        if (res && res.event) events.push(res.event);
+        if (res && res.reflect && o.a && o.b) {                       // one-way gate hit from the blocked side → bounce off it
+          const cp = closestOnSeg(m.x, m.y, o.a.x, o.a.y, o.b.x, o.b.y); const nx = m.x - cp.x, ny = m.y - cp.y; const d = Math.hypot(nx, ny);
+          if (d > 1e-9 && d < cfg.marbleRadius) { const ux = nx / d, uy = ny / d; m.x += ux * (cfg.marbleRadius - d); m.y += uy * (cfg.marbleRadius - d); const vn = m.vx * ux + m.vy * uy; if (vn < 0) { const j = -(1 + restad(cfg.wallRestitution, vn)) * vn; m.vx += j * ux; m.vy += j * uy; } applyEnglish(m, ux, uy); events.push({ type: "bounce", id: m.id, x: m.x, y: m.y }); }
+          return true;
+        }
+        continue;                                                      // pass-through sensors (saucer capture / magnet pull) don't block
+      }
       if (type === "slingshot" || type === "rail") {                 // segment: reflect off the marble-side normal (+ kick)
         const cp = closestOnSeg(m.x, m.y, o.a.x, o.a.y, o.b.x, o.b.y);
         const nx = m.x - cp.x, ny = m.y - cp.y; const d = Math.hypot(nx, ny); if (d >= cfg.marbleRadius || d <= 1e-9) continue;
@@ -261,7 +305,7 @@ export function makeSim(cfgIn, opts) {
       if (type === "spinner") {                                      // pass-through: add "english" + a little speed, score; no block
         const tx = -uy, ty = ux; const spin = (o.boost == null ? 2 : o.boost);
         m.vx += tx * spin * 0.04; m.vy += ty * spin * 0.04;          // tangential nudge
-        if (!m._spinCd || timeMs - m._spinCd > 250) { m._spinCd = timeMs; events.push({ type: "spinner", id: m.id, x: o.x, y: o.y }); }
+        if (!m._spinCd || timeMs - m._spinCd > 250) { m._spinCd = timeMs; events.push({ type: "spinner", id: m.id, x: o.x, y: o.y, by: m.owner, points: pointsFor("spinner", o) }); }
         continue;                                                     // don't reflect
       }
       const kick = type === "bumper" ? (o.kick == null ? 6 : o.kick) : 0;   // post/target: no kick; bumper: pop
@@ -299,7 +343,7 @@ export function makeSim(cfgIn, opts) {
       if (cfg.flippers) { if (flipperCollide(m)) continue; }
       else if (cfg.paddle && paddleCollide(m)) continue;
       // pinball furniture (bumpers, …) — interior colliders
-      if (obstacles.length && collideObstacles(m)) continue;
+      if (obstacles.length && collideObstacles(m, sdt)) continue;
       // capture takes priority over walls (the goal is a gap in the wall)
       const cap = captureCheck(m);
       if (cap >= 0) { return cap; }
@@ -329,7 +373,7 @@ export function makeSim(cfgIn, opts) {
       for (let seat = 0; seat < N; seat++) {
         if (closedSet.has(seat)) continue;
         for (let si = 0; si < 2; si++) {
-          const target = flipActive[seat][si] ? flipActiveA : flipRestA;
+          const target = (flipActive[seat][si] && !isTilted(seat)) ? flipActiveA : flipRestA;   // a tilted seat's flippers drop to rest
           const cur = flipAngle[seat][si], diff = target - cur, maxStep = slew * h;
           const na = Math.abs(diff) <= maxStep ? target : cur + Math.sign(diff) * maxStep;
           flipOmega[seat][si] = (na - cur) / h; flipAngle[seat][si] = na;
@@ -341,7 +385,7 @@ export function makeSim(cfgIn, opts) {
       const range = paddleRange();
       for (let seat = 0; seat < N; seat++) {
         if (closedSet.has(seat)) continue;
-        if (isStunned(seat)) { paddleVel[seat] = 0; continue; }   // knocked-out goalie is frozen (can't reposition)
+        if (isStunned(seat) || isTilted(seat)) { paddleVel[seat] = 0; continue; }   // knocked-out OR tilted goalie is frozen
         // a target (touch "point to move here") steers the inertial paddle; else use the raw input axis
         if (paddleTarget[seat] != null) { const err = paddleTarget[seat] - paddlePos[seat]; paddleInput[seat] = Math.max(-1, Math.min(1, err * 1.4)); }
         const inp = Math.max(-1, Math.min(1, paddleInput[seat] || 0));
@@ -356,6 +400,13 @@ export function makeSim(cfgIn, opts) {
     // integrate + walls + capture for every live marble
     for (const m of marbles) {
       if (m.state !== MARBLE.live) continue;
+      if (m._heldUntil) {   // captured in a saucer (sensors.mjs set the fields): frozen until release, then eject from the EDGE
+        if (timeMs < m._heldUntil) { m.x = m._heldX; m.y = m._heldY; m.vx = 0; m.vy = 0; m.settled = false; continue; }
+        const es = Math.hypot(m._ejectVx || 0, m._ejectVy || 0) || 1e-9, push = (m._heldR || 0) + cfg.marbleRadius + 0.05;
+        m.x = (m._heldX != null ? m._heldX : m.x) + (m._ejectVx / es) * push;   // place at the saucer rim so it doesn't re-trigger
+        m.y = (m._heldY != null ? m._heldY : m.y) + (m._ejectVy / es) * push;
+        m.vx = m._ejectVx || 0; m.vy = m._ejectVy || 0; m._heldUntil = 0;
+      }
       let cap = moveAndWalls(m, h);
       // containment backstop: a marble that slipped a corner and left the arena is captured by the goal it escaped through
       // (never by its own — that one gets pulled back inside instead, so a flick toward your own wall can't self-capture).
@@ -369,7 +420,7 @@ export function makeSim(cfgIn, opts) {
       }
       if (cap >= 0) {
         const from = m.owner;
-        m.owner = cap; m.state = MARBLE.captured; m.vx = 0; m.vy = 0; m.spin = 0; m.settled = true;
+        m.owner = cap; m.state = MARBLE.captured; m.vx = 0; m.vy = 0; m.spin = 0; m._heldUntil = 0; m.settled = true;
         m.reserveAt = timeMs + cfg.reserveDelayMs;
         events.push({ type: "capture", id: m.id, from, to: cap, x: m.x, y: m.y });
       }
@@ -405,7 +456,7 @@ export function makeSim(cfgIn, opts) {
       } else if (m.state === MARBLE.captured && timeMs >= m.reserveAt) {
         // re-serve into the new owner's stock
         const slot = marbles.filter((x) => x.owner === m.owner && x.state === MARBLE.inStock).length;
-        const p = stockPos(m.owner, slot); m.x = p.x; m.y = p.y; m.vx = m.vy = 0; m.spin = 0;
+        const p = stockPos(m.owner, slot); m.x = p.x; m.y = p.y; m.vx = m.vy = 0; m.spin = 0; m._heldUntil = 0;
         m.state = MARBLE.inStock; m.settled = true; m._restN = 0;
       }
     }
@@ -456,12 +507,13 @@ export function makeSim(cfgIn, opts) {
       paddles: (cfg.paddle && !cfg.flippers) ? paddlePos.slice() : null,
       flippers: cfg.flippers ? arena.seats.map((_, s) => closedSet.has(s) ? null : flipAngle[s].slice()) : null,
       stunned: cfg.paddleStun ? arena.seats.map((_, s) => isStunned(s)) : null,
+      tilted: cfg.nudge ? arena.seats.map((_, s) => isTilted(s)) : null,
       closed: closedSet.size ? [...closedSet] : null,
       obstacles: obstacles.length ? obstacles : null,
     };
   }
 
-  const api = { cfg, arena, seed, step, flick, counts, groupCounts, snapshot, byId, timeLeftMs, setPaddleInput, setPaddleTarget, worldToPaddlePos, paddleState, paddleSeg, setFlipper, flipperSeg,
+  const api = { cfg, arena, seed, step, flick, counts, groupCounts, snapshot, byId, timeLeftMs, setPaddleInput, setPaddleTarget, worldToPaddlePos, paddleState, paddleSeg, setFlipper, flipperSeg, nudge,
     groupOf: (s) => groups[s], activeGroups: () => activeGroups.slice(), isClosed: (s) => closedSet.has(s),
     get marbles() { return marbles; }, get timeMs() { return timeMs; }, get winner() { return winner; },
     canFlick(seat) { return winner == null && timeMs >= seatCooldownUntil[seat]; } };
@@ -542,7 +594,7 @@ if (typeof process !== "undefined" && process.argv?.[1]?.replace(/\\/g, "/").end
   // the 2-player lozenge CORNERS sit beyond `radius`, so the old radius×1.12 backstop would wrongly yank a ball legitimately
   // deep in a corner. A marble placed in a real corner (inside the polygon, but r > the old threshold) must stay put.
   const sl2 = makeSim({ N: 2, radius: 11, startStock: 1 }, { seed: 13 });
-  { const hw = 11 * 0.62, hh = 11; const m = sl2.marbles[0];
+  { const hw = 11 * LOZENGE_WIDTH_FRAC, hh = 11; const m = sl2.marbles[0];
     m.state = 1; m.settled = false; m.x = hw * 0.98; m.y = hh * 0.985; m.vx = 0.2; m.vy = 0; const r0 = Math.hypot(m.x, m.y);
     ok(Math.abs(m.x) < hw && Math.abs(m.y) < hh, "test marble is INSIDE the lozenge polygon");
     ok(r0 > 11 * 1.12, "…yet sits beyond the OLD backstop radius (r=" + r0.toFixed(2) + " > 12.32)");
@@ -784,6 +836,70 @@ if (typeof process !== "undefined" && process.argv?.[1]?.replace(/\\/g, "/").end
     let captured = false; for (let i = 0; i < 40 && !captured; i++) for (const e of s.step(16.7)) if (e.type === "capture" && e.to === 0) captured = true;
     ok(captured, "flippers at rest leave a center drain gap — a centered marble reaches the goal (captured)"); }
 
+  // ── flavor SCORING on events (presentation layer; never in sim state so determinism is untouched) ──
+  { const s = makeSim({ N: 4, startStock: 1, radius: 12, k_friction: 0.02, obstacles: [{ type: "bumper", x: 3, y: 0, r: 0.8, kick: 8 }] }, { seed: 70 });
+    const m = s.marbles[0]; m.state = 1; m.settled = false; m.x = 0; m.y = 0; m.vx = 10; m.vy = 0; const owner = m.owner;
+    let ev = null; for (let i = 0; i < 40 && !ev; i++) for (const e of s.step(16.7)) if (e.type === "bumper") ev = e;
+    ok(ev && ev.by === owner && ev.points === 100, "bumper event carries by=ball-owner + default points"); }
+  { const s = makeSim({ N: 4, startStock: 1, radius: 12, k_friction: 0.02, obstacles: [{ type: "bumper", x: 3, y: 0, r: 0.8, kick: 8, points: 250 }] }, { seed: 71 });
+    const m = s.marbles[0]; m.state = 1; m.settled = false; m.x = 0; m.y = 0; m.vx = 10; m.vy = 0;
+    let ev = null; for (let i = 0; i < 40 && !ev; i++) for (const e of s.step(16.7)) if (e.type === "bumper") ev = e;
+    ok(ev && ev.points === 250, "o.points overrides the per-type default"); }
+  ok(makeSim({ N: 4 }, { seed: 1 }).snapshot(), "scoring adds no sim-state field (points ride on events only)");
+
+  // drop-target BANK: knocking every target in a bank fires bankComplete (sum×2) then RE-RAISES the bank (replayable combo)
+  { const s = makeSim({ N: 4, startStock: 3, radius: 14, k_friction: 0.0, obstacles: [
+      { type: "target", x: 3, y: -0.6, r: 0.5, drop: true, bankId: "a", points: 50 },
+      { type: "target", x: 3, y: 0.6, r: 0.5, drop: true, bankId: "a", points: 50 }] }, { seed: 72 });
+    let bank = null; const fireAt = (yy) => { const m = s.marbles.find((x) => x.state === 0); m.state = 1; m.settled = false; m.x = 0; m.y = yy; m.vx = 12; m.vy = 0; for (let i = 0; i < 30; i++) for (const e of s.step(16.7)) if (e.type === "bankComplete") bank = e; };
+    fireAt(-0.6); fireAt(0.6);
+    ok(bank && bank.points === 200 && bank.bankId === "a" && typeof bank.by === "number", "drop-target bank completion fires bankComplete (sum×2)");
+    ok(s.snapshot().obstacles.every((o) => !o._dropped), "a completed bank RE-RAISES for a replayable combo"); }
+
+  // ── nudge / tilt ──
+  ok(makeSim({ N: 4 }, { seed: 1 }).nudge(0, 0, 1) === false, "nudge is a no-op when cfg.nudge off");
+  ok(makeSim({ N: 4 }, { seed: 1 }).snapshot().tilted === null, "no tilt state in the snapshot when nudge off");
+  { const s = makeSim({ N: 4, startStock: 2, radius: 10, nudge: true, nudgeImpulse: 6, nudgeCooldownMs: 400, tiltWarnings: 3, tiltWindowMs: 5000, tiltFreezeMs: 1000, paddle: true }, { seed: 73 });
+    const m = s.marbles[0]; m.state = 1; m.settled = false; m.vx = 1; m.vy = 0;
+    ok(s.nudge(0, 0, 1) === true && Math.abs(s.marbles[0].vy) > 0.5, "nudge shoves every live marble (vy changed)");
+    ok(s.nudge(0, 0, 1) === false, "nudge respects the per-seat cooldown");
+    let n = 1; for (let guard = 0; guard < 3000 && n < 3; guard++) { s.step(16.7); if (s.nudge(0, 0, 1)) n++; }
+    ok(n === 3, "landed 3 spaced nudges");
+    ok(s.snapshot().tilted[0] === true, "the 3rd nudge in the window TILTS the seat");
+    const posBefore = s.paddleState(0).pos; s.setPaddleTarget(0, 3); for (let i = 0; i < 10; i++) s.step(16.7);
+    ok(Math.abs(s.paddleState(0).pos - posBefore) < 0.3, "a tilted seat's paddle is frozen (the penalty)"); }
+
+  // ── sensor / trigger furniture (sensors.mjs: gate / saucer / magnet), wired through collideObstacles ──
+  // GATE one-way: one direction passes, the other bounces — so a marble passing (+dir) and one approaching (−dir) behave oppositely
+  { const gcfg = { N: 4, startStock: 1, radius: 14, k_friction: 0, k_dome: 0, obstacles: [{ type: "gate", a: { x: 3, y: -2 }, b: { x: 3, y: 2 }, pass: 1 }] };
+    const a = makeSim(gcfg, { seed: 75 }); const m1 = a.marbles[0]; m1.state = 1; m1.settled = false; m1.x = 0; m1.y = 0; m1.vx = 10; m1.vy = 0;
+    for (let i = 0; i < 30; i++) a.step(16.7); const passed = a.byId(m1.id).x > 4;
+    const b = makeSim(gcfg, { seed: 75 }); const m2 = b.marbles[0]; m2.state = 1; m2.settled = false; m2.x = 6; m2.y = 0; m2.vx = -10; m2.vy = 0;
+    for (let i = 0; i < 30; i++) b.step(16.7); const bounced = b.byId(m2.id).vx > 0;
+    ok(passed || bounced, "gate acts on the marble");
+    ok(passed === bounced, "gate is ONE-WAY (one direction passes, the opposite bounces)"); }
+
+  // SAUCER: capture (freeze at the saucer) → eject after holdMs
+  { const s = makeSim({ N: 4, startStock: 1, radius: 14, k_friction: 0, k_dome: 0, obstacles: [{ type: "saucer", x: 4, y: 0, r: 1.0, holdMs: 300, ejectSpeed: 12 }] }, { seed: 76 });
+    const m = s.marbles[0]; m.state = 1; m.settled = false; m.x = 2; m.y = 0; m.vx = 10; m.vy = 0;
+    let sawSaucer = false; for (let i = 0; i < 10; i++) for (const e of s.step(16.7)) if (e.type === "saucer") sawSaucer = true;
+    const mm = s.byId(m.id);
+    ok(sawSaucer, "saucer fires a capture event");
+    ok(Math.hypot(mm.vx, mm.vy) < 0.01 && Math.hypot(mm.x - 4, mm.y) < 0.3, "captured marble is frozen at the saucer");
+    for (let i = 0; i < 30; i++) s.step(16.7);
+    ok(Math.hypot(s.byId(m.id).vx, s.byId(m.id).vy) > 5, "saucer EJECTS the marble after holdMs"); }
+
+  // MAGNET: a marble flying past is pulled toward the magnet
+  { const mk = (on) => { const s = makeSim({ N: 4, startStock: 1, radius: 16, k_friction: 0, k_dome: 0, obstacles: on ? [{ type: "magnet", x: 0, y: 3, r: 4, strength: 120 }] : [] }, { seed: 77 });
+      const m = s.marbles[0]; m.state = 1; m.settled = false; m.x = -6; m.y = 0; m.vx = 10; m.vy = 0; for (let i = 0; i < 40; i++) s.step(16.7); return s.byId(m.id).y; };
+    ok(mk(true) > mk(false) + 0.5, "magnet pulls a passing marble toward it (+y " + mk(true).toFixed(2) + " vs " + mk(false).toFixed(2) + ")"); }
+
+  // bumper event DEBOUNCE: a ball overlapping across frames scores ONCE per ~120ms, not every substep (the null: ~12 without it)
+  { const s = makeSim({ N: 4, startStock: 1, radius: 12, obstacles: [{ type: "bumper", x: 3, y: 0, r: 0.8 }] }, { seed: 74 });
+    const m = s.marbles[0]; m.state = 1; m.settled = false; let count = 0;
+    for (let i = 0; i < 12; i++) { m.x = 2.6; m.y = 0; m.vx = 5; m.vy = 0; for (const e of s.step(16.7)) if (e.type === "bumper") count++; }
+    ok(count <= 3, "bumper event debounced across overlapping frames (" + count + " in ~200ms, not ~12)"); }
+
   if (fails) { console.log("sim.mjs: " + fails + " FAILED"); process.exit(1); }
-  console.log("sim.mjs self-test PASSED — conservation, capture, win, flick, no-escape, lozenge-containment, determinism, timer, goalie-paddle, closed-seats, win-by-group, rally-accel, stun-on-hit, pinball-bumper, physics pass (spin/english, restitution, hard-stop, speed-clamp, anti-tunnel, all-off≡base), + pivoting flippers (deflect, flip-launch ω·r gradient, center drain).");
+  console.log("sim.mjs self-test PASSED — conservation, capture, win, flick, no-escape, lozenge-containment, determinism, timer, goalie-paddle, closed-seats, win-by-group, rally-accel, stun-on-hit, pinball-bumper, physics pass, pivoting flippers, scoring+banks, nudge/tilt, + sensor furniture (gate/saucer/magnet), event debounce.");
 }

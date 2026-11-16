@@ -45,7 +45,7 @@ export function buildArena(cfgIn) {
 
   if (N === 2) {
     // Lozenge: a tall rounded rectangle, goals on the two short ends (top & bottom), long sides are walls.
-    const hw = R * 0.62, hh = R;                         // half-width / half-height
+    const hw = R * cfg.lozengeWidthFrac, hh = R;         // half-width / half-height (lozengeWidthFrac = the single-source knob)
     const c0 = { x: -hw, y: -hh }, c1 = { x: hw, y: -hh }, c2 = { x: hw, y: hh }, c3 = { x: -hw, y: hh };
     // CCW winding (interior on the left) so outward = right-hand perpendicular, same convention as the N-gon:
     edges.push(makeEdge(c0, c1, 0, cfg));    // bottom goal (seat 0), outward -Y (down)

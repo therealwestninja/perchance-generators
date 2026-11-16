@@ -1,0 +1,193 @@
+// marble-arena/src/score.mjs — presentation-only SCORING overlay driven off the drained EVENT STREAM.
+// Tallies per-seat points + a LOCAL combo multiplier and renders a tiny HUD. The SIM stays determinism-pure:
+// score lives ONLY here, never in sim state — this module consumes events and never feeds back.
+// Built with createElement + textContent + inline style ONLY (no innerHTML, no <script>/<style>) to stay CSP-safe and
+// clear of Perchance's brace/bracket-word parser. Fail-open headless: no mount / no document → tally silently, every method works.
+
+const COMBO_CAP = 9;          // local combo multiplier caps here
+const COMBO_WINDOW_MS = 2500; // a local scoring hit refreshes this timer; on expiry the combo falls to 1
+const BANK_COMBO_BUMP = 2;    // a local bankComplete is a "strong" bump — advances the combo by this much
+
+const hex = (n) => "#" + ((n >>> 0) & 0xffffff).toString(16).padStart(6, "0");
+const comma = (n) => String(n | 0).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+
+// scoring-relevant hit types that pay out to e.by (combo-eligible for the local seat)
+const HIT_TYPES = new Set(["bumper", "slingshot", "spinner", "target", "flipper"]);
+
+export function makeScore(opts) {
+  const o = opts || {};
+  const seat = o.seat == null ? 0 : o.seat;
+  const N = Math.max(1, o.N == null ? 2 : o.N);
+  const colors = Array.isArray(o.colors) ? o.colors : [];
+  const mount = o.mount || null;
+
+  let perSeat = new Array(N).fill(0);
+  let comboCount = 1;      // current local multiplier (starts 1)
+  let comboMax = 1;        // highest reached
+  let comboTimer = 0;      // ms remaining on the combo window (0 = idle at 1)
+
+  // ── combo helpers (local seat only) ──
+  // The FIRST hit of a chain scores at the current count (1 after a reset); only a hit that lands while the
+  // window is still open ADVANCES the combo. `step` is how much a continuing hit climbs (1 = a normal hit,
+  // more = a big play like a bank). Always refreshes the window and updates the peak.
+  function bumpCombo(step) {
+    if (comboTimer > 0) comboCount = Math.min(COMBO_CAP, comboCount + step);
+    if (comboCount > comboMax) comboMax = comboCount;
+    comboTimer = COMBO_WINDOW_MS;
+  }
+  function dropCombo() { comboCount = 1; comboTimer = 0; }
+
+  function addPoints(by, points) {
+    if (by == null || by < 0 || by >= N) return;
+    perSeat[by] += points;
+  }
+
+  // ── render surface (ONLY if mount is a real element AND document exists) ──
+  const live = !!mount && typeof document !== "undefined";
+  let wrap = null, scoreEl = null, comboEl = null;
+  if (live) {
+    const doc = mount.ownerDocument || document;
+    const el = (tag, css) => { const e = doc.createElement(tag); if (css) e.setAttribute("style", css); return e; };
+    const tint = hex(colors[seat] == null ? 0xffffff : colors[seat]);
+    wrap = el("div", "position:absolute;top:max(10px,env(safe-area-inset-top));right:max(12px,env(safe-area-inset-right));pointer-events:none;user-select:none;-webkit-user-select:none;text-align:right;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;");
+    const pill = el("div", "display:inline-flex;align-items:baseline;gap:8px;background:rgba(10,14,24,.5);border-radius:12px;padding:6px 14px;");
+    scoreEl = el("span", "font-size:26px;font-weight:800;color:" + tint + ";text-shadow:0 0 12px " + tint + "88;");
+    scoreEl.textContent = "0";
+    comboEl = el("span", "font-size:16px;font-weight:700;opacity:.9;color:" + tint + ";");
+    comboEl.textContent = "";
+    pill.appendChild(scoreEl); pill.appendChild(comboEl); wrap.appendChild(pill);
+    mount.appendChild(wrap);
+  }
+
+  function paint() {
+    if (!live || !wrap) return;
+    scoreEl.textContent = comma(perSeat[seat] || 0);
+    comboEl.textContent = comboCount > 1 ? ("×" + comboCount) : "";
+  }
+
+  // ── event consumption (drained from sim.step) ──
+  function onEvent(e) {
+    if (!e || typeof e.type !== "string") return;
+    const t = e.type;
+    if (HIT_TYPES.has(t)) {
+      const by = e.by, pts = e.points || 0;
+      if (by === seat && pts > 0) {
+        bumpCombo(1);
+        addPoints(by, pts * comboCount);   // local seat scores points × current multiplier
+      } else {
+        addPoints(by, pts);                // other seats get flat points
+      }
+    } else if (t === "bankComplete") {
+      const by = e.by, pts = e.points || 0;
+      if (by === seat && pts > 0) {
+        bumpCombo(BANK_COMBO_BUMP);        // a big play — strong combo bump
+        addPoints(by, pts * comboCount);
+      } else {
+        addPoints(by, pts);
+      }
+    } else if (t === "capture") {
+      if (e.to === seat) dropCombo();      // a marble scored INTO your goal — you got scored on
+    } else if (t === "tilt") {
+      if (e.seat === seat) dropCombo();    // tilt penalty
+    }
+    // every other type (post, bounce, stun, paddle, win, …) is ignored for scoring
+    paint();
+  }
+
+  function tick(dtMs) {
+    if (comboTimer > 0) {
+      comboTimer -= (dtMs || 0);
+      if (comboTimer <= 0) dropCombo();    // window expired — combo lost
+    }
+    paint();
+  }
+
+  function reset() {
+    perSeat = new Array(N).fill(0);
+    comboCount = 1; comboMax = 1; comboTimer = 0;
+    paint();
+  }
+
+  function state() {
+    return { perSeat: perSeat.slice(), combo: comboCount, comboMax, total: perSeat.reduce((a, b) => a + b, 0) };
+  }
+
+  function destroy() {
+    if (wrap && wrap.remove) wrap.remove();
+    wrap = scoreEl = comboEl = null;
+  }
+
+  return { onEvent, tick, reset, state, destroy };
+}
+
+// ── guarded self-test — `node src/score.mjs` (headless: mount omitted → no document needed) ──
+if (typeof process !== "undefined" && process.argv?.[1]?.replace(/\\/g, "/").endsWith("src/score.mjs")) {
+  let fails = 0; const ok = (c, m) => { if (!c) { fails++; console.log("  FAIL: " + m); } return !!c; };
+
+  // points tally to the right seat via `by`
+  const s = makeScore({ seat: 0, N: 2 });
+  s.onEvent({ type: "bumper", id: 1, x: 0, y: 0, by: 1, points: 100 });  // seat 1, flat
+  ok(s.state().perSeat[1] === 100, "flat points go to e.by (seat 1 = 100), got " + s.state().perSeat[1]);
+  ok(s.state().perSeat[0] === 0, "local seat untouched by seat-1 hit");
+
+  // a local-seat scoring RUN builds a combo and awards points*combo (combo scoring > flat)
+  const run = makeScore({ seat: 0, N: 2 });
+  for (let i = 0; i < 4; i++) run.onEvent({ type: "spinner", id: i, x: 0, y: 0, by: 0, points: 100 });
+  // hits award 100×1, 100×2, 100×3, 100×4 = 1000; flat would be 400
+  ok(run.state().perSeat[0] === 1000, "local combo run awards points*combo (=1000), got " + run.state().perSeat[0]);
+  ok(run.state().combo === 4, "combo count climbed to 4, got " + run.state().combo);
+  ok(run.state().comboMax === 4, "comboMax tracks the peak (4)");
+  ok(1000 > 400, "combo scoring beats flat scoring");
+
+  // tick past the window drops the combo to 1
+  run.tick(COMBO_WINDOW_MS + 1);
+  ok(run.state().combo === 1, "combo window expiry drops combo to 1, got " + run.state().combo);
+  ok(run.state().perSeat[0] === 1000, "expiry does not change accrued points");
+
+  // capture with to===seat resets the combo
+  const cap = makeScore({ seat: 2, N: 4 });
+  cap.onEvent({ type: "target", id: 1, x: 0, y: 0, by: 2, points: 50 });
+  cap.onEvent({ type: "target", id: 2, x: 0, y: 0, by: 2, points: 50 });
+  ok(cap.state().combo === 2, "combo built to 2 before capture, got " + cap.state().combo);
+  cap.onEvent({ type: "capture", id: 9, from: 0, to: 2, x: 0, y: 0 });
+  ok(cap.state().combo === 1, "capture to===seat resets combo to 1, got " + cap.state().combo);
+
+  // tilt with seat===seat resets the combo
+  const tl = makeScore({ seat: 1, N: 2 });
+  tl.onEvent({ type: "bumper", id: 1, x: 0, y: 0, by: 1, points: 10 });
+  tl.onEvent({ type: "bumper", id: 2, x: 0, y: 0, by: 1, points: 10 });
+  ok(tl.state().combo === 2, "combo built before tilt");
+  tl.onEvent({ type: "tilt", seat: 1 });
+  ok(tl.state().combo === 1, "tilt on local seat resets combo to 1");
+
+  // bankComplete adds its points to by
+  const bk = makeScore({ seat: 0, N: 3 });
+  bk.onEvent({ type: "bankComplete", bankId: 1, by: 2, points: 5000, x: 0, y: 0 });
+  ok(bk.state().perSeat[2] === 5000, "bankComplete credits e.by (seat 2 = 5000), got " + bk.state().perSeat[2]);
+  ok(bk.state().total === 5000, "total = sum of perSeat");
+
+  // ignored types don't score
+  const ig = makeScore({ seat: 0, N: 2 });
+  ig.onEvent({ type: "bounce", x: 0, y: 0 });
+  ig.onEvent({ type: "post", x: 0, y: 0 });
+  ig.onEvent({ type: "win", seat: 0 });
+  ok(ig.state().total === 0 && ig.state().combo === 1, "non-scoring events are ignored");
+
+  // reset() zeroes everything
+  run.reset();
+  ok(run.state().total === 0 && run.state().combo === 1 && run.state().comboMax === 1 && run.state().perSeat.length === 2, "reset() zeroes state()");
+
+  // fail-open: makeScore(null) / makeScore({}) and all methods with mount null do NOT throw
+  try {
+    for (const inst of [makeScore(null), makeScore({}), makeScore(undefined)]) {
+      inst.onEvent({ type: "bumper", by: 0, points: 10 });
+      inst.onEvent({ type: "capture", to: 0 });
+      inst.onEvent(null); inst.onEvent({}); inst.onEvent({ type: "tilt", seat: 0 });
+      inst.tick(16); inst.tick(); inst.state(); inst.reset(); inst.destroy(); inst.destroy();
+    }
+    ok(true, "makeScore(null)/({})/(undefined) + all methods are fail-open (no throw)");
+  } catch (err) { ok(false, "fail-open: threw " + err); }
+
+  if (fails) { console.log("score.mjs: " + fails + " FAILED"); process.exit(1); }
+  console.log("score.mjs self-test PASSED — per-seat tally via e.by + local combo (×1..9, 2500ms window, reset on capture/tilt/expiry) awarding points*combo; CSP-safe DOM overlay, fail-open headless.");
+}

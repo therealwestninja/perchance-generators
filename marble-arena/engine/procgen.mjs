@@ -143,8 +143,8 @@ export function makeObstacles(arenaOrCfg, opts) {
     else ang = domainAngle0 + rng() * (domainAngle1 - domainAngle0);
     let x, y;
     if (N === 2) {
-      // lower-half candidate inside the lozenge bounds
-      const hw = R * 0.62;
+      // lower-half candidate inside the lozenge bounds (read the real width knob, not a hardcoded fraction)
+      const hw = R * (arena.cfg?.lozengeWidthFrac ?? 0.66);
       x = (rng() * 2 - 1) * hw * 0.82;
       y = -(innerR + frac * (outerR - innerR));
     } else { x = Math.cos(ang) * rad; y = Math.sin(ang) * rad; }

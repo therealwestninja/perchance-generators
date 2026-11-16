@@ -10,6 +10,7 @@ import { domeHeight } from "../engine/geometry.mjs";
 import { SEAT_COLORS } from "../engine/config.mjs";
 import { makeJuice3d } from "../vendor/juice3d.mjs";
 import { makeBallField } from "./ballbillboard.mjs";
+import { makeFlash } from "./flash.mjs";
 
 const DOME_H = 1.1;   // visual dome height (world units) — the floor mound; purely cosmetic, sim uses its own k_dome
 
@@ -108,6 +109,9 @@ export function makeRenderer(THREE, opts) {
   // so a whole random/head-to-head table is a handful of draw calls instead of one per peg. Authentic proportions in BALL
   // DIAMETERS (BD = 2·marbleRadius); see mines/pinball-model-geometry.md. Spinners spin each frame; targets drop (hide) on hit.
   const spinnerMeshes = [];      // individual (animated about X each frame)
+  const flash = makeFlash(THREE, {});   // one-scalar hit-flash manager (flash.mjs) for the individual furniture (spinner/sensors)
+  const flashMeshes = [];        // { mesh (material-bearing), key, baseHex, baseMul } — pulsed on a matching event
+  const posKey = (x, y) => (+x).toFixed(2) + "," + (+y).toFixed(2);
   const targetDrops = [];        // { inst:InstancedMesh, idx, base:Matrix4, o, shown }
   const instancedTypes = [];     // { inst, geoDispose[] } — kept for disposal
   const BD = cfg.marbleRadius * 2;
@@ -121,11 +125,28 @@ export function makeRenderer(THREE, opts) {
     for (const o of cfg.obstacles) { if (!o) continue; const t = o.type || "bumper"; (by.get(t) || by.set(t, []).get(t)).push(o); }
     for (const [type, list] of by) {
       if (type === "spinner") { for (const o of list) buildSpinner(o); continue; }
+      if (type === "gate") { for (const o of list) buildGate(o); continue; }
+      if (type === "saucer" || type === "magnet") { for (const o of list) buildRingPad(type, o); continue; }
       if (type === "slingshot" || type === "rail") { buildSegments(type, list); continue; }
       if (type === "bumper") { buildBumpers(list); continue; }
       if (type === "post") { buildPosts(list); continue; }
       buildTargets(type, list);   // target / drop / anything upright-plate
     }
+  }
+  // one-way gate: a thin raised translucent flap along the segment
+  function buildGate(o) {
+    const ax = o.a.x, ay = o.a.y, bx = o.b.x, by = o.b.y, len = Math.hypot(bx - ax, by - ay) || 0.1;
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(len, 0.5, 0.08), new THREE.MeshStandardMaterial({ color: 0xbfe0ff, metalness: 0.2, roughness: 0.4, transparent: true, opacity: 0.5, emissive: new THREE.Color(0x4488cc).multiplyScalar(0.3), side: THREE.DoubleSide }));
+    const mx = (ax + bx) / 2, my = (ay + by) / 2; mesh.position.set(mx, hAt(Math.hypot(mx, my)) + 0.3, my); mesh.rotation.y = -Math.atan2(by - ay, bx - ax);
+    root.add(mesh);
+  }
+  // saucer (cyan) / magnet (pink): a glowing floor ring + faint disc; flash-pulsed on a hit
+  function buildRingPad(type, o) {
+    const r = o.r || 1, fy = hAt(Math.hypot(o.x, o.y)), col = type === "magnet" ? 0xff4fa3 : 0x4fe3ff;
+    const mat = new THREE.MeshStandardMaterial({ color: col, metalness: 0.4, roughness: 0.3, emissive: new THREE.Color(col).multiplyScalar(0.5) });
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(r, r * 0.12, 8, 24), mat); ring.rotation.x = -Math.PI / 2; ring.position.set(o.x, fy + 0.06, o.y); root.add(ring);
+    const disc = new THREE.Mesh(new THREE.CircleGeometry(r * 0.92, 24), new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.16 })); disc.rotation.x = -Math.PI / 2; disc.position.set(o.x, fy + 0.03, o.y); root.add(disc);
+    flashMeshes.push({ mesh: ring, key: posKey(o.x, o.y), baseHex: col, baseMul: 0.5 });
   }
   function buildBumpers(list) {
     const capMat = new THREE.MeshStandardMaterial({ color: 0xffd35c, metalness: 0.5, roughness: 0.3, emissive: new THREE.Color(0xffd35c).multiplyScalar(0.3) });
@@ -165,6 +186,7 @@ export function makeRenderer(THREE, opts) {
     const r = o.r || 0.8, fy = hAt(Math.hypot(o.x, o.y));
     const blade = new THREE.Mesh(new THREE.BoxGeometry(r * 2.4, r * 1.9, 0.06), new THREE.MeshStandardMaterial({ color: 0x4fe3ff, metalness: 0.4, roughness: 0.3, emissive: new THREE.Color(0x4fe3ff).multiplyScalar(0.4), side: THREE.DoubleSide }));
     const g = new THREE.Group(); g.add(blade); g.position.set(o.x, fy + r * 1.1, o.y); root.add(g); spinnerMeshes.push({ mesh: g, o });
+    flashMeshes.push({ mesh: blade, key: posKey(o.x, o.y), baseHex: 0x4fe3ff, baseMul: 0.4 });   // pulse the blade when the ball shoves it
   }
 
   // ── marbles: the steel balls. Default = a BILLBOARD field (2 instanced billboards per ball: a ground shadow + a camera-facing
@@ -295,8 +317,9 @@ export function makeRenderer(THREE, opts) {
         p.mesh.position.set(cx, hAt(arena.radius) + 0.28, cy);
         // knocked-out goalie (Penguin Wars stun): tip the bar over + dim it so it reads as "down"
         const stun = snap.stunned && snap.stunned[p.seat];
+        const ptlt = snap.tilted && snap.tilted[p.seat];
         p.mesh.rotation.z = stun ? 1.1 : 0;
-        if (p.mat && p.mat.emissive) p.mat.emissive.setHex(SEAT_COLORS[p.seat % SEAT_COLORS.length]).multiplyScalar(stun ? 0.05 : (p.seat === seat ? 0.5 : 0.22));
+        if (p.mat && p.mat.emissive) p.mat.emissive.setHex(SEAT_COLORS[p.seat % SEAT_COLORS.length]).multiplyScalar((stun || ptlt) ? 0.05 : (p.seat === seat ? 0.5 : 0.22));
       }
     }
 
@@ -311,12 +334,16 @@ export function makeRenderer(THREE, opts) {
         const ay = (dir.y * toward) * Math.cos(phi) + inward.y * Math.sin(phi);
         fl.pivot.position.set(px, hAt(arena.radius) + 0.25, py);
         fl.pivot.rotation.y = -Math.atan2(ay, ax);
-        if (fl.mat.emissive) fl.mat.emissive.setHex(SEAT_COLORS[fl.seat % SEAT_COLORS.length]).multiplyScalar(fl.seat === seat ? 0.5 : 0.22);
+        const ftlt = snap.tilted && snap.tilted[fl.seat];
+        if (fl.mat.emissive) fl.mat.emissive.setHex(SEAT_COLORS[fl.seat % SEAT_COLORS.length]).multiplyScalar(ftlt ? 0.05 : (fl.seat === seat ? 0.5 : 0.22));
       }
     }
 
     // pinball furniture: spin the spinners (about the HORIZONTAL lane axle), hide dropped targets (instanced → scale to 0)
     for (const sm of spinnerMeshes) sm.mesh.rotation.x += dtMs * 0.004;
+    // hit-flash: decay + apply the one-scalar glow/pop to the individual furniture (spinner blades, saucer/magnet rings)
+    flash.tick(dtMs);
+    for (const fm of flashMeshes) { flash.applyEmissive(fm.mesh, fm.key, fm.baseHex, fm.baseMul); const s = flash.scaleOf(fm.key); fm.mesh.scale.setScalar(s); }
     for (const td of targetDrops) {
       const wantShown = !td.o._dropped;
       if (wantShown !== td.shown) {
@@ -350,6 +377,7 @@ export function makeRenderer(THREE, opts) {
 
   // spawn FX from a sim capture/bounce event (called by the client)
   function onEvent(e) {
+    if (e.x != null && (e.type === "spinner" || e.type === "saucer" || e.type === "magnet")) flash.hit(posKey(e.x, e.y));   // pulse the furniture
     if (e.type === "capture") {
       const color = hexs(SEAT_COLORS[e.to % SEAT_COLORS.length]);
       const yy = hAt(Math.hypot(e.x, e.y)) + 0.3;
@@ -375,6 +403,11 @@ export function makeRenderer(THREE, opts) {
       addTrauma(0.16);
     } else if (e.type === "spinner") {
       juice.burst(e.x, hAt(Math.hypot(e.x, e.y)) + 0.25, e.y, { n: 6, color: "#4fe3ff", speed: 3, life: 0.3, gravity: -3 });
+    } else if (e.type === "saucer") {
+      juice.burst(e.x, hAt(Math.hypot(e.x, e.y)) + 0.3, e.y, { n: 18, color: "#4fe3ff", speed: 6, life: 0.6, gravity: -4 });
+      addTrauma(0.22);
+    } else if (e.type === "magnet") {
+      juice.burst(e.x, hAt(Math.hypot(e.x, e.y)) + 0.2, e.y, { n: 4, color: "#ff4fa3", speed: 2, life: 0.3, gravity: -2 });
     } else if (e.type === "target") {
       juice.burst(e.x, hAt(Math.hypot(e.x, e.y)) + 0.3, e.y, { n: 12, color: "#ff5252", speed: 5, life: 0.4, gravity: -5 });
       addTrauma(0.12);
@@ -382,6 +415,14 @@ export function makeRenderer(THREE, opts) {
       juice.burst(e.x, hAt(Math.hypot(e.x, e.y)) + 0.2, e.y, { n: 4, color: "#cfe0ff", speed: 3, life: 0.2, gravity: -4 });
     } else if (e.type === "bounce") {
       juice.burst(e.x, hAt(Math.hypot(e.x, e.y)) + 0.2, e.y, { n: 4, color: "#ffffff", speed: 3, life: 0.22, gravity: -4 });
+    } else if (e.type === "bankComplete") {
+      const color = hexs(SEAT_COLORS[(e.by || 0) % SEAT_COLORS.length]);
+      juice.burst(e.x, hAt(Math.hypot(e.x, e.y)) + 0.4, e.y, { n: 28, color, speed: 8, life: 0.8, gravity: -4 });
+      addTrauma(0.45);
+    } else if (e.type === "tilt") {
+      addTrauma(0.7);              // the table shakes when you over-nudge
+    } else if (e.type === "nudge") {
+      if (e.seat === seat) addTrauma(0.14);
     } else if (e.type === "win") {
       addTrauma(0.95);
     }

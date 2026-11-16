@@ -4,10 +4,12 @@
 
 import { makeSim } from "../engine/sim.mjs";
 import { makeBots } from "../engine/bots.mjs";
-import { MARBLE } from "../engine/config.mjs";
+import { MARBLE, SEAT_COLORS } from "../engine/config.mjs";
 import { makeRenderer } from "./render.mjs";
 import { makeInput } from "./input.mjs";
 import { makeHud } from "./hud.mjs";
+import { makeSfx } from "./sfx.mjs";
+import { makeScore } from "./score.mjs";
 
 const vibrate = (ms) => { try { navigator.vibrate && navigator.vibrate(ms); } catch (_e) {} };
 
@@ -25,6 +27,7 @@ function localCore(o) {
     advance: (dt) => { bots.tick(sim); return sim.step(dt); },   // local = authoritative step here
     paddleEnabled: !!sim.cfg.paddle, paddleSeg: (s) => sim.paddleSeg(s), worldToPaddle: (s, x, y) => sim.worldToPaddlePos(s, x, y), setPaddleTarget: (s, p) => sim.setPaddleTarget(s, p),
     setFlipper: (s, side, active) => sim.setFlipper(s, side, active),
+    nudge: (s, dx, dy) => sim.nudge(s, dx, dy),
     groupOf: (s) => sim.groupOf(s),
     sim,
   };
@@ -37,6 +40,8 @@ function netCore(net) {
     snapshot: () => net.snapshot(),
     advance: () => net.pull(),                                    // online = server steps; we just drain events + render
     paddleEnabled: !!net.cfg.paddle, paddleSeg: (s) => net.paddleSeg(s), worldToPaddle: (s, x, y) => net.worldToPaddlePos(s, x, y), setPaddleTarget: (s, p) => net.setPaddleTarget(s, p),
+    setFlipper: (s, side, active) => { if (net.setFlipper) net.setFlipper(s, side, active); },   // flipper/nudge over-the-wire = roadmap
+    nudge: () => false,
     groupOf: (s) => s,
     net,
   };
@@ -55,6 +60,14 @@ export function makeClient(THREE, opts) {
   const render = makeRenderer(THREE, { canvas, arena: core.arena, cfg: core.cfg, seat, ballStyle: o.ballStyle, minFx: o.minFx, maxDpr: o.maxDpr });
   const myGroup = core.groupOf ? core.groupOf(seat) : seat;
   const hud = makeHud({ mount: hudMount, seat, N, mineSeats: controlSeats, myGroup, closedSeats: core.cfg.closedSeats });
+  // sound (always; silent until a user gesture resumes the AudioContext) + score overlay (only when there's furniture to score)
+  const sfx = makeSfx({ volume: 0.5 });
+  const score = makeScore({ mount: (core.cfg.obstacles && core.cfg.obstacles.length) ? hudMount : null, seat, N, colors: SEAT_COLORS });
+  const resumeAudio = () => { sfx.resume(); window.removeEventListener("pointerdown", resumeAudio); window.removeEventListener("keydown", resumeAudio); };
+  window.addEventListener("pointerdown", resumeAudio); window.addEventListener("keydown", resumeAudio);
+  // NUDGE (cfg.nudge): Space / N shoves the table toward the field to save a drain — over-use TILTS your defense (sim-gated).
+  function onNudgeKey(e) { if (core.nudge && (e.code === "Space" || e.code === "KeyN") && !e.repeat) { const s = core.arena.seats[seat], inw = s ? s.inward : { x: 0, y: 1 }; if (core.nudge(seat, inw.x, inw.y)) vibrate(18); } }
+  window.addEventListener("keydown", onNudgeKey);
 
   // flickable = marbles owned by ANY of your controlled seats, in stock or at rest
   const flickable = () => core.marbles().filter((m) => ctrlSet.has(m.owner) && (m.state === MARBLE.inStock || (m.state === MARBLE.live && m.settled !== false))).map((m) => ({ id: m.id, x: m.x, y: m.y, owner: m.owner }));
@@ -92,9 +105,12 @@ export function makeClient(THREE, opts) {
     const events = core.advance(dt) || [];
     for (const e of events) {
       render.onEvent(e);
+      sfx.onEvent(e);
+      score.onEvent(e);
       if (e.type === "capture") vibrate(ctrlSet.has(e.to) ? [8, 20, 8] : 16);
       if (e.type === "win") vibrate([20, 40, 20, 40, 60]);
     }
+    sfx.tick(dt); score.tick(dt);
     const snap = core.snapshot();
     render.update(snap, dt);
     hud.update(snap);
@@ -108,9 +124,11 @@ export function makeClient(THREE, opts) {
   function stop() { running = false; cancelAnimationFrame(raf); }
   function destroy() {
     stop(); input.detach(); hud.destroy(); window.removeEventListener("resize", fit);
+    window.removeEventListener("pointerdown", resumeAudio); window.removeEventListener("keydown", resumeAudio); window.removeEventListener("keydown", onNudgeKey);
+    sfx.dispose(); score.destroy();
     if (core.cfg.flippers) { window.removeEventListener("keydown", onKeyDown); window.removeEventListener("keyup", onKeyUp); canvas.removeEventListener("pointerdown", onFlipDown); window.removeEventListener("pointerup", onFlipUp); window.removeEventListener("pointercancel", onFlipUp); }
     if (core.net) core.net.close();
   }
 
-  return { start, stop, destroy, tick, core, sim: core.sim, net: core.net, render, hud, seat, N, flip: (side, active) => flipAll(side, active) };
+  return { start, stop, destroy, tick, core, sim: core.sim, net: core.net, render, hud, seat, N, score, flip: (side, active) => flipAll(side, active), nudge: (dx, dy) => core.nudge && core.nudge(seat, dx, dy) };
 }
