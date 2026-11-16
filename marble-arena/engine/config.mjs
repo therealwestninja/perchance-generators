@@ -18,7 +18,9 @@ export const DEFAULTS = Object.freeze({
   lozengeWidthFrac: LOZENGE_WIDTH_FRAC,  // N=2 lozenge half-width = radius × this (overridable per match; see LOZENGE_WIDTH_FRAC)
   marbleRadius: 0.42,
   startStock: 7,           // marbles each seat starts owning
-  k_dome: 2.2,             // outward radial accel scale (a nudge, not a slide)
+  k_dome: 2.2,             // outward radial accel scale (a nudge, not a slide): + = dome (expels to rim), 0 = flat floor
+  domeProfile: "paraboloid", // center-floor shape: "paraboloid" (whole floor slopes out, starves the center) | "flatbay"
+  domeFlatFrac: 0.45,      // flatbay only: inner fraction of the radius with ZERO radial accel (a flat center play bay)
   k_friction: 1.15,        // velocity damping per second
   wallRestitution: 0.72,
   marbleRestitution: 0.9,

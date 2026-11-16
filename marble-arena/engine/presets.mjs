@@ -59,6 +59,10 @@ export function headToHead(over) {
   const cfg = makeConfig(Object.assign({
     N: 2, radius: R, startStock: 6, paddle: true, paddleStun: true, timerMs: 180000,
     k_friction: 0.9,          // a touch slippier than default so the ball keeps pinging off the furniture
+    // CENTER GEOMETRY (sweep-driven, tools/sweep.mjs): the paraboloid dome STARVES center play — it pins balls to the rim
+    // (53% rim-hug, 104/256 cells reached). A flat center BAY with only a rim lip warms the center AND flows better (more
+    // captures + 5× bank completions + livelier balls) while keeping the dome look. flatbay f=0.6 keeps a rim feed to the drains.
+    domeProfile: "flatbay", domeFlatFrac: 0.6,
     // physics pass: a real pinball table wants english off the furniture, a touch of energy loss on hard hits, and balls that
     // actually park for re-flick. All moderate + overridable; the base FFA game stays on the plain billiard model.
     spin: 1, spinCurve: 0.8, restitutionCurve: 0.012, stopEps: 0.25, maxBallSpeed: 60,
@@ -80,7 +84,10 @@ export function randomMatch(over) {
   const o = over || {};
   const seed = (o.seed == null ? ((Date.now() >>> 0) ^ 0x9e3779b9) : o.seed) | 0;
   // a random table is pinball-flavoured too → the same moderate physics profile (overridable), default off only for plain FFA.
-  const cfg = makeConfig(Object.assign({ N: 4, spin: 1, spinCurve: 0.8, restitutionCurve: 0.012, stopEps: 0.25, maxBallSpeed: 60, nudge: true }, o, { obstacles: null }));
+  // N=2 (the tall pinball lozenge) gets the flat center bay too; the FFA N-gon keeps the paraboloid dome (its outward push
+  // feeds the ring of surrounding goals — the sweep only flagged the 2-player table as dome-starved).
+  const domeOver = (o.N == null ? 4 : o.N) === 2 ? { domeProfile: "flatbay", domeFlatFrac: 0.6 } : {};
+  const cfg = makeConfig(Object.assign({ N: 4, spin: 1, spinCurve: 0.8, restitutionCurve: 0.012, stopEps: 0.25, maxBallSpeed: 60, nudge: true }, domeOver, o, { obstacles: null }));
   const mode = o.symmetry === "flip" ? "flip" : "mirror";   // N=2 only (N-gon always uses N-fold rotation)
   cfg.obstacles = makeObstacles(cfg, { seed, total: o.obstacleCount, kinds: o.kinds, minSepFrac: o.minSepFrac, symmetry: mode });
   cfg.seed = seed;   // surface the chosen seed so a host can broadcast it for netplay determinism

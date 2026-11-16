@@ -55,6 +55,25 @@ Mine docs in `mines/`: `pinball-model-geometry-2.md` (cracked FarSight `.rez`!),
   the magnet reach/strength (it's over-grabby); consider a center-draw mechanic if the empty center is undesirable; re-check the gate
   freezes. The probe can also become a CI health-gate (assert 0 escapes / 0 clip-events on every preset).
 
+## Full-scope sweep (2026-11-16) — `tools/sweep.mjs` + the CENTER-DOME fix
+- **`tools/sweep.mjs`** (dev tool): drives the sim across a matrix (center-geometry × layout × symmetry × gates) + a stuck-stress
+  test, measured by `engine/probe.mjs`. `node tools/sweep.mjs [geometry|layout|stuck|all]`.
+- **THE DOME WAS STARVING THE CENTER (the user's hypothesis, confirmed).** The paraboloid dome (whole floor slopes out) pins
+  balls to the rim. Sweep (head-to-head, 10k frames): paraboloid k=2.2 → center 1.6%, 104/256 cells, p50 0.77, banks 6.
+  **flat floor k=0 → center 7.8%, 247/256 cells, p50 2.4, captures 16, banks 73.** flatbay f=0.65 → center 4.1%, 243/256, banks 31.
+  The feared "flat center kills captures" was BACKWARDS — flattening gives MORE captures + ~5× bank completions (the dome was
+  trapping balls at the wall, not feeding goals) and rebalances prop usage (slingshots 265→441).
+- **APPLIED:** new `domeProfile:"flatbay" + domeFlatFrac` knob in config/geometry (default `paraboloid` = byte-identical; render's
+  `domeHeight` honors it so the floor mesh matches). The pinball presets (`headToHead`, `randomMatch` N=2) now use **flatbay f=0.6**
+  — a flat center bay with a rim lip (keeps the dome LOOK, opens center play, keeps a drain feed). FFA N-gon keeps the paraboloid
+  (its outward push feeds the ring of goals). Verified live: center 1.6%→3.6%, cells reached 103→244, banks 6→30, 0 clips/escapes.
+  Revert = drop the 2 `domeProfile/domeFlatFrac` lines in `headToHead`.
+- **Other sweep findings (follow-ups):** FLIP plays livelier than MIRROR (center 3.2 vs 1.6, captures 14 vs 10) — consider flip as
+  the head-to-head default. GATES make it worse (rim 70%, fewer captures — they trap balls at the wall) — rework or leave opt-in.
+  RANDOM 4P has a real STUCK problem (19 unrecovered — props jamming balls) → procgen needs a tighter keep-out / anti-jam pass.
+  Stuck-stress is CLEAN: marbles seeded at corners/center/behind-gates all free themselves <10s under every geometry.
+- diag.html gained a dome selector (preset default / paraboloid / flat / flatbay 0.6 / 0.65) to eyeball each geometry's heat map.
+
 ## Open design decisions (SPEC §12)
 - Final title / branding (codename marble-arena); marble art style; hippo mascots or pure marbles.
 - Flick scheme: slingshot pull-back (current default) vs shuffleboard push — playtest.

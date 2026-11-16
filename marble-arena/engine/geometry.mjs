@@ -76,12 +76,27 @@ export function buildArena(cfgIn) {
   return { N: seats.length, radius: R, edges, seats, cfg };
 }
 
-// Dome height field (SPEC §2): high at center, low at rim. Paraboloid, normalized 1→0 over r∈[0,radius]. For the 3D mesh.
-export function domeHeight(arena, r) { const t = Math.min(1, Math.abs(r) / arena.radius); return 1 - t * t; }
+// Dome height field (SPEC §2): high at center, low at rim. Normalized 1→0 over r∈[0,radius]. For the 3D mesh. Shape follows
+// the domeProfile so the rendered mesh matches the physics: "paraboloid" = classic dome; "flatbay" = a flat center plateau
+// that only falls away past domeFlatFrac of the radius (a flat play area with a rim lip).
+export function domeHeight(arena, r) {
+  const t = Math.min(1, Math.abs(r) / arena.radius), cfg = (arena && arena.cfg) || {};
+  if ((cfg.domeProfile || "paraboloid") === "flatbay") { const f = cfg.domeFlatFrac == null ? 0.45 : cfg.domeFlatFrac; const u = t <= f ? 0 : (t - f) / (1 - f); return 1 - u * u; }
+  return 1 - t * t;
+}
 
-// Outward radial acceleration MAGNITUDE at radius r (the dome's downhill nudge). Grows toward the rim; 0 at center.
-// a = k_dome * (r/radius). The sim multiplies this by the outward unit vector. Keep k_dome small (a nudge, not a slide).
-export function domeAccel(arena, r, k_dome) { return k_dome * Math.min(1, Math.abs(r) / arena.radius); }
+// Outward radial acceleration MAGNITUDE at radius r (the dome's downhill nudge). The sim multiplies this by the OUTWARD unit
+// vector, so +k_dome pushes marbles toward the rim (feeds the goals) and the SHAPE decides where that push bites:
+//   "paraboloid" (default, byte-identical): a = k_dome · (r/radius) — zero at center, max at rim; the whole floor slopes out,
+//                 which STARVES the center (balls flee to the rim). This is the geometry the diagnostics flagged.
+//   "flatbay":    a = 0 for r ≤ domeFlatFrac·radius, then ramps to k_dome at the rim — a FLAT center bay (free center play,
+//                 balls travel straight there) with only a rim slope to still feed the goals.
+export function domeAccel(arena, r, k_dome) {
+  const t = Math.min(1, Math.abs(r) / arena.radius), cfg = (arena && arena.cfg) || {};
+  let shape = t;
+  if ((cfg.domeProfile || "paraboloid") === "flatbay") { const f = cfg.domeFlatFrac == null ? 0.45 : cfg.domeFlatFrac; shape = t <= f ? 0 : (t - f) / (1 - f); }
+  return k_dome * shape;
+}
 
 // ── guarded self-test — `node engine/geometry.mjs` ──
 if (typeof process !== "undefined" && process.argv?.[1]?.replace(/\\/g, "/").endsWith("engine/geometry.mjs")) {
@@ -120,6 +135,11 @@ if (typeof process !== "undefined" && process.argv?.[1]?.replace(/\\/g, "/").end
   ok(near(domeHeight(hex, 0), 1) && near(domeHeight(hex, 10), 0), "dome height 1→0 center→rim");
   ok(domeHeight(hex, 3) > domeHeight(hex, 7), "dome height monotone down");
   ok(near(domeAccel(hex, 0, 2), 0) && near(domeAccel(hex, 10, 2), 2), "dome accel 0 at center, k at rim");
+  // flatbay profile: a flat center bay (no accel within domeFlatFrac) then a rim ramp — the center-geometry lever
+  const bay = buildArena({ N: 6, radius: 10, domeProfile: "flatbay", domeFlatFrac: 0.5 });
+  ok(near(domeAccel(bay, 4, 2), 0) && domeAccel(bay, 8, 2) > 0 && near(domeAccel(bay, 10, 2), 2), "flatbay: 0 accel in the center bay, ramps to k at the rim");
+  ok(near(domeHeight(bay, 4), 1) && domeHeight(bay, 10) < 0.01, "flatbay height: flat plateau in the bay, falls to 0 at rim");
+  ok(near(domeAccel(hex, 5, 2), 1), "paraboloid default unchanged (linear accel ramp)");
   let threw = false; try { buildArena(); buildArena({ N: 3 }); } catch (_e) { threw = true; } ok(!threw, "buildArena junk-safe (N=3→square)");
   ok(buildArena({ N: 3 }).seats.length === 4, "N=3 bumps to square (4 seats)");
 
