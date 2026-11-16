@@ -3,7 +3,7 @@
 // them and the opponent is the mirrored upper half. Pinball furniture is placed in one half and MIRRORED across the midline so
 // both players face an identical table. Pure (imports makeConfig); node-testable. See mines/pinball-elements.md.
 
-import { makeConfig, LOZENGE_WIDTH_FRAC } from "./config.mjs";
+import { makeConfig, clampN, LOZENGE_WIDTH_FRAC } from "./config.mjs";
 import { makeObstacles } from "./procgen.mjs";
 import { symmetrize } from "./symmetry.mjs";
 
@@ -42,12 +42,13 @@ export function headToHeadObstacles(radius, mode, opts) {
     { type: "slingshot", a: { x: -R * 0.455, y: -R * 0.90 }, b: { x: -R * 0.20, y: -R * 0.81 }, kick: 9 },
     { type: "slingshot", a: { x:  R * 0.455, y: -R * 0.90 }, b: { x:  R * 0.20, y: -R * 0.81 }, kick: 9 },
   ];
-  // opt-in one-way INLANE GATES in the flank corners: a ball rolling DOWN the flank passes through to the flipper, but can't
-  // travel back UP (a classic inlane feed). pass=+1 → downward-moving balls pass; they only work correctly in both halves now
-  // that symmetry.mjs transforms gate.pass per mode (that's what this feature exercises).
+  // opt-in one-way ESCAPE-VALVE GATES in the flank corners (sweep-reworked). pass=-1: a ball can LEAVE the dead wall-corner
+  // freely, but the gate deflects it back toward play if it tries to enter — so the corner never POCKETS a ball (the original
+  // pass=+1 did the opposite and trapped balls at the wall: rim-hug 76%, banks halved). As escape valves they beat NO gates
+  // (rim 52 vs 55, banks 38 vs 23, center 3.6 vs 3.0). symmetry.mjs carries the pass side correctly into the upper half per mode.
   if (op.gates) lower.push(
-    { type: "gate", a: { x: -R * 0.56, y: -R * 0.70 }, b: { x: -R * 0.44, y: -R * 0.80 }, pass: 1 },
-    { type: "gate", a: { x:  R * 0.44, y: -R * 0.80 }, b: { x:  R * 0.56, y: -R * 0.70 }, pass: 1 },
+    { type: "gate", a: { x: -R * 0.56, y: -R * 0.70 }, b: { x: -R * 0.44, y: -R * 0.80 }, pass: -1 },
+    { type: "gate", a: { x:  R * 0.44, y: -R * 0.80 }, b: { x:  R * 0.56, y: -R * 0.70 }, pass: -1 },
   );
   return mirrorObstacles(lower, mode);
 }
@@ -77,6 +78,19 @@ export function headToHead(over) {
   return cfg;
 }
 
+// Arena SCALE for a player count (sweep-proven, tools/sweep.mjs → scale): a fixed radius makes the per-seat goal MOUTH shrink
+// as N grows (mouth = goalWidthFrac · 2R · sin(π/N)), so past ~6 players the mouths get too small to score — captures drop to
+// ZERO at N=8 on R=10. Scale the radius to hold a playable mouth (~5.2 wide), and scale flick power + the speed clamp with it so
+// a bigger table still plays lively (fixed flick power in a big arena = balls fall short + loiter). N≤~5 keeps the base R=10.
+// Returns overrides to merge into a config. Perf holds (24P ≈ 0.9ms/headless-frame — plenty of client headroom).
+export function arenaScale(N, over) {
+  const o = over || {};
+  const gwf = o.goalWidthFrac == null ? 0.46 : o.goalWidthFrac;
+  const R = Math.max(o.radius || 10, 5.2 / (2 * gwf * Math.sin(Math.PI / Math.max(2, N))));
+  const f = R / 10;
+  return { radius: R, maxFlickPower: 26 * f, maxBallSpeed: 60 * f };
+}
+
 // A match on ANY supported N with a SEEDED random-but-fair table (the replayability ask: the end user can't edit layouts,
 // but each match gets a fresh symmetric, in-zone, non-overlapping furniture set from a seed). Pass `seed` for a reproducible
 // table (same seed → same table); omit it for a time-based one. Works for 2 (mirror) and 4/6/8 (N-fold rotation).
@@ -84,10 +98,12 @@ export function randomMatch(over) {
   const o = over || {};
   const seed = (o.seed == null ? ((Date.now() >>> 0) ^ 0x9e3779b9) : o.seed) | 0;
   // a random table is pinball-flavoured too → the same moderate physics profile (overridable), default off only for plain FFA.
-  // N=2 (the tall pinball lozenge) gets the flat center bay too; the FFA N-gon keeps the paraboloid dome (its outward push
-  // feeds the ring of surrounding goals — the sweep only flagged the 2-player table as dome-starved).
-  const domeOver = (o.N == null ? 4 : o.N) === 2 ? { domeProfile: "flatbay", domeFlatFrac: 0.6 } : {};
-  const cfg = makeConfig(Object.assign({ N: 4, spin: 1, spinCurve: 0.8, restitutionCurve: 0.012, stopEps: 0.25, maxBallSpeed: 60, nudge: true }, domeOver, o, { obstacles: null }));
+  // FLAT CENTER BAY for every N (sweep-proven): the paraboloid dome crushes FFA too — random 4P under paraboloid loiters at
+  // p50≈0.1 with 19 unrecovered-stuck + only 15 captures; flatbay f=0.6 → p50 1.2, 0 unrecovered, 51 captures (3.4×). The
+  // "dome feeds the ring of goals" theory was wrong (FFA goals are on all sides, so the dome just slowed play to a crawl).
+  // auto-scale the arena + flick power to the player count so the per-seat goal mouth stays playable (captures flow at 2..24).
+  const scale = arenaScale(clampN(o.N == null ? 4 : o.N), o);
+  const cfg = makeConfig(Object.assign({ N: 4, spin: 1, spinCurve: 0.8, restitutionCurve: 0.012, stopEps: 0.25, nudge: true, domeProfile: "flatbay", domeFlatFrac: 0.6 }, scale, o, { obstacles: null }));
   const mode = o.symmetry === "flip" ? "flip" : "mirror";   // N=2 only (N-gon always uses N-fold rotation)
   cfg.obstacles = makeObstacles(cfg, { seed, total: o.obstacleCount, kinds: o.kinds, minSepFrac: o.minSepFrac, symmetry: mode });
   cfg.seed = seed;   // surface the chosen seed so a host can broadcast it for netplay determinism
@@ -154,6 +170,13 @@ if (typeof process !== "undefined" && process.argv?.[1]?.replace(/\\/g, "/").end
   const r2 = headToHead({ obstacles: "random", seed: 42 });
   ok(Array.isArray(r1.obstacles) && r1.obstacles.length > 0, "headToHead obstacles:'random' produces a table");
   ok(JSON.stringify(r1.obstacles) === JSON.stringify(r2.obstacles), "same seed → identical head-to-head table");
+  // arenaScale: holds a playable goal mouth as N grows (small N keeps R=10; flick power scales with R)
+  ok(arenaScale(4).radius === 10 && arenaScale(2).radius === 10 && arenaScale(5).radius === 10, "arenaScale keeps R=10 for small N");
+  const a8 = arenaScale(8); ok(a8.radius > 13 && a8.radius < 16 && a8.maxFlickPower > 26 && a8.maxBallSpeed > 60, "arenaScale grows R + flick power + speed clamp at N=8");
+  ok(arenaScale(24).radius > 40 && arenaScale(24).radius > arenaScale(12).radius, "arenaScale keeps scaling up to 24 players");
+  ok(arenaScale(8, { radius: 30 }).radius === 30, "arenaScale respects an explicit radius floor");
+  // randomMatch auto-scales: an 8-player table is bigger than a 4-player one
+  ok(randomMatch({ N: 8, seed: 1 }).radius > randomMatch({ N: 4, seed: 1 }).radius, "randomMatch auto-scales radius with N");
   const rm = randomMatch({ N: 6, seed: 7 });
   ok(rm.N === 6 && Array.isArray(rm.obstacles) && rm.obstacles.length > 0 && rm.seed === 7, "randomMatch: seeded 6-player table + surfaced seed");
   ok(JSON.stringify(randomMatch({ N: 6, seed: 7 }).obstacles) === JSON.stringify(rm.obstacles), "randomMatch deterministic by seed");

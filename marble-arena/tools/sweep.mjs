@@ -6,8 +6,12 @@
 // center geometry warm the center WITHOUT breaking the capture flow (balls must still reach the rim goals to score)?
 
 import { makeSim } from "../engine/sim.mjs";
-import { headToHead, randomMatch } from "../engine/presets.mjs";
+import { makeConfig } from "../engine/config.mjs";
+import { headToHead, randomMatch, arenaScale } from "../engine/presets.mjs";
+import { makeObstacles } from "../engine/procgen.mjs";
 import { makeProbe } from "../engine/probe.mjs";
+
+const DOME = { domeProfile: "flatbay", domeFlatFrac: 0.6 };   // the flatbay geometry every playable mode now uses
 
 const FRAMES = 10000;
 
@@ -117,4 +121,43 @@ if (which === "all" || which === "stuck") {
   }
   table(srows, [{ h: "geometry", k: "name", w: 26 }, { h: "seeded", k: "seeded", w: 7, int: true }, { h: "freed/settled", k: "freed", w: 13, int: true }, { h: "still stuck", k: "stuck", w: 11, int: true }]);
   console.log("\n(freed = settled, captured, or moved >1 unit from its hard spot within 10s)");
+}
+
+// ── SWEEP 4: GAME MODES — the other playable modes (FFA local, dual-goal, closed-seat, pinball-paddle) under the flatbay dome ──
+if (which === "all" || which === "modes") {
+  console.log("\n### GAME-MODE SWEEP — " + FRAMES + " frames, flatbay dome ###\n");
+  const base = { startStock: 7, timerMs: 180000, paddle: true, paddleStun: true };
+  const ffa = (N, extra) => makeConfig(Object.assign({ N }, base, extra, DOME, arenaScale(N)));   // the real game-mode config (scaled)
+  const variants = [
+    ["FFA local 4P (vs bots)", ffa(4)],
+    ["FFA local 6P", ffa(6)],
+    ["FFA local 8P", ffa(8)],
+    ["dual-goal (groups 0101)", ffa(4, { seatGroups: [0, 1, 0, 1] })],
+    ["closed-seat (1 of 4 walled)", ffa(4, { closedSeats: [1] })],
+    ["pinball paddle (no flippers)", headToHead()],
+    ["pinball flippers", headToHead({ flippers: true })],
+    ["random 4P + obstacles", (() => { const c = ffa(4); c.obstacles = makeObstacles(c, { seed: 55 }); return c; })()],
+  ];
+  const rows = variants.map(([name, cfg]) => Object.assign({ name }, runMatch(cfg)));
+  table(rows, COLS);
+}
+
+// ── SWEEP 5: PLAYER-COUNT SCALING — N=2..24, health + captures + a wall-clock PERF proxy (seeded random tables) ──
+if (which === "all" || which === "scale") {
+  console.log("\n### PLAYER-COUNT SCALING — random tables, " + FRAMES + " frames, flatbay ###");
+  console.log("(8P is the owner's target for small quick games; ceiling 24P. watch stuck + ms/match for a perf wall)\n");
+  const Ns = [2, 4, 6, 8, 12, 16, 24];
+  const rows = [];
+  for (const N of Ns) {
+    const cfg = randomMatch({ N, seed: 1234, paddle: true });
+    const marbles = N * (cfg.startStock || 7);
+    const t0 = Date.now();
+    const r = runMatch(cfg);
+    const ms = Date.now() - t0;
+    rows.push(Object.assign({ name: "N=" + N + " (" + marbles + "m)", R: +cfg.radius.toFixed(1), ms, msPerKf: +(ms / (FRAMES / 1000)).toFixed(2) }, r));
+  }
+  table(rows, [{ h: "variant", k: "name", w: 15 }, { h: "radius", k: "R", w: 6 }, { h: "center%", k: "center", w: 7 }, { h: "rim%", k: "rim", w: 6 }, { h: "spd p50", k: "p50", w: 7 },
+    { h: "caps", k: "captures", w: 5, int: true }, { h: "clip", k: "clips", w: 4, int: true }, { h: "esc", k: "escaped", w: 4, int: true },
+    { h: "stuckU", k: "stuckUn", w: 6, int: true }, { h: "ms/10k", k: "ms", w: 7, int: true }, { h: "ms/1kf", k: "msPerKf", w: 7 }]);
+  console.log("\n(ms = wall-clock for a 10k-frame headless match; the real client runs ~1 frame/16.7ms, so ms/10k << 10000 means headroom)");
 }

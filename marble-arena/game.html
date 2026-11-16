@@ -71,7 +71,7 @@
 import * as THREE from 'https://esm.sh/three@0.180.0';
 import { makeClient } from './src/client.mjs';
 import { makeConfig } from './engine/config.mjs';
-import { headToHead, randomMatch } from './engine/presets.mjs';
+import { headToHead, randomMatch, arenaScale } from './engine/presets.mjs';
 import { makeNetClient } from './net/netclient.mjs';
 import { makeEmulator } from './net/emulator.mjs';
 
@@ -97,7 +97,10 @@ mkButtons($('diff'), [{ label: 'Chill', val: 0.5 }, { label: 'Normal', val: 0.7 
 mkButtons($('empty'), [{ label: 'Fill w/ bots', val: true }, { label: 'Close goals', val: false }], fillBots, v => fillBots = v);
 
 function show(cardId) { for (const c of ['home', 'lobby', 'joinCard']) $(c).classList.toggle('hide', c !== cardId); }
-function cfgNow() { return makeConfig({ N: players, startStock: 7, radius: 10, timerMs: 180000, paddle: true, paddleStun: true }); }
+// flatbay center geometry (sweep-proven: the paraboloid dome loiters balls + starves the center in every mode; see tools/sweep.mjs)
+const DOME = { domeProfile: 'flatbay', domeFlatFrac: 0.6 };
+// FFA config auto-scales the arena + flick power to the player count so goal mouths stay playable up to 8+ players (tools/sweep.mjs).
+function cfgNow() { return makeConfig(Object.assign({ N: players, startStock: 7, timerMs: 180000, paddle: true, paddleStun: true }, DOME, arenaScale(players))); }
 
 function launch(opts) { if (client) client.destroy(); menu.style.display = 'none'; client = makeClient(THREE, opts); client.start(); window.__marble = client; }
 
@@ -112,7 +115,7 @@ $('goPinball').onclick = () => launch({ canvas, hudMount, cfg: headToHead(), sea
 $('goFlippers').onclick = () => launch({ canvas, hudMount, cfg: headToHead({ flippers: true }), seat: 0, vsBots: true, botSkill: skill, seed: (Date.now() & 0xffff) });
 
 // ── 2-player DUAL-GOAL: you control two opposite goals on a square (mirrored movement); the bot player controls the other two ──
-$('goDual').onclick = () => launch({ canvas, hudMount, cfg: makeConfig({ N: 4, startStock: 7, radius: 10, timerMs: 180000, paddle: true, paddleStun: true, seatGroups: [0, 1, 0, 1] }), controlSeats: [0, 2], vsBots: true, botSkill: skill, seed: (Date.now() & 0xffff) });
+$('goDual').onclick = () => launch({ canvas, hudMount, cfg: makeConfig(Object.assign({ N: 4, startStock: 7, radius: 10, timerMs: 180000, paddle: true, paddleStun: true, seatGroups: [0, 1, 0, 1] }, DOME)), controlSeats: [0, 2], vsBots: true, botSkill: skill, seed: (Date.now() & 0xffff) });
 
 // ── RANDOM TABLE: a seeded procedural furniture layout (symmetric + in-zone) on the chosen player count — replayability ──
 $('goRandom').onclick = () => { const cfg = randomMatch({ N: players, startStock: 7, radius: 10, timerMs: 180000, paddle: true, paddleStun: true }); launch({ canvas, hudMount, cfg, seat: 0, vsBots: true, botSkill: skill, seed: (cfg.seed & 0xffff) }); };
@@ -120,7 +123,7 @@ $('goRandom').onclick = () => { const cfg = randomMatch({ N: players, startStock
 // ── host online ──
 $('goHost').onclick = async () => {
   show('lobby'); $('lobbyRole').textContent = 'hosting'; $('waitMsg').classList.add('hide'); $('startBtn').classList.remove('hide');
-  net = makeNetClient(socketFactory()(), { create: true, cfg: { N: players, startStock: 7, radius: 10, timerMs: 180000, paddle: true, paddleStun: true, fillEmptyWithBots: fillBots }, name: 'Host',
+  net = makeNetClient(socketFactory()(), { create: true, cfg: Object.assign({ N: players, startStock: 7, timerMs: 180000, paddle: true, paddleStun: true, fillEmptyWithBots: fillBots }, DOME, arenaScale(players)), name: 'Host',
     onRoster: (r) => { $('lobbyRoster').textContent = r.length + (r.length === 1 ? ' player' : ' players'); } });
   const info = await net.connect();
   $('lobbyCode').textContent = info.joinCode;

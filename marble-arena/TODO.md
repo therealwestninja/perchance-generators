@@ -69,10 +69,27 @@ Mine docs in `mines/`: `pinball-model-geometry-2.md` (cracked FarSight `.rez`!),
   (its outward push feeds the ring of goals). Verified live: center 1.6%→3.6%, cells reached 103→244, banks 6→30, 0 clips/escapes.
   Revert = drop the 2 `domeProfile/domeFlatFrac` lines in `headToHead`.
 - **Other sweep findings (follow-ups):** FLIP plays livelier than MIRROR (center 3.2 vs 1.6, captures 14 vs 10) — consider flip as
-  the head-to-head default. GATES make it worse (rim 70%, fewer captures — they trap balls at the wall) — rework or leave opt-in.
-  RANDOM 4P has a real STUCK problem (19 unrecovered — props jamming balls) → procgen needs a tighter keep-out / anti-jam pass.
-  Stuck-stress is CLEAN: marbles seeded at corners/center/behind-gates all free themselves <10s under every geometry.
+  the head-to-head default (STILL OPEN). GATES / RANDOM-4P / PLAYER-SCALING now DONE (below).
 - diag.html gained a dome selector (preset default / paraboloid / flat / flatbay 0.6 / 0.65) to eyeball each geometry's heat map.
+
+## Round 2 — 4P jam + gates + modes + player scaling (2026-11-16)
+- **"RANDOM-4P JAM" WAS DOME LOITERING, not a geometric jam.** Diagnosed: the 19 stuck marbles were NOT wedged (gaps 2.8-3.0) —
+  they were loitering at mid-radius under the paraboloid dome (accel too strong for stopEps to park them → slow-but-unsettled
+  limbo, p50 0.1). FIX: extended **flatbay f=0.6 to FFA too** (`randomMatch` all-N, not just N=2) — the "dome feeds the ring of
+  goals" theory was wrong (FFA goals are all around, so the dome just slowed play). Result: 4P stuckU 19→0, p50 0.1→1.2, captures 15→51.
+- **GATE REWORK = a one-char fix.** The trap was my gates' pass direction: `pass:+1` let balls INTO the dead wall-corner and
+  couldn't let them out (rim-hug 76%, banks halved). `pass:-1` makes them ESCAPE VALVES (ball leaves the corner freely, gets
+  deflected back toward play if it tries to enter) → beats even NO gates: center 3.6 vs 3.0, rim 52 vs 55, banks 38 vs 23.
+- **All game modes healthy under flatbay** (FFA local, dual-goal, closed-seat, pinball paddle/flippers, random+obstacles): 0 clips,
+  0 escapes, captures flow. game.html's cfgNow/goDual/goHost now apply flatbay + arenaScale (they used the raw paraboloid before).
+- **PLAYER SCALING (2→24): captures dropped to ZERO at N≥8 — a GOAL-MOUTH problem, not perf.** A fixed R=10 shrinks the per-seat
+  mouth as N grows (N=8 mouth 3.5 → 0 captures). FIX: new **`arenaScale(N)`** export — R = max(10, 5.2/(2·goalWidthFrac·sin(π/N)))
+  so the mouth stays ~5.2 wide, + scales flick power & the speed clamp with R (a big arena needs harder flicks or balls fall short
+  + loiter). `randomMatch` + the game FFA/host configs auto-scale. Result: captures flow at ALL N (N=8: 150 caps clean, stuck 1;
+  N=24: 360 caps). Perf holds (N=24 ≈ 1.07ms/headless-frame, ~6% of the 16.7ms budget). **8P is the clean sweet spot** (the owner's
+  target). Caveat: 16-24P work but get loiter-heavy (center→0, big empty middle; empty FFA loiters more than obstacle tables) —
+  stretch-goal tuning (cap R growth / rally / gentler flatbay at high N) if 24P becomes a priority. 8P verified live (octagon renders + plays, 0 console errors).
+- tools/sweep.mjs gained `modes` + `scale` sections (`node tools/sweep.mjs modes|scale`).
 
 ## Open design decisions (SPEC §12)
 - Final title / branding (codename marble-arena); marble art style; hippo mascots or pure marbles.
