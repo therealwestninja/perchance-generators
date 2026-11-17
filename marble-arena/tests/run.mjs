@@ -35,8 +35,10 @@ const SUITES = [
   "vendor/juiceprofile.mjs",
   "vendor/juicestage.mjs",
   "net/protocol.mjs",
+  "net/netdiag.mjs",
   "net/emulator.mjs",
   "net/nettest.mjs",
+  "net/netsecurity.mjs",
 ];
 
 let fails = 0;

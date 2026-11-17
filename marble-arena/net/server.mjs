@@ -13,6 +13,7 @@ import { makeSim } from "../engine/sim.mjs";
 import { makeBots } from "../engine/bots.mjs";
 import { makeConfig } from "../engine/config.mjs";
 import { encodeMarbleState, encodeCapture, encodeCounts, encodeMatchOver, encodePaddles, decodeFrame, T } from "./protocol.mjs";
+import { makeNetDiag } from "./netdiag.mjs";
 
 export function installServer(ctx) {
   const self = ctx.self, pubsub = ctx.pubsub;
@@ -26,6 +27,22 @@ export function installServer(ctx) {
   const code2id = new Map();    // joinCode -> matchId
   const conns = new Map();      // conn.id -> { conn, matchId, seat, name }
   const rid = (p) => p + Math.random().toString(36).slice(2, 8);
+
+  // SECURITY diagnostics: every open/closed decision at the untrusted edge routes here (counters + ring + console).
+  // warn = a fail-CLOSED security reject; debug = a benign/expected drop (gated by ctx.debug); error = a caught edge exception.
+  const diag = makeNetDiag({ log: ctx.log, debug: !!ctx.debug });
+
+  // parse an untrusted rpc body WITHOUT throwing into the host (a malformed-JSON client must not crash the server). Fail CLOSED → {}.
+  function safeParse(data, where) {
+    if (data == null || data === "") return {};
+    try { const v = JSON.parse(data); return (v && typeof v === "object") ? v : {}; }
+    catch (_e) { diag.warn("bad-json", { rpc: where }); return {}; }
+  }
+  // is a given seat in a match currently held by a LIVE connection other than `exceptConnId`? (used to reject rejoin seat-theft)
+  function seatHeldBy(matchId, seat, exceptConnId) {
+    for (const [id, info] of conns) { if (id !== exceptConnId && info.matchId === matchId && info.seat === seat) return id; }
+    return null;
+  }
 
   function topicOf(matchId) { return "match:" + matchId; }
 
@@ -45,14 +62,14 @@ export function installServer(ctx) {
 
   self.rpc = {
     createMatch(ref, data) {
-      const cfg = makeConfig((data && JSON.parse(data)) || {});
+      const cfg = makeConfig(safeParse(data, "createMatch"));
       const matchId = rid("m_"), joinCode = rid("").slice(0, 4).toUpperCase();
       matches.set(matchId, { id: matchId, topic: topicOf(matchId), cfg, sim: null, bots: null, seats: [], roster: [], started: false, over: false, hostId: ref.conn.id, joinCode, handle: null });
       code2id.set(joinCode, matchId);
       return JSON.stringify({ matchId, joinCode });
     },
     joinMatch(ref, data) {
-      const d = (data && JSON.parse(data)) || {};
+      const d = safeParse(data, "joinMatch");
       const matchId = d.matchId || code2id.get(String(d.joinCode || "").toUpperCase());
       const m = matches.get(matchId);
       if (!m) return JSON.stringify({ error: "no-match" });
@@ -84,29 +101,59 @@ export function installServer(ctx) {
       return JSON.stringify({ ok: true });
     },
     rejoin(ref, data) {
-      const d = (data && JSON.parse(data)) || {};
+      const d = safeParse(data, "rejoin");
       const m = matches.get(d.matchId); if (!m) return JSON.stringify({ error: "gone" });
       ref.conn.subscribe(m.topic);
-      const info = conns.get(ref.conn.id) || { conn: ref.conn, matchId: m.id, seat: (d.seat != null ? d.seat : -1) };
+      let info = conns.get(ref.conn.id);
+      if (!info) {
+        // a conn with no server-side record is claiming a seat. NEVER trust a client-supplied seat blindly (seat/identity spoof):
+        // accept it only if it's a valid index AND that seat is not currently held by another LIVE connection — otherwise this
+        // conn becomes a SPECTATOR (seat -1, can't flick). A legitimate reconnect to a VACATED seat still succeeds. Fail CLOSED.
+        let seat = Number.isInteger(d.seat) && d.seat >= 0 && d.seat < m.cfg.N ? d.seat : -1;
+        if (seat >= 0 && seatHeldBy(m.id, seat, ref.conn.id)) { diag.warn("rejoin-seat-occupied", { seat }); seat = -1; }
+        else if (seat < 0 && d.seat != null) diag.warn("rejoin-bad-seat", { seat: d.seat });
+        info = { conn: ref.conn, matchId: m.id, seat };
+      }
       conns.set(ref.conn.id, info);
-      return JSON.stringify({ t: "SNAPSHOT", cfg: m.cfg, roster: m.roster, started: m.started, snapshot: m.sim ? m.sim.snapshot() : null });
+      return JSON.stringify({ t: "SNAPSHOT", cfg: m.cfg, roster: m.roster, started: m.started, seatIndex: info.seat, snapshot: m.sim ? m.sim.snapshot() : null });
     },
   };
 
   self.onopen = () => {};
   self.onmessage = (ref) => {
-    const info = conns.get(ref.conn.id);
-    if (!info) { try { ref.conn.send(new Uint8Array([1, T.REJOIN])); } catch (_e) {} return; }  // tell unknown conn to rejoin
-    const m = matches.get(info.matchId); if (!m || !m.started || m.over) return;
-    const data = ref.data;
-    // binary hot path
-    if (typeof data !== "string") {
+    // the WHOLE untrusted handler is wrapped: a hostile/garbage frame must never throw into the transport (fail-open-to-crash).
+    try {
+      const info = conns.get(ref.conn.id);
+      if (!info) { diag.debug("rejoin-nudge", { conn: ref.conn.id }); try { ref.conn.send(new Uint8Array([1, T.REJOIN])); } catch (_e) { diag.error("rejoin-nudge-send", _e); } return; }  // tell unknown conn to rejoin
+      const m = matches.get(info.matchId); if (!m || !m.started || m.over) { diag.debug("no-active-match", { seat: info.seat }); return; }
+      const data = ref.data;
+      if (typeof data === "string") { diag.debug("non-binary-message", { conn: ref.conn.id }); return; }   // control frames arrive via rpc/pubsub, not here
+
       const f = decodeFrame(data);
-      if (!f) return;
-      if (f.type === "flick") { m.sim.flick(info.seat, f.marbleId, f.impX, f.impY); return; }   // server VALIDATES ownership/cooldown inside flick()
-      if (f.type === "paddle_target") { if (m.sim.setPaddleTarget) m.sim.setPaddleTarget(info.seat, Number.isNaN(f.pos) ? null : f.pos); return; }   // goalie steer (own seat); NaN = release
-      if (f.type === "unknown" && ctx.selfTick === false && ref.conn.id === m.hostId) stepMatch(m, 1000 / m.cfg.broadcastHz); // MODEL C host TICK
-    }
+      // EXPLICIT WHITELIST — only the three client→server opcodes are honored; everything else fails CLOSED (dropped + logged),
+      // so an UNKNOWN opcode, a forbidden server→client opcode (marble_state/…), a wrong build, or a corrupt frame can never act.
+      if (!f || f.type === "corrupt") { diag.warn("corrupt-frame", null); return; }
+      if (f.type === "bad-build") { diag.warn("bad-build", { build: f.build }); return; }       // wrong wire version / garbage client
+      switch (f.type) {
+        case "flick": {
+          const okFlick = m.sim.flick(info.seat, f.marbleId, f.impX, f.impY);                    // flick() VALIDATES ownership/cooldown/finiteness
+          if (!okFlick) diag.debug("flick-rejected", { seat: info.seat, marbleId: f.marbleId }); // benign (cooldown/own-gate) OR a rejected spoof
+          return;
+        }
+        case "paddle_target": {
+          if (m.sim.setPaddleTarget) m.sim.setPaddleTarget(info.seat, Number.isFinite(f.pos) ? f.pos : null);  // own seat; non-finite → release
+          return;
+        }
+        case "tick": {   // Model-C host-driven tick (SPEC §5.3): ONLY from the host, ONLY when the server isn't self-ticking.
+          if (ctx.selfTick === false && ref.conn.id === m.hostId) stepMatch(m, 1000 / m.cfg.broadcastHz);
+          else diag.warn("tick-unauthorized", { host: ref.conn.id === m.hostId, selfTick: ctx.selfTick !== false });
+          return;
+        }
+        default:        // unknown opcode, or a server→client-only type a client must never send → DROP + warn (the fail-CLOSED default)
+          diag.warn("forbidden-opcode", { type: f.type });
+          return;
+      }
+    } catch (e) { diag.error("onmessage", e); }
   };
   self.onclose = (ref) => {
     const info = conns.get(ref.conn.id); if (!info) return;
@@ -120,5 +167,5 @@ export function installServer(ctx) {
   };
 
   // exposed for tests / Model-C drivers (not used by the live Perchance block)
-  return { _matches: matches, _conns: conns, stepMatch, _match: (id) => matches.get(id) };
+  return { _matches: matches, _conns: conns, stepMatch, _match: (id) => matches.get(id), diag };
 }

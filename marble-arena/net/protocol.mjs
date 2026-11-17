@@ -9,6 +9,8 @@ export const BUILD = 1;   // 1-byte build id prefix on every binary frame (SPEC 
 export const T = Object.freeze({
   FLICK: 0x01,        // client → server
   PADDLE_TARGET: 0x02,// client → server (goalie: steer my paddle to a tangential pos)
+  TICK: 0x04,         // client(host) → server — Model-C host-driven tick (SPEC §5.3) when the server can't self-tick.
+                      //   A DEDICATED opcode so an UNKNOWN/garbage frame is never mistaken for a tick (fail-closed).
   MARBLE_STATE: 0x11, // server → clients (broadcast)
   CAPTURE: 0x12,
   COUNTS: 0x13,
@@ -31,6 +33,12 @@ export function encodeFlick(marbleId, impX, impY) {
 export function encodePaddleTarget(pos) {
   const b = new Uint8Array(2 + 4); const d = new DataView(b.buffer);
   d.setUint8(0, BUILD); d.setUint8(1, T.PADDLE_TARGET); d.setFloat32(2, +pos || 0);
+  return b;
+}
+
+export function encodeTick() {   // Model-C host tick — a bare, dedicated frame (no payload)
+  const b = new Uint8Array(2); const d = new DataView(b.buffer);
+  d.setUint8(0, BUILD); d.setUint8(1, T.TICK);
   return b;
 }
 
@@ -82,6 +90,7 @@ export function decodeFrame(buf) {
     switch (type) {
       case T.FLICK: return { type: "flick", marbleId: d.getUint16(2), impX: d.getFloat32(4), impY: d.getFloat32(8) };
       case T.PADDLE_TARGET: return { type: "paddle_target", pos: d.getFloat32(2) };
+      case T.TICK: return { type: "tick" };
       case T.PADDLES: { const n = d.getUint8(2); const paddles = []; let o = 3; for (let i = 0; i < n; i++) { paddles[d.getUint8(o)] = d.getFloat32(o + 1); o += 5; } return { type: "paddles", paddles }; }
       case T.MARBLE_STATE: {
         const n = d.getUint16(2); const marbles = []; let o = 4;
@@ -122,6 +131,7 @@ if (typeof process !== "undefined" && process.argv?.[1]?.replace(/\\/g, "/").end
   ok(decodeFrame(new Uint8Array([9, 9, 9]))?.type === "bad-build", "wrong build id flagged");
   ok(decodeFrame(new Uint8Array([BUILD]))?.type == null || decodeFrame(new Uint8Array([BUILD])) === null, "1-byte frame → null");
   ok(decodeFrame(new Uint8Array([BUILD, 0x77]))?.type === "unknown", "unknown type flagged");
+  ok(decodeFrame(encodeTick()).type === "tick", "TICK round-trips to its OWN type (never 'unknown')");
   // size sanity: 8 players × 60 marbles MARBLE_STATE stays small (< 1300 bytes, well under the 1 MiB frame cap)
   const big = { marbles: Array.from({ length: 60 }, (_, i) => ({ id: i, owner: i % 8, x: 0, y: 0, vx: 0, vy: 0, state: 1 })) };
   ok(encodeMarbleState(big).length < 1300, "60-marble state < 1300 bytes (" + encodeMarbleState(big).length + ")");

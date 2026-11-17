@@ -34,7 +34,7 @@ export function makeEmulator(opts) {
   const subscribe = (conn, topic) => { let s = topics.get(topic); if (!s) { s = new Set(); topics.set(topic, s); } s.add(conn); };
 
   const self = {};
-  const server = installServer({ self, pubsub, now, schedule, unschedule, selfTick: o.selfTick, makeSim: o.makeSim, makeBots: o.makeBots });
+  const server = installServer({ self, pubsub, now, schedule, unschedule, selfTick: o.selfTick, makeSim: o.makeSim, makeBots: o.makeBots, log: o.log, debug: o.debug });
 
   let connSeq = 1;
   function createServerSocket() {

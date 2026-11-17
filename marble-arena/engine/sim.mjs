@@ -145,6 +145,8 @@ export function makeSim(cfgIn, opts) {
   // Apply a validated flick. Returns true if accepted. impulse is a world-space velocity delta; clamped to maxFlickPower.
   function flick(seat, marbleId, impX, impY) {
     if (winner != null) return false;
+    if (!Number.isFinite(+impX) || !Number.isFinite(+impY)) return false;  // SECURITY: reject NaN/±Infinity (a hostile client's
+    // Infinity impulse would survive `+Infinity||0` then scale to Infinity*0 = NaN, poisoning the authoritative sim). Fail CLOSED.
     const m = byId(marbleId);
     if (!m || m.owner !== seat) return false;                       // not yours
     if (!(m.state === MARBLE.inStock || (m.state === MARBLE.live && m.settled))) return false; // only stock or resting
