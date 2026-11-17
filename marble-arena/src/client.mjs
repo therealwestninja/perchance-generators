@@ -18,7 +18,8 @@ function localCore(o) {
   const sim = makeSim(o.cfg, { seed: o.seed });
   const seat = o.seat == null ? 0 : o.seat;
   const mine = (o.controlSeats && o.controlSeats.length) ? o.controlSeats : [].concat(seat);   // exclude the whole controlled group from bots
-  const bots = o.vsBots === false ? { tick() {} } : makeBots(sim, { humans: mine, seed: o.seed, skill: o.botSkill == null ? 0.7 : o.botSkill });
+  // difficulty (docs/bot-difficulty.md): a tier name/number or difficultyOf(seat) for mixed rosters; falls back to the legacy botSkill.
+  const bots = o.vsBots === false ? { tick() {} } : makeBots(sim, { humans: mine, seed: o.seed, difficulty: o.difficulty, difficultyOf: o.difficultyOf, skill: o.botSkill == null ? 0.7 : o.botSkill });
   return {
     isNet: false, arena: sim.arena, cfg: sim.cfg, seat,
     marbles: () => sim.marbles, counts: () => sim.counts(), get winner() { return sim.winner; },

@@ -1,14 +1,26 @@
 // marble-arena/engine/bots.mjs — local AI flickers (SPEC §9 Phase1-f): makes the game playable solo and lets the harness
 // drive a FULL match to a winner with no human. Pure/deterministic (injected rng). A bot owns one seat; call tick(sim) each
 // frame and it flicks when ready, aiming an owned marble at a chosen opponent goal with skill noise.
+//
+// DIFFICULTY (docs/bot-difficulty.md): a bot is OPT-IN upgraded by passing `difficulty` (a tier name / number / partial) or a
+// resolved `profile`. With one, the bot drives its decisions through difficulty.mjs + botpolicy.mjs (open-mouth targeting,
+// reaction-window, whiff mistakes, power-shots, nudges, training flags, Ace speed-edge). WITHOUT one — a caller that passes only
+// a raw `skill` number (server, sweep, the legacy slider path) — the bot runs the ORIGINAL heuristics verbatim (byte-identical;
+// the suites + sweep numbers are unchanged). The new behavior lives entirely behind `profile != null`.
+
+import { resolveDifficulty } from "./difficulty.mjs";
+import { pickTarget, applyWhiff, reactWindow, wantNudge } from "./botpolicy.mjs";
 
 function mulberry32(a) { return function () { a |= 0; a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
 
 export function makeBot(seat, opts) {
   const o = opts || {};
   const rng = typeof o.rng === "function" ? o.rng : mulberry32(((seat + 1) * 0x9e37 + (o.seed >>> 0)) >>> 0);
-  const skill = o.skill == null ? 0.72 : o.skill;        // 0..1 — higher = less aim noise, more power
-  const aggression = o.aggression == null ? 0.9 : o.aggression;  // chance to flick when able
+  // a resolved difficulty profile turns the new path ON. null → legacy (byte-identical) behavior.
+  const profile = o.profile || (o.difficulty != null ? resolveDifficulty(o.difficulty) : null);
+  const skill = profile ? profile.skill : (o.skill == null ? 0.72 : o.skill);        // 0..1 — higher = less aim noise, more power
+  const aggression = profile ? profile.aggression : (o.aggression == null ? 0.9 : o.aggression);  // chance to flick when able
+  let speedPushed = false;                               // Ace speedMul is pushed to the sim once (idempotent)
 
   let wander = 0, wanderN = 0;
   // goalie defense (port of Pummel Party's PongPlayer AI, mines/pummel-party-pong.md): steer the paddle to intercept the
@@ -16,7 +28,8 @@ export function makeBot(seat, opts) {
   // flipper defense: flip the side an incoming marble is arriving on, but only once it's CLOSE (so a flip actually bats it).
   function defendFlippers(sim) {
     const s = sim.arena.seats[seat], out = s.edge.goal.outward, ctr = s.goalCenter, tang = s.edge.goal.dir;
-    const react = 0.30 + skill * 0.25;                 // better bots react from further out (longer look-ahead window)
+    const base = 0.30 + skill * 0.25;                   // better bots react from further out (longer look-ahead window)
+    const react = profile ? reactWindow(base, profile) : base;   // profile.reactMul is the honest difficulty lever (late vs early)
     let wantL = false, wantR = false;
     for (const m of sim.marbles) {
       if (m.state !== 1) continue;
@@ -28,15 +41,24 @@ export function makeBot(seat, opts) {
     sim.setFlipper(seat, -1, wantL); sim.setFlipper(seat, 1, wantR);
   }
   function defend(sim) {
+    // STATIONARY (training mode): the goalie is parked at goal-center — never steers, never flips. (= the static defender
+    // tools/sweep.mjs measures; predictable by design, for target practice / tutorials.)
+    if (profile && profile.stationary) {
+      if (sim.cfg.flippers && sim.setFlipper) { sim.setFlipper(seat, -1, false); sim.setFlipper(seat, 1, false); }
+      else if (sim.cfg.paddle && sim.setPaddleTarget) sim.setPaddleTarget(seat, 0);
+      return;
+    }
     if (sim.cfg.flippers && sim.setFlipper) return defendFlippers(sim);
     if (!sim.cfg.paddle || !sim.setPaddleTarget) return;
-    if (wanderN-- <= 0) { wander = (rng() * 2 - 1) * sim.cfg.marbleRadius * 2.5; wanderN = 120; }
+    const wmul = profile ? profile.wanderMul : 1;                                    // higher wander = sloppier hold (easier bot)
+    if (wanderN-- <= 0) { wander = (rng() * 2 - 1) * sim.cfg.marbleRadius * 2.5 * wmul; wanderN = 120; }
     const s = sim.arena.seats[seat], out = s.edge.goal.outward, ctr = s.goalCenter, tang = s.edge.goal.dir;
+    const win = profile ? reactWindow(1.2, profile) : 1.2;                           // intercept look-ahead; reactMul tunes it by tier
     let bestLat = null, bestT = Infinity;
     for (const m of sim.marbles) {
       if (m.state !== 1) continue;
       const vOut = m.vx * out.x + m.vy * out.y; if (vOut <= 0.02) continue;          // not heading toward our goal
-      const t = ((ctr.x - m.x) * out.x + (ctr.y - m.y) * out.y) / vOut; if (t < 0 || t > bestT || t > 1.2) continue;
+      const t = ((ctr.x - m.x) * out.x + (ctr.y - m.y) * out.y) / vOut; if (t < 0 || t > bestT || t > win) continue;
       const ix = m.x + m.vx * t, iy = m.y + m.vy * t; const lat = (ix - ctr.x) * tang.x + (iy - ctr.y) * tang.y;
       bestLat = lat; bestT = t;
     }
@@ -45,15 +67,37 @@ export function makeBot(seat, opts) {
 
   function tick(sim) {
     if (sim.winner != null) return false;
+    // Ace speed-edge: push the per-seat paddle-speed multiplier to the sim once (no-op unless the seam exists AND speedMul≠1).
+    if (profile && !speedPushed && profile.speedMul !== 1 && sim.setPaddleSpeedScale) { sim.setPaddleSpeedScale(seat, profile.speedMul); speedPushed = true; }
     defend(sim);
+    // NUDGE ability: shove the table to save an imminent own-goal drain (gated by the mechanic being on + the tier's nudge rate).
+    if (profile && sim.nudge && wantNudge(sim, seat, rng, profile)) { const s = sim.arena.seats[seat]; const inw = s ? s.inward : { x: 0, y: 1 }; sim.nudge(seat, inw.x, inw.y); }
+    // STATIONARY / SPARRING (training): the bot defends but never attacks.
+    if (profile && (profile.stationary || profile.defendOnly)) return false;
     if (!sim.canFlick(seat)) return false;
     if (rng() > aggression) return false;
     const mine = sim.marbles.filter((m) => m.owner === seat && (m.state === 0 || (m.state === 1 && m.settled)));
     if (!mine.length) return false;
     // prefer a stock marble at the launch zone; fall back to any flickable
     const m = mine.find((x) => x.state === 0) || mine[(rng() * mine.length) | 0];
-    // pick a target goal — spread the load so no single seat gets dumped on (ganging one player is unfun AND pointless:
-    // scoring into a goal FILLS that seat, it can't reduce them). Mostly nearest opponent, sometimes random, for variety.
+
+    // NEW (profile): open-mouth targeting + whiff mistakes + stun power-shots, via botpolicy.
+    if (profile) {
+      const tgt = pickTarget(sim, seat, rng, profile);
+      const fallback = (sim.arena.seats[tgt.goalSeat] || sim.arena.seats.find((s) => s.index !== seat) || sim.arena.seats[0]);
+      const ap = tgt.aimPoint || fallback.goalCenter;
+      let dx = ap.x - m.x, dy = ap.y - m.y; const L = Math.hypot(dx, dy) || 1; dx /= L; dy /= L;
+      const noise = (1 - skill) * 0.5;
+      let a = Math.atan2(dy, dx) + (rng() * 2 - 1) * noise;              // constant per-skill aim jitter …
+      a = applyWhiff(a, rng, profile);                                   // … plus the occasional LARGE mistake (humanizing)
+      const power = tgt.powerShot
+        ? sim.cfg.maxFlickPower                                          // stun shot: full power (≥ paddleStunSpeed knocks the goalie out)
+        : sim.cfg.maxFlickPower * (0.7 + skill * 0.3 * rng() + 0.2);
+      return sim.flick(seat, m.id, Math.cos(a) * power, Math.sin(a) * power);
+    }
+
+    // LEGACY aim (byte-identical): pick a target goal — spread the load so no single seat gets dumped on (ganging one player is
+    // unfun AND pointless: scoring into a goal FILLS that seat, it can't reduce them). Mostly nearest opponent, sometimes random.
     let targets = sim.arena.seats.filter((s) => s.index !== seat);
     let pick;
     if (rng() < 0.6) { targets.sort((a, b) => Math.hypot(a.goalCenter.x - m.x, a.goalCenter.y - m.y) - Math.hypot(b.goalCenter.x - m.x, b.goalCenter.y - m.y)); pick = targets[0]; }
@@ -69,12 +113,17 @@ export function makeBot(seat, opts) {
   return { seat, tick };
 }
 
-// build a bot for every seat (or every seat except `human`)
+// build a bot for every seat (or every seat except `human`). Difficulty is OPT-IN: pass `difficulty` (one tier for all bots) or
+// `difficultyOf(seat)` (mixed rosters — e.g. one Ace, two Easies). With neither, `skill`/`skillOf` drive the legacy path.
 export function makeBots(sim, opts) {
   const o = opts || {}; const human = o.human == null ? -1 : o.human;
   const humans = new Set(o.humans || []); if (human >= 0) humans.add(human);  // exclude a single human seat OR a whole set
   const bots = [];
-  for (const s of sim.arena.seats) if (!humans.has(s.index)) { const sk = typeof o.skillOf === "function" ? o.skillOf(s.index) : o.skill; bots.push(makeBot(s.index, { seed: o.seed, skill: sk, aggression: o.aggression, rng: o.rng })); }
+  for (const s of sim.arena.seats) if (!humans.has(s.index)) {
+    const sk = typeof o.skillOf === "function" ? o.skillOf(s.index) : o.skill;
+    const diff = typeof o.difficultyOf === "function" ? o.difficultyOf(s.index) : o.difficulty;   // per-seat difficulty (mixed rosters)
+    bots.push(makeBot(s.index, { seed: o.seed, skill: sk, aggression: o.aggression, rng: o.rng, difficulty: diff, profile: o.profile }));
+  }
   return { bots, tick(sim2) { let any = false; for (const b of bots) any = b.tick(sim2) || any; return any; } };
 }
 
@@ -124,6 +173,65 @@ if (typeof process !== "undefined" && process.argv?.[1]?.replace(/\\/g, "/").end
     ok(sim.winner != null, "flipper all-bot match terminates");
     ok(flips > 0, "bots actually work the flippers (" + flips + " flipper deflections)"); }
 
+  // ── DIFFICULTY PROFILES (docs/bot-difficulty.md) — PROVE THE WIRE: each new behavior must actually fire on the LIVE path,
+  //    not just pass a unit test. (The legacy `skill`-only path above stays byte-identical — proven by the determinism asserts.) ──
+  const runProfileMatch = (over, botOpts, frames = 60 * 60) => {
+    const sim = makeSim(Object.assign({ N: 4, startStock: 5, radius: 10, paddle: true, paddleStun: true, flickCooldownMs: 200, timerMs: 60000 }, over), { seed: 7 });
+    const ai = makeBots(sim, Object.assign({ seed: 7 }, botOpts));
+    const evc = {}; const total = sim.marbles.length; let conserved = true, f = 0;
+    const span = sim.arena.seats.map(() => ({ lo: Infinity, hi: -Infinity }));
+    while (sim.winner == null && f < frames) {
+      ai.tick(sim);
+      for (const e of sim.step(16.7)) evc[e.type] = (evc[e.type] || 0) + 1;
+      for (let s = 0; s < sim.arena.N; s++) { const p = sim.paddleState(s).pos; if (p < span[s].lo) span[s].lo = p; if (p > span[s].hi) span[s].hi = p; }
+      if (sim.marbles.length !== total) { conserved = false; break; }
+      f++;
+    }
+    return { sim, evc, conserved, frames: f, maxSpan: Math.max(...span.map((x) => x.hi - x.lo)) };
+  };
+
+  // 1) a profile-driven (difficulty:'hard') all-bot match runs clean, terminates, scores — AND the goalie REPOSITIONS (defend wired).
+  { const r = runProfileMatch({}, { difficulty: "hard" });
+    ok(r.conserved, "profile(hard): marbles conserved");
+    ok(r.sim.winner != null, "profile(hard): match terminates");
+    ok((r.evc.capture || 0) > 4, "profile(hard): bots actively score (" + (r.evc.capture || 0) + " caps)");
+    ok(r.maxSpan > 0.5, "profile(hard): a goalie repositions on the live path (paddle span " + r.maxSpan.toFixed(2) + ")"); }
+
+  // 2) POWER-SHOT reaches the sim: a forced powerShot:1 profile fires stun events; the paddleStun-OFF null control fires NONE.
+  { const on  = runProfileMatch({}, { profile: resolveDifficulty({ name: "ps-on",  skill: 0.9, aggression: 1, abilitiesOn: true,  abilities: { powerShot: 1, nudge: 0 } }) });
+    ok((on.evc.stun || 0) > 0, "profile power-shot: stun events actually fire (" + (on.evc.stun || 0) + ")");
+    const nullc = runProfileMatch({ paddleStun: false }, { profile: resolveDifficulty({ skill: 0.9, aggression: 1, abilitiesOn: true, abilities: { powerShot: 1, nudge: 0 } }) });
+    ok((nullc.evc.stun || 0) === 0, "null control: paddleStun OFF → zero stuns even with powerShot:1"); }
+
+  // 3) the Ace SPEED seam: default scale(1) caps at base maxSpeed (byte-identical); scale 1.5 lets the paddle EXCEED it.
+  { const peakVel = (scale) => { const s = makeSim({ N: 4, paddle: true, radius: 14 }, { seed: 5 }); if (scale !== 1) s.setPaddleSpeedScale(0, scale); s.setPaddleInput(0, 1); let mv = 0; for (let i = 0; i < 90; i++) { s.step(16.7); const v = Math.abs(s.paddleState(0).vel); if (v > mv) mv = v; } return { mv, cap: s.cfg.paddleMaxSpeed }; };
+    const base = peakVel(1), fast = peakVel(1.5);
+    ok(base.mv <= base.cap + 1e-6, "speed seam default(1): peak paddle speed ≤ base cap (" + base.mv.toFixed(1) + " ≤ " + base.cap + ") — byte-identical");
+    ok(fast.mv > base.cap + 0.5, "speed seam scale 1.5: peak paddle speed EXCEEDS base cap (" + fast.mv.toFixed(1) + " > " + base.cap + ") — Ace edge wired"); }
+
+  // 4) TRAINING flags: a STATIONARY bot never flicks + parks its goalie at center; a SPARRING bot defends but never flicks.
+  { const s = makeSim({ N: 2, startStock: 4, radius: 10, paddle: true, flickCooldownMs: 0 }, { seed: 9 });
+    const b = makeBot(0, { seed: 9, difficulty: "stationary" });
+    let lo = Infinity, hi = -Infinity;
+    for (let i = 0; i < 300; i++) { b.tick(s); s.step(16.7); const p = s.paddleState(0).pos; if (p < lo) lo = p; if (p > hi) hi = p; }
+    ok(s.marbles.filter((m) => m.owner === 0).every((m) => m.state === 0), "stationary: bot never flicks (own marbles stay in stock)");
+    ok((hi - lo) < 0.05, "stationary: goalie parked at center (span " + (hi - lo).toFixed(3) + ")");
+    const s2 = makeSim({ N: 2, startStock: 4, radius: 10, paddle: true, flickCooldownMs: 0 }, { seed: 9 });
+    const b2 = makeBot(0, { seed: 9, difficulty: "sparring" });
+    for (let i = 0; i < 200; i++) { b2.tick(s2); s2.step(16.7); }
+    ok(s2.marbles.filter((m) => m.owner === 0).every((m) => m.state === 0), "sparring: defend-only bot never flicks"); }
+
+  // 5) the profile path is DETERMINISTIC (same seed + difficulty → same winner + duration).
+  { const run = () => { const sim = makeSim({ N: 4, startStock: 5, radius: 10, paddle: true, paddleStun: true, flickCooldownMs: 200, timerMs: 60000 }, { seed: 55 }); const ai = makeBots(sim, { seed: 55, difficulty: "hard" }); let f = 0; while (sim.winner == null && f < 60 * 90) { ai.tick(sim); sim.step(16.7); f++; } return sim.winner + ":" + f; };
+    ok(run() === run(), "profile(hard) match is deterministic"); }
+
+  // 6) MIXED ROSTER (difficultyOf): one Ace vs three Easies runs clean + terminates.
+  { const sim = makeSim({ N: 4, startStock: 4, radius: 10, paddle: true, paddleStun: true, flickCooldownMs: 200, timerMs: 60000 }, { seed: 3 });
+    const ai = makeBots(sim, { seed: 3, difficultyOf: (seat) => (seat === 0 ? "ace" : "easy") });
+    const total = sim.marbles.length; let f = 0, conserved = true;
+    while (sim.winner == null && f < 60 * 90) { ai.tick(sim); sim.step(16.7); if (sim.marbles.length !== total) { conserved = false; break; } f++; }
+    ok(conserved && sim.winner != null, "mixed roster (ace vs easies): conserved + terminates"); }
+
   if (fails) { console.log("bots.mjs: " + fails + " FAILED"); process.exit(1); }
-  console.log("bots.mjs self-test PASSED — all-bot matches terminate with a 0-owned winner (N=2/4/6/8), deterministic, human-seat excluded, + flipper-mode defense.");
+  console.log("bots.mjs self-test PASSED — legacy byte-identical (terminate/deterministic/flipper) + difficulty profiles wired (hard match + goalie reposition, power-shot stun w/ null control, Ace speed seam, stationary/sparring no-flick, profile determinism, mixed roster).");
 }

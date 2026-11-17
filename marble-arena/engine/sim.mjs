@@ -52,6 +52,7 @@ export function makeSim(cfgIn, opts) {
   // ── goalie paddles (opt-in, cfg.paddle). Per seat: pos (signed units along the edge from goal center), vel, input axis ──
   const paddlePos = new Array(N).fill(0), paddleVel = new Array(N).fill(0), paddleInput = new Array(N).fill(0);
   const paddleTarget = new Array(N).fill(null);   // when set, the paddle steers toward this tangential pos (touch "point to move")
+  const paddleSpeedScale = new Array(N).fill(1);  // per-seat paddle max-speed multiplier (1 = default → byte-identical; Ace bot sets >1)
   const paddleStunUntil = new Array(N).fill(0);   // timeMs until which a struck paddle is knocked out (Penguin Wars stun)
   const isStunned = (seat) => cfg.paddleStun && timeMs < paddleStunUntil[seat];
   const paddleHalfLen = () => cfg.paddleHalfLenFrac * (cfg.goalWidthFrac * arena.seats[0].edge.length);
@@ -404,7 +405,8 @@ export function makeSim(cfgIn, opts) {
         const inp = Math.max(-1, Math.min(1, paddleInput[seat] || 0));
         if (Math.abs(inp) > 0.01) paddleVel[seat] += inp * cfg.paddleAccel * h;
         else paddleVel[seat] *= Math.max(0, 1 - cfg.paddleFriction * h);
-        paddleVel[seat] = Math.max(-cfg.paddleMaxSpeed, Math.min(cfg.paddleMaxSpeed, paddleVel[seat]));
+        const vmax = cfg.paddleMaxSpeed * paddleSpeedScale[seat];                    // per-seat speed edge (Ace); scale 1 = unchanged
+        paddleVel[seat] = Math.max(-vmax, Math.min(vmax, paddleVel[seat]));
         paddlePos[seat] += paddleVel[seat] * h;
         if (paddlePos[seat] > range) { paddlePos[seat] = range; if (paddleVel[seat] > 0) paddleVel[seat] = 0; }
         if (paddlePos[seat] < -range) { paddlePos[seat] = -range; if (paddleVel[seat] < 0) paddleVel[seat] = 0; }
@@ -530,6 +532,8 @@ export function makeSim(cfgIn, opts) {
   function setPaddleInput(seat, axis) { if (seat >= 0 && seat < N) { paddleTarget[seat] = null; paddleInput[seat] = Math.max(-1, Math.min(1, +axis || 0)); } }
   // steer the paddle toward a tangential position along its edge (touch control). Clamped to range. null clears (coast to stop).
   function setPaddleTarget(seat, tangentPos) { if (seat >= 0 && seat < N) { if (tangentPos == null) { paddleTarget[seat] = null; paddleInput[seat] = 0; } else { const r = paddleRange(); paddleTarget[seat] = Math.max(-r, Math.min(r, +tangentPos || 0)); } } }
+  // set a seat's paddle max-speed multiplier (the Ace bot's superhuman edge). Default 1 = byte-identical; clamped to a sane range.
+  function setPaddleSpeedScale(seat, mul) { if (seat >= 0 && seat < N) { const m = +mul; paddleSpeedScale[seat] = Number.isFinite(m) ? Math.max(0.25, Math.min(3, m)) : 1; } }
   // convert a world-space point to a tangential paddle position for a seat (project onto the edge, relative to goal center)
   function worldToPaddlePos(seat, x, y) { const g = arena.seats[seat].edge.goal; return (x - g.center.x) * g.dir.x + (y - g.center.y) * g.dir.y; }
   // a seat's paddle state (pos along edge, vel, normalized pos ∈ [-1,1]) — for render + net.
@@ -552,7 +556,7 @@ export function makeSim(cfgIn, opts) {
     };
   }
 
-  const api = { cfg, arena, seed, step, flick, counts, groupCounts, snapshot, byId, timeLeftMs, setPaddleInput, setPaddleTarget, worldToPaddlePos, paddleState, paddleSeg, setFlipper, flipperSeg, nudge,
+  const api = { cfg, arena, seed, step, flick, counts, groupCounts, snapshot, byId, timeLeftMs, setPaddleInput, setPaddleTarget, setPaddleSpeedScale, worldToPaddlePos, paddleState, paddleSeg, setFlipper, flipperSeg, nudge,
     groupOf: (s) => groups[s], activeGroups: () => activeGroups.slice(), isClosed: (s) => closedSet.has(s),
     get marbles() { return marbles; }, get timeMs() { return timeMs; }, get winner() { return winner; },
     canFlick(seat) { return winner == null && timeMs >= seatCooldownUntil[seat]; } };

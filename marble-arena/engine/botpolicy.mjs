@@ -1,0 +1,233 @@
+// marble-arena/engine/botpolicy.mjs — PURE bot decision helpers (bot-difficulty.md §4b). The bot's tick/defend call these
+// INSTEAD of their inline heuristics (they generalize bots.mjs's defend/tick math). Each takes explicit args — no hidden state —
+// so it's unit-testable in isolation. Deterministic: ALL randomness comes from the injected rng() (never Math.random). CSP-safe,
+// imports NOTHING. FAIL-OPEN: a missing/odd sim field returns a SAFE default, never a throw into the host.
+//
+// The `profile` arg is a fully-normalized difficulty (from difficulty.mjs — consumed, never imported):
+//   { skill, aggression, reactMul, wanderMul, whiff, abilities:{ powerShot, nudge }, speedMul, stationary, defendOnly, abilitiesOn, name }
+//
+// GAME RULE (bot-difficulty.md §2): ganging the weakest seat is POINTLESS — scoring INTO a goal FILLS that seat, never empties it.
+// So "smart" ≠ "pick the weakest player"; smart = "pick the shot most likely to SCORE" = aim at the MOST OPEN goal mouth
+// (the one whose goalie is furthest from where the shot would land). Low skill just picks nearest/random (bots.mjs's old logic).
+
+// local, so a bad profile never crashes the bot
+function num(v, d) { return Number.isFinite(+v) ? +v : d; }
+
+// choose which opponent goal to attack + the world point to aim at.
+//   high profile.skill → the MOST OPEN mouth:
+//     · sliding-paddle seat → openness = |paddleState.pos| (goalie off-center ⇒ the OPPOSITE side is wide open); aim there
+//       (mirror the goalie across center: aimPoint = goalCenter − tang·pos).
+//     · flippers seat → the open spot is the fixed CENTER DRAIN GAP; openness is a steady baseline; aim at goalCenter.
+//     · no paddle/flipper (plain goal) → openness 0; aim at goalCenter.
+//   low skill → nearest opponent (mostly) or a random one — bots.mjs's original spread logic, reused.
+//   powerShot (from wantPowerShot) overrides the aim: a full-power stun shot aims AT the defender's body.
+export function pickTarget(sim, seat, rng, profile) {
+  const r = typeof rng === "function" ? rng : Math.random;   // fail-open: a bot without rng still returns something sane
+  const p = profile || {};
+  const seats = sim && sim.arena && Array.isArray(sim.arena.seats) ? sim.arena.seats : null;
+  if (!seats || !seats.length) return { goalSeat: -1, powerShot: false, aimPoint: { x: 0, y: 0 } };
+  const opps = seats.filter((s) => s && s.index !== seat);
+  if (!opps.length) return { goalSeat: -1, powerShot: false, aimPoint: { x: 0, y: 0 } };
+
+  const powerShot = wantPowerShot(r, p);
+  const skill = num(p.skill, 0.6);
+  const cfg = (sim && sim.cfg) || {};
+  // where is this shot flung FROM? the nearest own flickable marble, else the shooter's own goal — only used to rank "nearest".
+  let fromX = 0, fromY = 0;
+  const mine = sim && Array.isArray(sim.marbles) ? sim.marbles.filter((m) => m && m.owner === seat) : [];
+  if (mine.length) { fromX = num(mine[0].x, 0); fromY = num(mine[0].y, 0); }
+  else { const self = seats.find((s) => s && s.index === seat); if (self && self.goalCenter) { fromX = num(self.goalCenter.x, 0); fromY = num(self.goalCenter.y, 0); } }
+
+  // tangent along a seat's goal edge (the mouth's sliding axis). fail-open to a zero vector → openness just reads 0.
+  const tangOf = (s) => (s && s.edge && s.edge.goal && s.edge.goal.dir) ? s.edge.goal.dir : { x: 0, y: 0 };
+  // the goalie's tangential offset for a seat (sliding paddle). absent (flippers / no paddle / junk) → 0.
+  const paddlePos = (s) => {
+    if (!sim || typeof sim.paddleState !== "function" || !cfg.paddle || cfg.flippers) return null;
+    try { const ps = sim.paddleState(s.index); return ps && Number.isFinite(+ps.pos) ? +ps.pos : null; } catch (_e) { return null; }
+  };
+
+  let pick;
+  if (skill >= 0.7) {
+    // SMART: maximize openness. paddle seat → |pos| (big ⇒ far side open); flipper/plain → a flat baseline on the center gap.
+    let best = null, bestScore = -Infinity;
+    for (const s of opps) {
+      const pos = paddlePos(s);
+      const score = pos == null ? 0.5 : Math.abs(pos);   // flippers/plain = steady 0.5; paddle = how far off-center the goalie is
+      if (score > bestScore) { bestScore = score; best = s; }
+    }
+    pick = best || opps[0];
+  } else {
+    // DUMB: bots.mjs's spread — mostly the nearest opponent goal, sometimes a random one (variety, not ganging).
+    if (r() < 0.6) {
+      let best = opps[0], bd = Infinity;
+      for (const s of opps) { const g = s.goalCenter || { x: 0, y: 0 }; const d = Math.hypot(num(g.x, 0) - fromX, num(g.y, 0) - fromY); if (d < bd) { bd = d; best = s; } }
+      pick = best;
+    } else {
+      pick = opps[(r() * opps.length) | 0] || opps[0];
+    }
+  }
+
+  const g = pick.goalCenter || { x: 0, y: 0 };
+  const gx = num(g.x, 0), gy = num(g.y, 0);
+  const tang = tangOf(pick);
+  let aimPoint;
+  if (powerShot) {
+    // stun shot: aim AT the goalie's body (paddle at goalCenter + tang·pos, or the mouth center for flippers/plain).
+    const pos = paddlePos(pick);
+    aimPoint = pos == null ? { x: gx, y: gy } : { x: gx + tang.x * pos, y: gy + tang.y * pos };
+  } else {
+    const pos = paddlePos(pick);
+    // open side = the goalie mirrored across center (aim where it ISN'T); flipper/plain → the center gap (goalCenter itself).
+    aimPoint = pos == null ? { x: gx, y: gy } : { x: gx - tang.x * pos, y: gy - tang.y * pos };
+  }
+  return { goalSeat: pick.index, powerShot, aimPoint };
+}
+
+// should this flick be a STUN power-shot (full power aimed at the enemy goalie — sim stuns on contact at speed ≥ cfg.paddleStunSpeed=15;
+// cfg.maxFlickPower=26 > 15, so a full-power shot already stuns)? gated by the master abilities toggle AND the per-flick rate.
+export function wantPowerShot(rng, profile) {
+  const p = profile || {};
+  if (!p.abilitiesOn) return false;
+  const rate = num(p.abilities && p.abilities.powerShot, 0);
+  if (rate <= 0) return false;
+  const r = typeof rng === "function" ? rng : Math.random;
+  return r() < rate;
+}
+
+// is an own-goal drain IMMINENT and should the bot NUDGE to save it? reuses bots.mjs's defend intercept/time-to-goal math.
+// needs sim.cfg.nudge; gated by abilitiesOn && rng() < profile.abilities.nudge. fail-open false if nudge off or sim is junk.
+export function wantNudge(sim, seat, rng, profile) {
+  const p = profile || {};
+  if (!sim || !sim.cfg || !sim.cfg.nudge) return false;                 // nudge mechanic off → never
+  if (!p.abilitiesOn) return false;
+  const rate = num(p.abilities && p.abilities.nudge, 0);
+  if (rate <= 0) return false;
+  const seats = sim.arena && Array.isArray(sim.arena.seats) ? sim.arena.seats : null;
+  const s = seats && seats[seat];
+  if (!s || !s.edge || !s.edge.goal || !s.goalCenter) return false;
+  const out = s.edge.goal.outward || { x: 0, y: 0 }, ctr = s.goalCenter;
+  const marbles = Array.isArray(sim.marbles) ? sim.marbles : [];
+  const WINDOW = 0.5;                                                    // seconds: "imminent" look-ahead (tighter than defend's 1.2)
+  let imminent = false;
+  for (const m of marbles) {
+    if (!m || m.state !== 1) continue;                                   // only LIVE marbles drain
+    const vOut = num(m.vx, 0) * out.x + num(m.vy, 0) * out.y;            // closing speed toward OUR goal line
+    if (vOut <= 0.02) continue;                                          // not heading in
+    const t = ((ctr.x - num(m.x, 0)) * out.x + (ctr.y - num(m.y, 0)) * out.y) / vOut;
+    if (t >= 0 && t < WINDOW) { imminent = true; break; }               // about to cross the goal line very soon
+  }
+  if (!imminent) return false;
+  const r = typeof rng === "function" ? rng : Math.random;
+  return r() < rate;
+}
+
+// inject an occasional LARGE deliberate aim error (a humanizing mistake). with probability profile.whiff, add ±(0.3..0.7) rad;
+// otherwise return the angle unchanged. deterministic via rng.
+export function applyWhiff(angleRad, rng, profile) {
+  const a = num(angleRad, 0);
+  const p = profile || {};
+  const whiff = num(p.whiff, 0);
+  if (whiff <= 0) return a;
+  const r = typeof rng === "function" ? rng : Math.random;
+  if (r() >= whiff) return a;                                            // no mistake this flick
+  const mag = 0.3 + r() * 0.4;                                           // large error: 0.3..0.7 rad
+  const sign = r() < 0.5 ? -1 : 1;
+  return a + sign * mag;
+}
+
+// the goalie look-ahead window for this profile: baseReact · reactMul, clamped ≥ 0 (the honest difficulty lever — late vs early).
+export function reactWindow(baseReact, profile) {
+  const base = num(baseReact, 0);
+  const mul = num(profile && profile.reactMul, 1);
+  const w = base * mul;
+  return w > 0 ? w : 0;
+}
+
+// ── guarded self-test — `node engine/botpolicy.mjs` ──
+if (typeof process !== "undefined" && process.argv?.[1]?.replace(/\\/g, "/").endsWith("engine/botpolicy.mjs")) {
+  let fails = 0; const ok = (c, m) => { if (!c) { fails++; console.log("  FAIL: " + m); } return !!c; };
+  function mulberry32(a) { return function () { a |= 0; a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
+
+  // a tiny fake sim: shooter seat 0 + two opponent goals. seat 1 goalie CENTERED (pos 0 → closed), seat 2 goalie FAR off-center
+  // (pos 4 → its far side is wide open). a sliding-paddle config.
+  const PADDLE = { 0: 0, 1: 0, 2: 4 };
+  const makeFakeSim = (withPaddle) => ({
+    cfg: { paddle: true, flippers: false, nudge: false, paddleStunSpeed: 15, maxFlickPower: 26, marbleRadius: 0.42 },
+    arena: { N: 3, seats: [
+      { index: 0, goalCenter: { x: 0, y: -10 }, inward: { x: 0, y: 1 }, edge: { goal: { outward: { x: 0, y: -1 }, dir: { x: 1, y: 0 }, center: { x: 0, y: -10 } } } },
+      { index: 1, goalCenter: { x: 10, y: 0 }, inward: { x: -1, y: 0 }, edge: { goal: { outward: { x: 1, y: 0 }, dir: { x: 0, y: 1 }, center: { x: 10, y: 0 } } } },
+      { index: 2, goalCenter: { x: -10, y: 0 }, inward: { x: 1, y: 0 }, edge: { goal: { outward: { x: -1, y: 0 }, dir: { x: 0, y: 1 }, center: { x: -10, y: 0 } } } },
+    ] },
+    marbles: [{ id: 0, owner: 0, x: 0, y: 0, vx: 0, vy: 0, state: 0, settled: true }],
+    paddleState: withPaddle ? ((seat) => ({ pos: PADDLE[seat], vel: 0, norm: 0 })) : undefined,
+  });
+
+  const high = { skill: 0.9, aggression: 1, reactMul: 1.6, wanderMul: 0.1, whiff: 0, abilities: { powerShot: 0, nudge: 0 }, speedMul: 1, abilitiesOn: false, name: "ace" };
+  const low = { skill: 0.35, aggression: 0.6, reactMul: 0.6, wanderMul: 2, whiff: 0.15, abilities: { powerShot: 0, nudge: 0 }, speedMul: 1, abilitiesOn: false, name: "easy" };
+
+  // pickTarget: valid opponent + an aimPoint, for both HIGH and LOW skill.
+  { const sim = makeFakeSim(true);
+    const hi = pickTarget(sim, 0, mulberry32(1), high);
+    ok(hi.goalSeat !== 0 && (hi.goalSeat === 1 || hi.goalSeat === 2), "high-skill pickTarget returns a valid opponent goal (≠ self)");
+    ok(hi.aimPoint && Number.isFinite(hi.aimPoint.x) && Number.isFinite(hi.aimPoint.y), "high-skill pickTarget returns a finite aimPoint");
+    // the MOST OPEN mouth is seat 2 (goalie off-center |pos|=4 vs seat 1 centered |pos|=0)
+    ok(hi.goalSeat === 2, "high-skill targets the MORE OPEN mouth (off-center goalie → far side open)");
+    // open-side aim = goalie mirrored across center: seat2 center (-10,0), tang (0,1), pos 4 → (-10,-4)
+    ok(Math.abs(hi.aimPoint.x - (-10)) < 1e-9 && Math.abs(hi.aimPoint.y - (-4)) < 1e-9, "open-side aim mirrors the goalie across the mouth center");
+    const lo = pickTarget(sim, 0, mulberry32(2), low);
+    ok(lo.goalSeat !== 0 && (lo.goalSeat === 1 || lo.goalSeat === 2), "low-skill pickTarget still returns a valid opponent goal");
+    ok(lo.aimPoint && Number.isFinite(lo.aimPoint.x), "low-skill pickTarget returns a finite aimPoint"); }
+
+  // determinism: same rng seed → identical pickTarget.
+  { const sim = makeFakeSim(true);
+    const a = JSON.stringify(pickTarget(sim, 0, mulberry32(42), low));
+    const b = JSON.stringify(pickTarget(sim, 0, mulberry32(42), low));
+    ok(a === b, "pickTarget is deterministic (same seed → same result)"); }
+
+  // wantPowerShot: false when abilitiesOn=false; respects the rate when on.
+  ok(wantPowerShot(mulberry32(1), high) === false, "wantPowerShot false when abilitiesOn=false");
+  { const on = { ...high, abilitiesOn: true, abilities: { powerShot: 0.5, nudge: 0 } };
+    ok(wantPowerShot(() => 0.1, on) === true, "wantPowerShot true when rng()<rate");
+    ok(wantPowerShot(() => 0.9, on) === false, "wantPowerShot false when rng()≥rate");
+    ok(wantPowerShot(() => 0.1, { ...on, abilities: { powerShot: 0, nudge: 0 } }) === false, "wantPowerShot false at rate 0"); }
+
+  // a power-shot aims AT the defender's body (seat2 goalie at goalCenter + tang·pos = (-10, 4)).
+  { const sim = makeFakeSim(true);
+    const ps = pickTarget(sim, 0, mulberry32(1), { ...high, abilitiesOn: true, abilities: { powerShot: 1, nudge: 0 } });
+    ok(ps.powerShot === true && Math.abs(ps.aimPoint.y - 4) < 1e-9, "power-shot aims AT the goalie body (goalCenter + tang·pos)"); }
+
+  // wantNudge: false when cfg.nudge off; true path needs an imminent own-goal drain + rate.
+  { const sim = makeFakeSim(true);
+    ok(wantNudge(sim, 0, () => 0, { ...high, abilitiesOn: true, abilities: { powerShot: 0, nudge: 1 } }) === false, "wantNudge false when cfg.nudge off");
+    // turn nudge on + launch a marble straight into seat0's goal (outward (0,-1)) → imminent drain
+    const ns = makeFakeSim(true); ns.cfg.nudge = true;
+    ns.marbles = [{ id: 1, owner: 1, x: 0, y: -9, vx: 0, vy: -5, state: 1, settled: false }];
+    const prof = { ...high, abilitiesOn: true, abilities: { powerShot: 0, nudge: 1 } };
+    ok(wantNudge(ns, 0, () => 0.1, prof) === true, "wantNudge true on imminent drain + rng<rate");
+    const profHalf = { ...prof, abilities: { powerShot: 0, nudge: 0.5 } };
+    ok(wantNudge(ns, 0, () => 0.9, profHalf) === false, "wantNudge false when rng≥rate even on imminent drain");
+    // no imminent marble → false regardless of rate
+    const ns2 = makeFakeSim(true); ns2.cfg.nudge = true; ns2.marbles = [{ id: 2, owner: 1, x: 0, y: 0, vx: 0, vy: 5, state: 1, settled: false }];
+    ok(wantNudge(ns2, 0, () => 0, prof) === false, "wantNudge false when no marble is draining"); }
+
+  // applyWhiff: whiff=0 is identity; whiff=1 perturbs the angle.
+  ok(applyWhiff(1.0, () => 0, { whiff: 0 }) === 1.0, "applyWhiff identity at whiff=0");
+  { const out = applyWhiff(1.0, () => 0, { whiff: 1 }); ok(out !== 1.0 && Math.abs(out - 1.0) >= 0.3, "applyWhiff adds a LARGE error at whiff=1"); }
+  { const a = applyWhiff(0.5, mulberry32(7), { whiff: 1 }); const b = applyWhiff(0.5, mulberry32(7), { whiff: 1 }); ok(a === b, "applyWhiff deterministic for a fixed seed"); }
+
+  // reactWindow: multiplies baseReact by reactMul, clamps ≥ 0.
+  ok(Math.abs(reactWindow(0.5, { reactMul: 1.6 }) - 0.8) < 1e-9, "reactWindow multiplies baseReact by reactMul");
+  ok(reactWindow(0.5, {}) === 0.5, "reactWindow defaults reactMul to 1");
+  ok(reactWindow(0.5, { reactMul: -3 }) === 0, "reactWindow clamps ≥ 0");
+
+  // FAIL-OPEN: a sim missing paddleState (and other oddities) must not throw — returns a safe default.
+  { let threw = false; let res;
+    try { res = pickTarget(makeFakeSim(false), 0, mulberry32(1), high); } catch (_e) { threw = true; }
+    ok(!threw, "pickTarget fail-open: missing paddleState → no throw");
+    ok(res && res.goalSeat !== 0 && res.aimPoint && Number.isFinite(res.aimPoint.x), "pickTarget fail-open: still returns a valid target + aimPoint");
+    let threw2 = false; try { pickTarget(null, 0, null, null); pickTarget({}, 0, undefined, undefined); wantNudge(null, 0, null, null); applyWhiff(undefined, null, null); reactWindow(undefined, null); } catch (_e) { threw2 = true; }
+    ok(!threw2, "all helpers fail-open on null/junk args (no throw)"); }
+
+  if (fails) { console.log("botpolicy.mjs: " + fails + " FAILED"); process.exit(1); }
+  console.log("botpolicy.mjs self-test PASSED — pickTarget(open-mouth smart vs nearest/random), wantPowerShot/wantNudge gated, applyWhiff mistakes, reactWindow lever; deterministic + fail-open.");
+}
