@@ -16,6 +16,8 @@ const SUITES = [
   "engine/botpolicy.mjs",
   "engine/botgovernor.mjs",
   "engine/matchpacer.mjs",
+  "engine/loopgovernor.mjs",
+  "engine/rosterforbudget.mjs",
   "engine/bots.mjs",
   "engine/presets.mjs",
   "engine/procgen.mjs",

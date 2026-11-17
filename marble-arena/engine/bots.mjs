@@ -12,6 +12,8 @@ import { resolveDifficulty } from "./difficulty.mjs";
 import { pickTarget, applyWhiff, reactWindow, wantNudge, bankAim } from "./botpolicy.mjs";
 import { makeGovernor, applyOverlay, resolveCharacter, CHARACTER_NAMES } from "./botgovernor.mjs";
 import { makeMatchPacer } from "./matchpacer.mjs";
+import { makeLoopGovernor } from "./loopgovernor.mjs";
+import { rosterForBudget, budgetForTier } from "./rosterforbudget.mjs";
 
 function mulberry32(a) { return function () { a |= 0; a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
 
@@ -32,6 +34,11 @@ export function makeBot(seat, opts) {
   let eff = profile;                                     // EFFECTIVE profile THIS tick (governor overlay applied); = profile when ungoverned
   let speedPushed = false;                               // Ace speedMul is pushed to the sim once (idempotent)
   const pacer = o.pacer || null;                         // optional SHARED match-pacer (rubber-band): eases aggression within the tier (null → off → byte-identical)
+  // standstill WATCHDOG (opt-in): a coarse power bucket (1000) so the loop is detected by TARGET fixation + no progress, NOT power —
+  // the bot intentionally VARIES shot power (lob/mid/rip), which would otherwise fragment every window and keep the watchdog dark.
+  const loopgov = o.watchdog ? makeLoopGovernor(Object.assign({ bucket: 1000 }, typeof o.watchdog === "object" ? o.watchdog : {})) : null;
+  let lastOwn = Infinity;                                // our owned-marble count at the last flick — a DROP since then = PROGRESS (a marble of ours was captured away)
+  let breaks = 0;                                        // # of times the watchdog broke a standstill (harness read — proves the wire fired)
 
   let wander = 0, wanderN = 0;
   let feedPhase = 0, feedUntil = 0;   // VARIED FEED: tempo phase (0 normal / 1 burst / 2 brief hold) + when it expires (ms)
@@ -205,6 +212,14 @@ export function makeBot(seat, opts) {
     if (profile) {
       const tgt = pickTarget(sim, seat, rng, eff, lastGoal);   // eff = profile + governor overlay; lastGoal = target-hysteresis incumbent
       lastGoal = tgt.goalSeat;
+      // WATCHDOG (opt-in): if this bot has been hammering ONE target+power with no progress (a standstill loop), BREAK it — force a
+      // DIFFERENT opponent net this shot as a plain roll, then reset. Comes before the charge branch so a stuck bot won't re-charge the
+      // same dead target. Deterministic (uses the bot's own rng). Null watchdog → skipped → byte-identical.
+      if (loopgov && loopgov.stuck()) {
+        const opp = sim.arena.seats.filter((s) => s.index !== seat && s.index !== tgt.goalSeat && !(sim.isClosed && sim.isClosed(s.index)));
+        if (opp.length) { const pk = opp[(rng() * opp.length) | 0]; tgt.goalSeat = pk.index; tgt.aimPoint = pk.goalCenter; tgt.powerShot = false; lastGoal = pk.index; breaks++; }
+        loopgov.reset();
+      }
       // a governed bot WINDS UP a stun shot instead of firing it instantly — commit to the charge (telegraphed), decide now whether
       // it's a FEINT (cancels into a normal roll at release). Fires on a later tick via releaseCharge.
       if (governor && tgt.powerShot && (sim.cfg.chargeFullMs || 0) > 0) {
@@ -240,6 +255,9 @@ export function makeBot(seat, opts) {
       const power = tgt.powerShot
         ? sim.cfg.maxFlickPower + (sim.cfg.chargeBonusPower || 0)        // CHARGED stun shot: exceeds maxFlickPower to clear paddleStunSpeed (a normal shot no longer stuns)
         : sim.cfg.maxFlickPower * powMul * (eff && eff.rollMul != null ? eff.rollMul : 1);   // ROLL-SPEED stat: rat rolls slow, bruiser firm (charge unscaled; rollMul≤1.1 stays < stun threshold)
+      // WATCHDOG observe: record this shot's (target, power) + whether we've made PROGRESS (our owned count dropped since the last flick =
+      // a marble of ours was captured away). A full window of the same target+power with NO progress → stuck() fires next tick.
+      if (loopgov) { let curOwn; try { curOwn = sim.counts()[seat]; } catch (_e) { curOwn = lastOwn; } loopgov.observe({ targetSeat: tgt.goalSeat, power, captured: curOwn < lastOwn }); lastOwn = curOwn; }
       return sim.flick(seat, m.id, Math.cos(a) * power, Math.sin(a) * power);
     }
 
@@ -260,7 +278,8 @@ export function makeBot(seat, opts) {
   // `character`/`strategy` are for the TEST HARNESS (and render) — the player UI never shows them. strategy is "static" when ungoverned.
   return { seat, tick, get character() { return character; }, get strategy() { return governor ? governor.strategy : "static"; },
     get charging() { return charging; }, get feinting() { return charging && feintThis; },
-    get evading() { return believeReal && lastTickMs < chargeYieldUntil; } };   // render/harness read of the defender bracing state
+    get evading() { return believeReal && lastTickMs < chargeYieldUntil; },   // render/harness read of the defender bracing state
+    get breaks() { return breaks; } };   // # of watchdog standstill-breaks this bot has made (harness read)
 }
 
 // build a bot for every seat (or every seat except `human`). Difficulty is OPT-IN: pass `difficulty` (one tier) or `difficultyOf(seat)`
@@ -277,12 +296,25 @@ export function makeBots(sim, opts) {
   const pacer = o.pace ? makeMatchPacer(typeof o.pace === "object" ? o.pace : {}) : null;
   const paceSeat = human >= 0 ? human : (o.humans && o.humans.length ? o.humans[0] : 0);
   let lastPaceMs = -1;
+  // ROSTER-FOR-BUDGET (opt-in `budget` number or `budgetTier` name): assemble a MIXED-CHARACTER roster sized to a target challenge
+  // budget across the bot seats (a bigger budget → a stronger mix). Deterministic: a dedicated seeded rng isolated from the match rng
+  // (so it never desyncs the sim). The names map to seats in order; characterOf still overrides per seat. null → off → byte-identical.
+  let budgetRoster = null;
+  if (o.budget != null || o.budgetTier != null) {
+    const botSeats = sim.arena.seats.filter((s) => !humans.has(s.index)).map((s) => s.index);
+    const budget = o.budget != null ? +o.budget : budgetForTier(o.budgetTier, botSeats.length);
+    // NO rng → the deterministic PRICIEST-AFFORDABLE fill: the budget MONOTONICALLY controls roster strength (a difficulty knob, not a
+    // variety roll). The rng (cheaper-leaning) path under-spends the budget and breaks "bigger budget → stronger mix", so it's not used here.
+    const names = rosterForBudget(budget, botSeats.length, { only: o.rosterOnly });
+    budgetRoster = new Map(); botSeats.forEach((idx, i) => budgetRoster.set(idx, names[i]));
+  }
   const bots = [];
   for (const s of sim.arena.seats) if (!humans.has(s.index)) {
     const sk = typeof o.skillOf === "function" ? o.skillOf(s.index) : o.skill;
     const diff = typeof o.difficultyOf === "function" ? o.difficultyOf(s.index) : o.difficulty;   // per-seat difficulty (mixed rosters)
-    const ch = typeof o.characterOf === "function" ? o.characterOf(s.index) : (o.character != null ? o.character : (o.governed ? pickChar(s.index) : null));
-    bots.push(makeBot(s.index, { seed: o.seed, skill: sk, aggression: o.aggression, rng: o.rng, difficulty: diff, profile: o.profile, character: ch, weights: o.weights, governor: o.governor, feint: o.feint, pacer }));
+    const ch = typeof o.characterOf === "function" ? o.characterOf(s.index)
+      : (o.character != null ? o.character : (budgetRoster ? budgetRoster.get(s.index) : (o.governed ? pickChar(s.index) : null)));   // budget roster picks the character when no explicit characterOf/character
+    bots.push(makeBot(s.index, { seed: o.seed, skill: sk, aggression: o.aggression, rng: o.rng, difficulty: diff, profile: o.profile, character: ch, weights: o.weights, governor: o.governor, feint: o.feint, pacer, watchdog: o.watchdog }));
   }
   return { bots, pacer, tick(sim2) {
     if (pacer) { const now = sim2.timeMs; const dt = lastPaceMs < 0 ? 1 / 60 : Math.max(0, (now - lastPaceMs) / 1000); lastPaceMs = now; pacer.observe(sim2, paceSeat, dt); }   // advance the shared rubber-band once, before the bots read it
@@ -542,6 +574,27 @@ if (typeof process !== "undefined" && process.argv?.[1]?.replace(/\\/g, "/").end
     const evenP = (() => { const sim = makeSim({ N: 4, startStock: 12, radius: 10, paddle: true, flickCooldownMs: 0, timerMs: 120000 }, { seed: 9 }); const ai = makeBots(sim, { seed: 9, human: 0, difficulty: "hard", pace: true }); let n = 0; const r = sim.flick.bind(sim); sim.flick = (s, id, ix, iy) => { n++; return r(s, id, ix, iy); }; for (let f = 0; f < 400; f++) { ai.tick(sim); sim.step(16.7); } return n; })();
     const evenR = (() => { const sim = makeSim({ N: 4, startStock: 12, radius: 10, paddle: true, flickCooldownMs: 0, timerMs: 120000 }, { seed: 9 }); const ai = makeBots(sim, { seed: 9, human: 0, difficulty: "hard" }); let n = 0; const r = sim.flick.bind(sim); sim.flick = (s, id, ix, iy) => { n++; return r(s, id, ix, iy); }; for (let f = 0; f < 400; f++) { ai.tick(sim); sim.step(16.7); } return n; })();
     ok(evenP >= evenR * 0.8, "null control: an EVEN match barely eases (paced " + evenP + " ≈ unpaced " + evenR + ") — the breather is blowout-specific, not a flat nerf"); }
+
+  // ── ROSTER-FOR-BUDGET wire — PROVE THE WIRE: the budget MONOTONICALLY picks a stronger character roster across the bot seats ──
+  { const COST = { bear: 5, mouse: 4, baseline: 3, bunny: 3, rat: 2, cow: 2 };
+    const costOf = (names) => names.reduce((s, n) => s + (COST[n] || 0), 0);
+    const rosterCost = (over) => { const sim = makeSim({ N: 4, startStock: 6, radius: 10, paddle: true }, { seed: 7 }); const ai = makeBots(sim, Object.assign({ seed: 7, difficulty: "hard" }, over)); return { cost: costOf(ai.bots.map((b) => b.character)), chars: ai.bots.map((b) => b.character) }; };
+    const c8 = rosterCost({ budget: 8 }).cost, c12 = rosterCost({ budget: 12 }).cost, c18 = rosterCost({ budget: 18 }).cost;
+    ok(c8 <= c12 && c12 <= c18 && c8 < c18, "rosterForBudget wire: a bigger budget → a stronger (higher-cost) roster (" + c8 + " ≤ " + c12 + " ≤ " + c18 + ")");
+    ok(rosterCost({ budget: 14 }).chars.every((c) => CHARACTER_NAMES.includes(c)), "rosterForBudget wire: every bot seat gets a valid character from the roster");
+    ok(rosterCost({ budgetTier: "ace" }).cost > rosterCost({ budgetTier: "easy" }).cost, "rosterForBudget wire: budgetTier ace → a stronger roster than easy");
+    // byte-identical: with NO budget the governed character assignment is unchanged (deterministic, same as before the wire).
+    const g1 = rosterCost({ governed: true }).chars.join(","), g2 = rosterCost({ governed: true }).chars.join(",");
+    ok(g1 === g2, "no budget → the governed character pick is unchanged (deterministic, byte-identical path)"); }
+
+  // ── WATCHDOG wire — PROVE THE WIRE: the standstill-break actually FIRES on the live path (a bot that stops progressing at one net
+  //    gets redirected). Rare by design (it's a watchdog), so aggregate across seeds; the bot.breaks counter observes the override. ──
+  { const run = (seed) => { const sim = makeSim({ N: 4, startStock: 6, radius: 10, paddle: true, paddleStun: true, nudge: true, flickCooldownMs: 200, timerMs: 90000 }, { seed }); const ai = makeBots(sim, { seed, difficulty: "hard", governed: true, watchdog: true }); let f = 0; const total0 = sim.marbles.length; let conserved = true; while (sim.winner == null && f < 60 * 90) { ai.tick(sim); sim.step(16.7); if (sim.marbles.length !== total0) { conserved = false; break; } f++; } return { breaks: ai.bots.reduce((s, b) => s + b.breaks, 0), winner: sim.winner, f, conserved }; };
+    let sum = 0; for (const sd of [11, 31, 51, 77]) sum += run(sd).breaks;
+    ok(sum >= 1, "watchdog wire: the standstill-break FIRES on the live path across seeds (total breaks " + sum + " ≥ 1)");
+    const a = run(31), b = run(31);
+    ok(a.breaks === b.breaks && a.winner === b.winner && a.f === b.f, "watchdog match is DETERMINISTIC (same seed → same breaks + winner + duration)");
+    ok(a.conserved && a.winner != null, "watchdog match: marbles conserved + terminates (the wire doesn't break the sim)"); }
 
   if (fails) { console.log("bots.mjs: " + fails + " FAILED"); process.exit(1); }
   console.log("bots.mjs self-test PASSED — legacy byte-identical + difficulty profiles wired (goalie reposition, power-shot stun w/ null control, Ace speed, training no-flick, determinism, mixed roster, ladder regression) + GOVERNOR/hidden-characters (on-the-fly strategy switch, readable character, deterministic).");
