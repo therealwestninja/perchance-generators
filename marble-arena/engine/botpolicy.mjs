@@ -13,6 +13,21 @@
 // local, so a bad profile never crashes the bot
 function num(v, d) { return Number.isFinite(+v) ? +v : d; }
 
+// reflect point P across the infinite line through a,b (used for bank-shot aiming: aim at the goal's MIRROR and the wall bounce
+// sends the ball to the real goal).
+function reflectLine(P, a, b) {
+  const dx = b.x - a.x, dy = b.y - a.y; const L2 = dx * dx + dy * dy; if (L2 < 1e-9) return { x: P.x, y: P.y };
+  const t = ((P.x - a.x) * dx + (P.y - a.y) * dy) / L2; const fx = a.x + t * dx, fy = a.y + t * dy;
+  return { x: 2 * fx - P.x, y: 2 * fy - P.y };
+}
+// proper crossing point of segment p→q with segment a→b, else null (t≥0.02 so the bounce isn't on top of the shooter)
+function segCross(p, q, a, b) {
+  const rx = q.x - p.x, ry = q.y - p.y, sx = b.x - a.x, sy = b.y - a.y; const d = rx * sy - ry * sx; if (Math.abs(d) < 1e-9) return null;
+  const t = ((a.x - p.x) * sy - (a.y - p.y) * sx) / d, u = ((a.x - p.x) * ry - (a.y - p.y) * rx) / d;
+  if (t >= 0.02 && t <= 1 && u >= 0 && u <= 1) return { x: p.x + t * rx, y: p.y + t * ry };
+  return null;
+}
+
 // choose which opponent goal to attack + the world point to aim at.
 //   high profile.skill → the MOST OPEN mouth:
 //     · sliding-paddle seat → openness = |paddleState.pos| (goalie off-center ⇒ the OPPOSITE side is wide open); aim there
@@ -153,6 +168,28 @@ export function reactWindow(baseReact, profile) {
   return w > 0 ? w : 0;
 }
 
+// BANK SHOT: find a unit aim direction that bounces off an arena wall to reach `goalPt`, so the marble arrives at the goal from a
+// DIFFERENT vector (harder for a human to track multi-angle incoming). Reflects the goal across each candidate wall line and aims at
+// the mirror; returns { ax, ay, bounce } for the first wall the shot actually crosses, else null (→ caller takes a direct shot).
+// Pure + fail-open: skips the shooter's own goal edge and the target's edge, banks only off SIDE walls / other edges.
+export function bankAim(sim, seat, targetSeat, from, goalPt) {
+  if (!sim || !sim.arena || !Array.isArray(sim.arena.edges) || !from || !goalPt) return null;
+  for (const e of sim.arena.edges) {
+    if (!e || e.owner === seat || e.owner === targetSeat) continue;                 // not our own goal edge, not the target's
+    const segs = (e.walls && e.walls.length) ? e.walls : (e.a && e.b ? [{ a: e.a, b: e.b }] : []);
+    for (const w of segs) {
+      if (!w || !w.a || !w.b) continue;
+      const mir = reflectLine(goalPt, w.a, w.b);
+      const hit = segCross(from, mir, w.a, w.b);                                    // does the aim-at-mirror ray cross this wall?
+      if (!hit) continue;
+      if (Math.hypot(hit.x - from.x, hit.y - from.y) < 1.5) continue;              // bounce not point-blank on the shooter
+      let dx = mir.x - from.x, dy = mir.y - from.y; const L = Math.hypot(dx, dy) || 1;
+      return { ax: dx / L, ay: dy / L, bounce: hit };
+    }
+  }
+  return null;
+}
+
 // ── guarded self-test — `node engine/botpolicy.mjs` ──
 if (typeof process !== "undefined" && process.argv?.[1]?.replace(/\\/g, "/").endsWith("engine/botpolicy.mjs")) {
   let fails = 0; const ok = (c, m) => { if (!c) { fails++; console.log("  FAIL: " + m); } return !!c; };
@@ -255,6 +292,20 @@ if (typeof process !== "undefined" && process.argv?.[1]?.replace(/\\/g, "/").end
     let threw2 = false; try { pickTarget(null, 0, null, null); pickTarget({}, 0, undefined, undefined); wantNudge(null, 0, null, null); applyWhiff(undefined, null, null); reactWindow(undefined, null); } catch (_e) { threw2 = true; }
     ok(!threw2, "all helpers fail-open on null/junk args (no throw)"); }
 
+  // BANK SHOT geometry: reflect the goal across a side wall, aim at the mirror → the ray crosses that wall and bounces to the goal.
+  { const arena = { edges: [
+      { owner: -1, walls: [{ a: { x: 5, y: -10 }, b: { x: 5, y: 10 } }] },   // a vertical side wall at x=5
+      { owner: 1, a: { x: -10, y: -10 }, b: { x: 10, y: -10 } },             // the target seat-1 edge (skipped, not banked off)
+    ] };
+    const r = bankAim({ arena }, 0, 1, { x: 0, y: 0 }, { x: 0, y: -10 });   // shoot from origin, target goal at (0,-10)
+    ok(r !== null, "bankAim finds a wall bank to the goal");
+    ok(r && Math.abs(r.bounce.x - 5) < 1e-6 && Math.abs(r.bounce.y - (-5)) < 1e-6, "bank bounce lands on the x=5 wall at (5,-5)");
+    ok(r && r.ax > 0 && r.ay < 0, "bank aim points at the goal's MIRROR (+x,-y) — a bounce back to (0,-10)");
+    // null when no wall can carry the bank (a tiny far wall the aim ray never crosses), and fail-open on junk
+    ok(bankAim({ arena: { edges: [{ owner: -1, walls: [{ a: { x: -20, y: 5 }, b: { x: -19, y: 5 } }] }] } }, 0, 1, { x: 0, y: 0 }, { x: 0, y: -10 }) === null, "bankAim null when no wall bank reaches the goal");
+    let bthrew = false; try { bankAim(null, 0, 1, null, null); bankAim({}, 0, 1, { x: 0, y: 0 }, { x: 0, y: -10 }); } catch (_e) { bthrew = true; }
+    ok(!bthrew, "bankAim fail-open on junk args"); }
+
   if (fails) { console.log("botpolicy.mjs: " + fails + " FAILED"); process.exit(1); }
-  console.log("botpolicy.mjs self-test PASSED — pickTarget(open-mouth smart vs nearest/random), wantPowerShot/wantNudge gated, applyWhiff mistakes, reactWindow lever; deterministic + fail-open.");
+  console.log("botpolicy.mjs self-test PASSED — pickTarget(open-mouth smart vs nearest/random), wantPowerShot/wantNudge gated, applyWhiff mistakes, reactWindow lever, bankAim wall-bounce geometry; deterministic + fail-open.");
 }

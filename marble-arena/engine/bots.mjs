@@ -9,7 +9,7 @@
 // the suites + sweep numbers are unchanged). The new behavior lives entirely behind `profile != null`.
 
 import { resolveDifficulty } from "./difficulty.mjs";
-import { pickTarget, applyWhiff, reactWindow, wantNudge } from "./botpolicy.mjs";
+import { pickTarget, applyWhiff, reactWindow, wantNudge, bankAim } from "./botpolicy.mjs";
 
 function mulberry32(a) { return function () { a |= 0; a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
 
@@ -116,14 +116,23 @@ export function makeBot(seat, opts) {
       const tgt = pickTarget(sim, seat, rng, profile);
       const fallback = (sim.arena.seats[tgt.goalSeat] || sim.arena.seats.find((s) => s.index !== seat) || sim.arena.seats[0]);
       const ap = tgt.aimPoint || fallback.goalCenter;
-      let dx = ap.x - m.x, dy = ap.y - m.y; const L = Math.hypot(dx, dy) || 1; dx /= L; dy /= L;
+      // BANK SHOT (skill-gated): occasionally bounce off a side wall so the marble arrives at the goal from a DIFFERENT vector —
+      // multi-angle incoming is harder for a human to track. Never on a power-shot (that aims at the goalie body); falls back to the
+      // direct aim when no wall bank reaches the goal. A bank needs extra speed to survive the wall restitution.
+      let ux, uy, banked = false;
+      if (!tgt.powerShot && rng() < skill * 0.28) {   // skill-gated: higher tiers bank more (deliberate multi-vector attack)
+        const b = bankAim(sim, seat, tgt.goalSeat, { x: m.x, y: m.y }, ap);
+        if (b) { ux = b.ax; uy = b.ay; banked = true; }
+      }
+      if (ux == null) { const dx = ap.x - m.x, dy = ap.y - m.y, L = Math.hypot(dx, dy) || 1; ux = dx / L; uy = dy / L; }
       const noise = (1 - skill) * 0.5;
-      let a = Math.atan2(dy, dx) + (rng() * 2 - 1) * noise;              // constant per-skill aim jitter …
+      let a = Math.atan2(uy, ux) + (rng() * 2 - 1) * noise;              // constant per-skill aim jitter …
       a = applyWhiff(a, rng, profile);                                   // … plus the occasional LARGE mistake (humanizing)
       // VARIED SPEED: mix slow lobs / controlled mids / fast rips so arrival TIMING varies too (a constant speed is easy to read).
       let powMul;
       const sr = rng();
-      if (sr < 0.2) powMul = 0.58;                           // slow lob — arrives late, changes the defender's timing
+      if (banked) powMul = 0.9 + rng() * 0.1;                // a bank must survive the wall bounce — drive it hard
+      else if (sr < 0.2) powMul = 0.58;                      // slow lob — arrives late, changes the defender's timing
       else if (sr > 0.78) powMul = 0.95 + rng() * 0.05;      // fast rip — full-power drive
       else powMul = 0.70 + skill * 0.18 + rng() * 0.1;       // controlled mid (skill firms it up)
       const power = tgt.powerShot
