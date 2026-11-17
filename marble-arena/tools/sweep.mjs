@@ -397,6 +397,68 @@ if (which === "all" || which === "personas") {
   table(prows, PTC);
 }
 
+// ── SWEEP 12: CHARGE-FX SCALING — the charged stun shot vs ARENA SIZE. arenaScale(N) scales maxFlickPower + maxBallSpeed by f=R/10,
+//    but paddleStunSpeed (30) + chargeBonusPower (12) are FIXED, and friction (k_friction/s) is distance-based (not scaled). So a
+//    bigger arena breaks the charge two ways: (a) the charged shot decays below the fixed threshold over the longer travel → it stuns
+//    only at point-blank range; (b) the now-larger NORMAL flick itself exceeds the fixed threshold → a normal shot STUNS (the "earned
+//    charge" invariant inverts). This measures the effective stun RANGE + the normal-shot inversion, CURRENT (fixed) vs a PROPOSED fix
+//    that scales the threshold + charge bonus by f (so launch 38f vs threshold 30f keeps its margin, and 30f stays above the flick 26f). ──
+if (which === "all" || which === "chargefx") {
+  console.log("\n### CHARGE-FX SCALING — charged-stun range + normal-shot inversion across arena sizes ###");
+  console.log("(flick/charged/stunThr in sim-speed units; stunRange = farthest start-distance a CHARGED shot still stuns a center goalie;");
+  console.log(" normStuns = does a NORMAL max flick stun at point-blank? MUST be 'no' — only a charge may stun. CURRENT breaks both as N grows.)\n");
+
+  // fire ONE shot straight at a parked center goalie from start-distance d (sim units inside the goal line); measure the contact speed
+  // and whether it stuns. The goalie is unsteered → parked at center; the shot is aimed dead-center so it always reaches the paddle.
+  const fireAt = (cfg, d, power) => {
+    const sim = makeSim(cfg, { seed: 7 });
+    const s0 = sim.arena.seats[0], out = s0.edge.goal.outward, ctr = s0.goalCenter;
+    const m = sim.marbles.find((x) => x.owner === 1 && x.state === 0) || sim.marbles.find((x) => x.owner !== 0 && x.state === 0);
+    if (!m) return { stunned: false, contact: 0, reached: false };
+    m.state = 1; m.settled = false; m.x = ctr.x - out.x * d; m.y = ctr.y - out.y * d; m.vx = out.x * power; m.vy = out.y * power;
+    let stunned = false, contact = 0, reached = false, prev = power;
+    for (let f = 0; f < 300 && !reached; f++) {
+      prev = Math.hypot(m.vx, m.vy);
+      for (const e of sim.step(16.7)) {
+        if (e.type === "stun" && e.seat === 0) { stunned = true; reached = true; contact = prev; }
+        else if (e.type === "paddle" && e.seat === 0 && e.id === m.id) { reached = true; contact = prev; }
+        else if (e.type === "capture" && e.id === m.id && e.to === 0) { reached = true; contact = prev; }
+      }
+    }
+    return { stunned, contact, reached };
+  };
+  const charged = (cfg) => cfg.maxFlickPower + (cfg.chargeBonusPower || 0);
+  const stunRange = (cfg) => {   // farthest d at which a CHARGED shot still stuns (scan outward, keep the last that stuns)
+    let best = 0;
+    for (const d of [2, 3, 4, 5, 6, 7, 8, 10, 12, 14, 16, 18, 20, 24, 28]) {
+      if (d > cfg.radius * 1.8) break;
+      if (fireAt(cfg, d, charged(cfg)).stunned) best = d;
+    }
+    return best;
+  };
+  const normStuns = (cfg) => fireAt(cfg, 3, cfg.maxFlickPower).stunned;   // a NORMAL max flick at point-blank — should NEVER stun
+
+  const mk = (N, scaleFix) => {
+    const sc = arenaScale(N), f = sc.radius / 10;
+    const over = { N, paddle: true, paddleStun: true, flickCooldownMs: 0, timerMs: null, startStock: 6, radius: sc.radius, maxFlickPower: sc.maxFlickPower, maxBallSpeed: sc.maxBallSpeed };
+    if (scaleFix) { over.paddleStunSpeed = 30 * f; over.chargeBonusPower = 12 * f; }   // the PROPOSED fix: scale threshold + bonus with the arena
+    return makeConfig(over);
+  };
+  const rows = [];
+  for (const N of [2, 4, 6, 8, 12]) {
+    const cur = mk(N, false), fix = mk(N, true);
+    const mkRow = (tag, cfg) => ({ name: "N=" + N + " R" + cfg.radius.toFixed(0) + " " + tag, flick: +cfg.maxFlickPower.toFixed(1), charged: +charged(cfg).toFixed(1), thr: +cfg.paddleStunSpeed.toFixed(1), stunR: stunRange(cfg), normStun: normStuns(cfg) ? "YES!" : "no", rangeFrac: +(stunRange(cfg) / cfg.radius).toFixed(2) });
+    rows.push(mkRow("CURRENT", cur));
+    rows.push(mkRow("scaled-fix", fix));
+  }
+  table(rows, [
+    { h: "variant", k: "name", w: 24 }, { h: "flick", k: "flick", w: 6 }, { h: "charged", k: "charged", w: 8 }, { h: "stunThr", k: "thr", w: 8 },
+    { h: "stunRange", k: "stunR", w: 10, int: true }, { h: "R-frac", k: "rangeFrac", w: 7 }, { h: "normStuns?", k: "normStun", w: 11 },
+  ]);
+  console.log("\n(GOAL: stunRange a healthy fraction of R at every size (R-frac steady), and normStuns = 'no' everywhere. CURRENT: stunRange stays ~fixed in");
+  console.log(" absolute units so R-frac COLLAPSES as the arena grows, and normStuns flips to 'YES!' once the scaled flick passes the fixed threshold.)");
+}
+
 // ── SWEEP 5: PLAYER-COUNT SCALING — N=2..24, health + captures + a wall-clock PERF proxy (seeded random tables) ──
 if (which === "all" || which === "scale") {
   console.log("\n### PLAYER-COUNT SCALING — random tables, " + FRAMES + " frames, flatbay ###");

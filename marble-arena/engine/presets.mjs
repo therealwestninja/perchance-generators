@@ -92,7 +92,13 @@ export function arenaScale(N, over) {
   const gwf = o.goalWidthFrac == null ? 0.46 : o.goalWidthFrac;
   const R = Math.max(o.radius || 10, 5.2 / (2 * gwf * Math.sin(Math.PI / Math.max(2, N))));
   const f = R / 10;
-  return { radius: R, maxFlickPower: 26 * f, maxBallSpeed: 60 * f };
+  // Everything speed-like scales with the arena so a bigger table plays the same. maxFlickPower + maxBallSpeed already did; the CHARGE
+  // must too, or it breaks in big arenas: a FIXED paddleStunSpeed(30) falls below the scaled flick (a NORMAL shot then stuns — the
+  // "earned charge" invariant inverts), and the charge's margin over the threshold drifts. Scaling BOTH the threshold and the charge
+  // bonus by f keeps launch(38f) vs threshold(30f) proportional → the charged stun stays a ~0.65–0.70·R earned shot at EVERY size,
+  // a normal shot never stuns, and friction (absolute) decays a proportionally-faster ball over a proportionally-longer arena the same
+  // (SWEEP 12 `chargefx`). f=1 at small N (R=10) → the DEFAULTS (30 / 12) → byte-identical. (Base values mirror config DEFAULTS.)
+  return { radius: R, maxFlickPower: 26 * f, maxBallSpeed: 60 * f, paddleStunSpeed: 30 * f, chargeBonusPower: 12 * f };
 }
 
 // A match on ANY supported N with a SEEDED random-but-fair table (the replayability ask: the end user can't edit layouts,
@@ -181,6 +187,11 @@ if (typeof process !== "undefined" && process.argv?.[1]?.replace(/\\/g, "/").end
   const a8 = arenaScale(8); ok(a8.radius > 13 && a8.radius < 16 && a8.maxFlickPower > 26 && a8.maxBallSpeed > 60, "arenaScale grows R + flick power + speed clamp at N=8");
   ok(arenaScale(24).radius > 40 && arenaScale(24).radius > arenaScale(12).radius, "arenaScale keeps scaling up to 24 players");
   ok(arenaScale(8, { radius: 30 }).radius === 30, "arenaScale respects an explicit radius floor");
+  // CHARGE scales with the arena: the stun threshold + charge bonus scale by f too, so a NORMAL flick never clears the threshold at any
+  // size (only a charge does) and the charge keeps its margin. f=1 at small N → the DEFAULTS (30/12) exactly → byte-identical.
+  ok(arenaScale(2).paddleStunSpeed === 30 && arenaScale(2).chargeBonusPower === 12, "arenaScale: small-N charge values = DEFAULTS (byte-identical)");
+  { const a = arenaScale(8); ok(a.paddleStunSpeed > a.maxFlickPower && a.paddleStunSpeed > 30 && a.chargeBonusPower > 12, "arenaScale N=8: stun threshold scales ABOVE the scaled flick (a normal shot can't stun) + charge bonus grows"); }
+  { const a = arenaScale(12), charged = a.maxFlickPower + a.chargeBonusPower; ok(charged > a.paddleStunSpeed * 1.2, "arenaScale N=12: a CHARGED shot keeps its proportional margin over the scaled threshold"); }
   // randomMatch auto-scales: an 8-player table is bigger than a 4-player one
   ok(randomMatch({ N: 8, seed: 1 }).radius > randomMatch({ N: 4, seed: 1 }).radius, "randomMatch auto-scales radius with N");
   const rm = randomMatch({ N: 6, seed: 7 });
