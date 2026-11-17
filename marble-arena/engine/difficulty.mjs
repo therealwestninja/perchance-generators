@@ -59,6 +59,10 @@ export function resolveDifficulty(spec) {
       nudge:     clamp01(ab.nudge,     N.abilities.nudge),
     },
     speedMul:    clampMul(g("speedMul"), N.speedMul, 0.5, 2),  // sane paddle-speed range; Ace's 1.15 sits inside it
+    // Penguin Wars character STAT ASYMMETRY (move ↔ roll ↔ recover). Default 1 ⇒ byte-identical; only hidden characters override.
+    rollMul:     clampMul(g("rollMul"),  1, 0.5, 1.1),         // the bot's NORMAL-roll flick-power scale (rat rolls slow, bruiser firm). Capped at
+                                                               //   1.1 so a rolled shot can NEVER reach paddleStunSpeed (26·1.1·~1.0 < 30) — only a charge stuns.
+    recover:     clampMul(g("recover"),  1, 0.3, 1.5),         // this goalie's stun-DURATION scale (cow recovers fast <1; sluggish >1). Applied per-seat in sim.
     stationary:  !!g("stationary"),
     defendOnly:  !!g("defendOnly"),
     abilitiesOn: (over && over.abilitiesOn != null) ? !!over.abilitiesOn
@@ -70,9 +74,10 @@ export function resolveDifficulty(spec) {
 // ── guarded self-test — `node engine/difficulty.mjs` ──
 if (typeof process !== "undefined" && process.argv?.[1]?.replace(/\\/g, "/").endsWith("engine/difficulty.mjs")) {
   let fails = 0; const ok = (c, m) => { if (!c) { fails++; console.log("  FAIL: " + m); } return !!c; };
-  const FIELDS = ["skill", "aggression", "reactMul", "wanderMul", "whiff", "speedMul", "stationary", "defendOnly", "abilitiesOn", "name"];
+  const FIELDS = ["skill", "aggression", "reactMul", "wanderMul", "whiff", "speedMul", "rollMul", "recover", "stationary", "defendOnly", "abilitiesOn", "name"];
   const inRange = (p) => p.skill >= 0 && p.skill <= 1 && p.aggression >= 0 && p.aggression <= 1 && p.whiff >= 0 && p.whiff <= 1 &&
     p.reactMul >= 0 && p.reactMul <= 4 && p.wanderMul >= 0 && p.wanderMul <= 8 && p.speedMul >= 0.5 && p.speedMul <= 2 &&
+    p.rollMul >= 0.5 && p.rollMul <= 1.1 && p.recover >= 0.3 && p.recover <= 1.5 &&
     p.abilities.powerShot >= 0 && p.abilities.powerShot <= 1 && p.abilities.nudge >= 0 && p.abilities.nudge <= 1;
 
   // every named tier resolves with all fields present + in range, and abilities carries both keys.
@@ -105,6 +110,11 @@ if (typeof process !== "undefined" && process.argv?.[1]?.replace(/\\/g, "/").end
   ok(resolveDifficulty({ skill: -3 }).skill === 0, "clamp: skill -3 → 0");
   ok(resolveDifficulty({ speedMul: 99 }).speedMul === 2, "clamp: speedMul 99 → 2");
   ok(resolveDifficulty({ abilities: { nudge: 2 } }).abilities.nudge === 1, "clamp: nudge 2 → 1");
+  // STAT ASYMMETRY: rollMul + recover default to 1 (byte-identical), clamp to safe ranges, and merge from a partial/character `over`.
+  ok(resolveDifficulty("normal").rollMul === 1 && resolveDifficulty("normal").recover === 1, "default rollMul + recover = 1 (byte-identical base)");
+  ok(resolveDifficulty({ rollMul: 2 }).rollMul === 1.1, "clamp: rollMul 2 → 1.1 (a rolled shot can't reach the stun threshold)");
+  ok(resolveDifficulty({ rollMul: 0.1 }).rollMul === 0.5 && resolveDifficulty({ recover: 0.1 }).recover === 0.3 && resolveDifficulty({ recover: 9 }).recover === 1.5, "clamp: rollMul/recover floor + ceil");
+  ok(resolveDifficulty({ rollMul: 0.8, recover: 0.6 }).rollMul === 0.8 && resolveDifficulty({ rollMul: 0.8, recover: 0.6 }).recover === 0.6, "partial: rollMul + recover pass through the merge");
 
   // unknown name, null, undefined → normal; never throws; always a fresh object.
   ok(resolveDifficulty("bogus").name === "normal", "unknown name → normal");

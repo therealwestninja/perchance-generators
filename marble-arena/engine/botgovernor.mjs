@@ -122,10 +122,11 @@ export const CHARACTERS = {
   // owner's Penguin-Wars archetypes. `feint` = chance a wound-up stun shot CANCELS into a normal roll (bait the block).
   mouse:  { tier: "hard",   over: {},                 weights: { hoard: 0.5, alphaStrike: 0.45, dump: 0.15 }, feint: 0.08 },  // hoard → slow-roll → alpha-strike → dump (commits)
   bunny:  { tier: "normal", over: {},                 weights: { alphaStrike: 0.3, baseline: 0.15 },          feint: 0.5 },   // opportunist: strike when open, else FEINT
-  // stat-asymmetry animals (move = speedMul; a "tank"/"blitz"/"bruiser" flavour via tier + weights + stat overrides)
-  bear:   { tier: "hard",   over: { speedMul: 0.95 }, weights: { alphaStrike: 0.6 },                          feint: 0.05 },  // bruiser: slow goalie, loves the charge
-  rat:    { tier: "normal", over: { speedMul: 1.2 },  weights: { defend: 0.55 },                              feint: 0.2 },   // blitz goalie, timid+tricky attacker
-  cow:    { tier: "normal", over: { speedMul: 0.85 }, weights: { defend: 0.3 },                               feint: 0.1 },   // slow but stubborn defender
+  // stat-asymmetry animals (Penguin Wars: move ↔ roll ↔ stun-recovery trade off). speedMul = paddle move-speed, rollMul = normal-roll
+  // flick-power scale, recover = this goalie's stun-DURATION scale (<1 shrugs off stuns faster). The charge/power-shot is unscaled.
+  bear:   { tier: "hard",   over: { speedMul: 0.95, rollMul: 1.1 }, weights: { alphaStrike: 0.6 },            feint: 0.05 },  // bruiser: slow goalie, FIRM roll, loves the charge
+  rat:    { tier: "normal", over: { speedMul: 1.2, rollMul: 0.8 },  weights: { defend: 0.55 },                feint: 0.2 },   // blitz goalie that ROLLS SLOW — a wall, weak attacker (Penguin Wars rat)
+  cow:    { tier: "normal", over: { speedMul: 0.85, recover: 0.6 }, weights: { defend: 0.3 },                 feint: 0.1 },   // slow goalie that SHRUGS OFF STUNS fast — charging it barely pays (Penguin Wars cow)
   baseline: { tier: "normal", over: {},               weights: {},                                           feint: 0 },
 };
 export const CHARACTER_NAMES = Object.keys(CHARACTERS);
@@ -195,6 +196,11 @@ if (typeof process !== "undefined" && process.argv?.[1]?.replace(/\\/g, "/").end
   // CHARACTERS resolve to a profile + weights; unknown → baseline; stat override applies.
   { const r = resolveCharacter("mouse"); ok(r.character === "mouse" && r.weights.alphaStrike > 0, "resolveCharacter(mouse): weights biased to alphaStrike");
     ok(resolveCharacter("rat").profile.speedMul > 1, "resolveCharacter(rat): speedMul stat override applied (fast goalie)");
+    // Penguin Wars stat asymmetry flows through resolveDifficulty: rat rolls SLOW, cow RECOVERS fast, bear rolls FIRM; baseline = 1/1.
+    ok(resolveCharacter("rat").profile.rollMul < 1, "resolveCharacter(rat): rollMul < 1 (rolls slow — a wall, weak attacker)");
+    ok(resolveCharacter("cow").profile.recover < 1, "resolveCharacter(cow): recover < 1 (shrugs off stuns faster)");
+    ok(resolveCharacter("bear").profile.rollMul > 1, "resolveCharacter(bear): rollMul > 1 (firm bruiser roll)");
+    ok(resolveCharacter("baseline").profile.rollMul === 1 && resolveCharacter("baseline").profile.recover === 1, "resolveCharacter(baseline): roll/recover neutral (1/1)");
     ok(resolveCharacter("bogus").character === "baseline", "resolveCharacter(unknown) → baseline (fail-open)"); }
 
   // fail-open on junk

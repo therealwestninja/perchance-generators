@@ -56,6 +56,8 @@ export function makeSim(cfgIn, opts) {
   const paddleStunUntil = new Array(N).fill(0);   // timeMs until which a struck paddle is knocked out (Penguin Wars stun)
   const paddleStunStart = new Array(N).fill(0);   // when the current knockdown began — keep-down extends the end, capped at start + paddleStunMaxMs
   const paddleStunCount = new Array(N).fill(0);   // # of stuns this episode — drives DIMINISHING RETURNS (each repeat adds less)
+  const stunRecoveryScale = new Array(N).fill(1); // per-seat stun-DURATION multiplier (1 = default → byte-identical; cow < 1 recovers faster)
+  const setStunRecoveryScale = (seat, k) => { if (seat >= 0 && seat < N) stunRecoveryScale[seat] = (Number.isFinite(+k) && +k > 0) ? +k : 1; };
   // CHARGE TELEGRAPH (opt-in; an attacker winding up a charge publishes it here so a DEFENDER bot can read the tell and brace/dodge —
   // the Penguin Wars mind-game, bot-vs-bot). Per attacker seat: {goalSeat, releaseAtMs, lat, real} or null. The LANE (lat) is public
   // (the slingshot visibly points there); whether it's a stun-charge or a feint-roll (`real`) is the hidden bit the defender must READ.
@@ -205,8 +207,8 @@ export function makeSim(cfgIn, opts) {
             // DIMINISHING RETURNS: the k-th extension adds paddleStunMs·falloff^k (1100→605→333→…), so repeats can't stun-LOCK —
             // the goalie recovers sooner and sooner per hit. Hard ceiling at start + paddleStunMaxMs as a final safety.
             const k = paddleStunCount[seat]++;
-            const ext = cfg.paddleStunMs * Math.pow(cfg.paddleStunFalloff, k);
-            paddleStunUntil[seat] = Math.min(paddleStunStart[seat] + cfg.paddleStunMaxMs, paddleStunUntil[seat] + ext);
+            const ext = cfg.paddleStunMs * stunRecoveryScale[seat] * Math.pow(cfg.paddleStunFalloff, k);   // recovery-scaled extension
+            paddleStunUntil[seat] = Math.min(paddleStunStart[seat] + cfg.paddleStunMaxMs * stunRecoveryScale[seat], paddleStunUntil[seat] + ext);
             events.push({ type: "stun", seat, x: m.x, y: m.y, keepdown: true });
           }
         }
@@ -230,7 +232,7 @@ export function makeSim(cfgIn, opts) {
       let dx = ix * Math.cos(th) - iy * Math.sin(th), dy = ix * Math.sin(th) + iy * Math.cos(th);
       const sp = Math.hypot(m.vx, m.vy) || cfg.maxFlickPower * 0.4; // preserve speed
       // a hard enough hit KNOCKS OUT this goalie for a beat (Penguin Wars) — this shot still deflects; follow-ups get through
-      if (cfg.paddleStun && sp >= cfg.paddleStunSpeed) { paddleStunStart[seat] = timeMs; paddleStunCount[seat] = 1; paddleStunUntil[seat] = timeMs + cfg.paddleStunMs; events.push({ type: "stun", seat, x: m.x, y: m.y }); }
+      if (cfg.paddleStun && sp >= cfg.paddleStunSpeed) { paddleStunStart[seat] = timeMs; paddleStunCount[seat] = 1; paddleStunUntil[seat] = timeMs + cfg.paddleStunMs * stunRecoveryScale[seat]; events.push({ type: "stun", seat, x: m.x, y: m.y }); }
       m.vx = dx * sp + seg.tang.x * seg.vel * cfg.paddleImpart;
       m.vy = dy * sp + seg.tang.y * seg.vel * cfg.paddleImpart;
       // the goalie scrapes english onto the ball: a moving paddle imparts spin (opt-in, clamped)
@@ -599,7 +601,7 @@ export function makeSim(cfgIn, opts) {
     };
   }
 
-  const api = { cfg, arena, seed, step, flick, counts, groupCounts, snapshot, byId, timeLeftMs, setPaddleInput, setPaddleTarget, setPaddleSpeedScale, worldToPaddlePos, paddleState, paddleSeg, setFlipper, flipperSeg, nudge,
+  const api = { cfg, arena, seed, step, flick, counts, groupCounts, snapshot, byId, timeLeftMs, setPaddleInput, setPaddleTarget, setPaddleSpeedScale, setStunRecoveryScale, worldToPaddlePos, paddleState, paddleSeg, setFlipper, flipperSeg, nudge,
     groupOf: (s) => groups[s], activeGroups: () => activeGroups.slice(), isClosed: (s) => closedSet.has(s),
     isStunned: (s) => isStunned(s), isTilted: (s) => isTilted(s),   // goalie-down state (a bot capitalizes a stun by scoring through it)
     setCharge, chargeAt, charges: () => chargeTel.slice(),          // charge telegraph: attacker publishes, defender reads, render shows the tell
@@ -818,6 +820,20 @@ if (typeof process !== "undefined" && process.argv?.[1]?.replace(/\\/g, "/").end
   ok(kON.ms <= 3000 + 120, "keep-down total is capped at paddleStunMaxMs (" + kON.ms.toFixed(0) + "ms ≤ ~3300)");
   ok(kON.ms < 2900, "DIMINISHING RETURNS self-bounds the stun BELOW the hard cap (" + kON.ms.toFixed(0) + "ms) — can't stun-lock");
   ok(kOFF.ms < 1200, "keep-down OFF (default): stun lasts ~paddleStunMs regardless of re-hits (byte-identical)");
+
+  // ── per-seat STUN-RECOVERY scale (Penguin Wars character asymmetry): a recover<1 goalie stays stunned proportionally LESS time ──
+  const stunMs = (recover) => {
+    const s = makeSim({ N: 4, startStock: 2, radius: 10, paddle: true, paddleStun: true, paddleStunSpeed: 30, paddleStunMs: 1000, flickCooldownMs: 0, k_friction: 0 }, { seed: 41 });
+    if (recover !== 1) s.setStunRecoveryScale(0, recover);
+    const s0 = s.arena.seats[0], out = s0.edge.goal.outward, ctr = s0.goalCenter; const m = s.marbles.find((x) => x.owner === 1);
+    m.state = 1; m.settled = false; m.x = ctr.x - out.x * 2.0; m.y = ctr.y - out.y * 2.0; m.vx = out.x * 35; m.vy = out.y * 35;   // one charged hit
+    let frames = 0; for (let i = 0; i < 150; i++) { s.step(16.7); if (s.isStunned(0)) frames++; }
+    return frames * 16.7;
+  };
+  const rFull = stunMs(1), rFast = stunMs(0.5);
+  ok(rFull > 900 && rFull < 1100, "stun-recovery default(1): a charged hit stuns ~paddleStunMs (" + rFull.toFixed(0) + "ms) — byte-identical");
+  ok(rFast < rFull * 0.65, "stun-recovery 0.5: the goalie recovers in roughly HALF the time (" + rFast.toFixed(0) + "ms < " + rFull.toFixed(0) + "ms) — the cow shrugs off stuns");
+  { let threw = false; try { const s = makeSim({ N: 2, paddle: true, paddleStun: true }, { seed: 1 }); s.setStunRecoveryScale(0, NaN); s.setStunRecoveryScale(99, 0.5); s.setStunRecoveryScale(0, -1); } catch (_e) { threw = true; } ok(!threw, "setStunRecoveryScale is junk-safe (NaN/out-of-range/negative → no-op or clamp, never throws)"); }
 
   // ── pinball bumper (data-driven obstacle) ──
   const sb = makeSim({ N: 4, startStock: 1, radius: 10, k_friction: 0.02, obstacles: [{ type: "bumper", x: 3, y: 0, r: 0.8, kick: 8 }] }, { seed: 7 });

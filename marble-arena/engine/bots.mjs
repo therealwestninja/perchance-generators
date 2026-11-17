@@ -165,7 +165,7 @@ export function makeBot(seat, opts) {
     // Ungoverned → eff = profile (byte-identical). The governor adds no rng, so determinism holds per seed.
     eff = governor ? applyOverlay(profile, (governor.update(sim, seat), governor.overlay())) : profile;
     // Ace speed-edge: push the per-seat paddle-speed multiplier to the sim once (no-op unless the seam exists AND speedMul≠1).
-    if (profile && !speedPushed && profile.speedMul !== 1 && sim.setPaddleSpeedScale) { sim.setPaddleSpeedScale(seat, profile.speedMul); speedPushed = true; }
+    if (profile && !speedPushed && sim.setPaddleSpeedScale) { if (profile.speedMul !== 1) sim.setPaddleSpeedScale(seat, profile.speedMul); if (profile.recover !== 1 && sim.setStunRecoveryScale) sim.setStunRecoveryScale(seat, profile.recover); speedPushed = true; }
     defend(sim);   // the goalie keeps defending even mid-wind-up
     // CHARGE WIND-UP (governed): while winding up a stun shot the bot is COMMITTED — it defends but starts no other flick, then fires
     // on release. The wind-up is a telegraphed tell; a FEINT cancels it into a normal roll. (Ungoverned bots keep the instant shot.)
@@ -234,7 +234,7 @@ export function makeBot(seat, opts) {
       if (eff && eff._powerFull && !banked) powMul = 1.0;    // DUMP strategy: drive every shot flat-out (speed over cunning)
       const power = tgt.powerShot
         ? sim.cfg.maxFlickPower + (sim.cfg.chargeBonusPower || 0)        // CHARGED stun shot: exceeds maxFlickPower to clear paddleStunSpeed (a normal shot no longer stuns)
-        : sim.cfg.maxFlickPower * powMul;
+        : sim.cfg.maxFlickPower * powMul * (eff && eff.rollMul != null ? eff.rollMul : 1);   // ROLL-SPEED stat: rat rolls slow, bruiser firm (charge unscaled; rollMul≤1.1 stays < stun threshold)
       return sim.flick(seat, m.id, Math.cos(a) * power, Math.sin(a) * power);
     }
 
@@ -489,6 +489,30 @@ if (typeof process !== "undefined" && process.argv?.[1]?.replace(/\\/g, "/").end
     const sReal = stunsIn(0), sFeint = stunsIn(1);
     ok(sReal >= sFeint, "charge economy: an all-REAL charger lands ≥ the stuns of an all-FEINT charger (" + sReal + " ≥ " + sFeint + ") — feints trade the stun for the bait");
     ok(sFeint === 0, "an all-FEINT attacker lands ZERO stuns (every charge is a bait roll) — the feint is now a real alternative, not dead weight"); }
+
+  // ── PENGUIN WARS STAT ASYMMETRY (roll-speed + stun-recovery) — PROVE THE WIRE ──
+  { // rollMul scales the NORMAL roll's launch power down; even a firm bruiser roll stays BELOW the stun threshold (only a charge stuns).
+    const peakRoll = (rollMul) => {
+      const sim = makeSim({ N: 2, startStock: 24, radius: 11, paddle: true, paddleStun: true, flickCooldownMs: 0, timerMs: 60000 }, { seed: 5 });
+      const prof = resolveDifficulty({ skill: 0.95, aggression: 1, abilitiesOn: false, abilities: { powerShot: 0, nudge: 0 }, rollMul });
+      const b = makeBot(0, { seat: 0, seed: 5, profile: prof });
+      let peak = 0; const real = sim.flick.bind(sim); sim.flick = (s, id, ix, iy) => { if (s === 0) { const mag = Math.hypot(ix, iy); if (mag > peak) peak = mag; } return real(s, id, ix, iy); };
+      for (let f = 0; f < 500; f++) { b.tick(sim); sim.step(16.7); }
+      return peak;
+    };
+    const pFull = peakRoll(1), pSlow = peakRoll(0.6), pFirm = peakRoll(1.1);
+    ok(pFull > 23, "rollMul 1: a normal roll peaks near maxFlickPower (" + pFull.toFixed(1) + ") — byte-identical");
+    ok(pSlow < pFull * 0.75, "rollMul 0.6: the normal roll is SCALED DOWN (peak " + pSlow.toFixed(1) + " < " + pFull.toFixed(1) + ") — the rat rolls slow");
+    ok(pFirm < 30, "rollMul 1.1 (firm bruiser roll) stays BELOW the stun threshold (" + pFirm.toFixed(1) + " < 30) — only a charge stuns"); }
+  { // a character's recover stat is pushed to the sim per-seat on tick; a neutral (recover=1) profile pushes nothing (byte-identical).
+    const pushes = []; const sim = makeSim({ N: 2, radius: 11, paddle: true, paddleStun: true, flickCooldownMs: 200 }, { seed: 7 });
+    const realR = sim.setStunRecoveryScale.bind(sim); sim.setStunRecoveryScale = (s, k) => { pushes.push([s, k]); return realR(s, k); };
+    makeBot(0, { seat: 0, seed: 7, character: "cow" }).tick(sim);   // cow: recover 0.6
+    ok(pushes.some(([s, k]) => s === 0 && Math.abs(k - 0.6) < 1e-9), "the cow pushes its recover(0.6) to the sim via setStunRecoveryScale on tick (wired)");
+    const pushes2 = []; const sim2 = makeSim({ N: 2, radius: 11, paddle: true, paddleStun: true, flickCooldownMs: 200 }, { seed: 7 });
+    sim2.setStunRecoveryScale = (s, k) => { pushes2.push([s, k]); };
+    makeBot(0, { seat: 0, seed: 7, profile: resolveDifficulty("hard") }).tick(sim2);
+    ok(pushes2.length === 0, "a recover=1 profile pushes NO stun-recovery scale (null control, byte-identical)"); }
 
   if (fails) { console.log("bots.mjs: " + fails + " FAILED"); process.exit(1); }
   console.log("bots.mjs self-test PASSED — legacy byte-identical + difficulty profiles wired (goalie reposition, power-shot stun w/ null control, Ace speed, training no-flick, determinism, mixed roster, ladder regression) + GOVERNOR/hidden-characters (on-the-fly strategy switch, readable character, deterministic).");
