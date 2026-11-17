@@ -15,6 +15,7 @@ const SUITES = [
   "engine/difficulty.mjs",
   "engine/botpolicy.mjs",
   "engine/botgovernor.mjs",
+  "engine/matchpacer.mjs",
   "engine/bots.mjs",
   "engine/presets.mjs",
   "engine/procgen.mjs",

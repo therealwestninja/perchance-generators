@@ -11,6 +11,7 @@
 import { resolveDifficulty } from "./difficulty.mjs";
 import { pickTarget, applyWhiff, reactWindow, wantNudge, bankAim } from "./botpolicy.mjs";
 import { makeGovernor, applyOverlay, resolveCharacter, CHARACTER_NAMES } from "./botgovernor.mjs";
+import { makeMatchPacer } from "./matchpacer.mjs";
 
 function mulberry32(a) { return function () { a |= 0; a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
 
@@ -30,6 +31,7 @@ export function makeBot(seat, opts) {
   const legacyAgg = (o.aggression == null ? 0.9 : o.aggression);                      // only used on the legacy (no-profile) path
   let eff = profile;                                     // EFFECTIVE profile THIS tick (governor overlay applied); = profile when ungoverned
   let speedPushed = false;                               // Ace speedMul is pushed to the sim once (idempotent)
+  const pacer = o.pacer || null;                         // optional SHARED match-pacer (rubber-band): eases aggression within the tier (null → off → byte-identical)
 
   let wander = 0, wanderN = 0;
   let feedPhase = 0, feedUntil = 0;   // VARIED FEED: tempo phase (0 normal / 1 burst / 2 brief hold) + when it expires (ms)
@@ -191,6 +193,9 @@ export function makeBot(seat, opts) {
     }
     if (!sim.canFlick(seat)) return false;
     if (!(profile && feedPhase === 1) && rng() > (eff ? eff.aggression : legacyAgg)) return false;   // a BURST bypasses the per-frame aggression roll
+    // MATCH-PACER (opt-in rubber-band): a BREATHER-SKIP that directly eases the flick RATE toward a floor when the tracked seat is being
+    // blown out, back to full when even. The extra roll fires ONLY when a pacer is present, so the rng stream is byte-identical when off.
+    if (pacer && rng() >= pacer.ease(0.5)) return false;
     const mine = sim.marbles.filter((m) => m.owner === seat && (m.state === 0 || (m.state === 1 && m.settled)));
     if (!mine.length) return false;
     // prefer a stock marble at the launch zone; fall back to any flickable
@@ -267,14 +272,21 @@ export function makeBots(sim, opts) {
   // deterministic per-seat character pick for `governed` (from the match seed) — hidden from the player, stable for replay.
   const roster = CHARACTER_NAMES.filter((n) => n !== "baseline");
   const pickChar = (seat) => roster[Math.abs(((seat + 1) * 2654435761 ^ (o.seed >>> 0)) >>> 0) % roster.length];
+  // MATCH-PACER (opt-in `pace`): ONE shared rubber-band all bots read, keyed to the tracked seat's plight (the human, else the first
+  // human in a set, else seat 0). Advanced ONCE per frame in tick(). null → off → byte-identical. The bots only EASE (never beat tier).
+  const pacer = o.pace ? makeMatchPacer(typeof o.pace === "object" ? o.pace : {}) : null;
+  const paceSeat = human >= 0 ? human : (o.humans && o.humans.length ? o.humans[0] : 0);
+  let lastPaceMs = -1;
   const bots = [];
   for (const s of sim.arena.seats) if (!humans.has(s.index)) {
     const sk = typeof o.skillOf === "function" ? o.skillOf(s.index) : o.skill;
     const diff = typeof o.difficultyOf === "function" ? o.difficultyOf(s.index) : o.difficulty;   // per-seat difficulty (mixed rosters)
     const ch = typeof o.characterOf === "function" ? o.characterOf(s.index) : (o.character != null ? o.character : (o.governed ? pickChar(s.index) : null));
-    bots.push(makeBot(s.index, { seed: o.seed, skill: sk, aggression: o.aggression, rng: o.rng, difficulty: diff, profile: o.profile, character: ch, weights: o.weights, governor: o.governor, feint: o.feint }));
+    bots.push(makeBot(s.index, { seed: o.seed, skill: sk, aggression: o.aggression, rng: o.rng, difficulty: diff, profile: o.profile, character: ch, weights: o.weights, governor: o.governor, feint: o.feint, pacer }));
   }
-  return { bots, tick(sim2) { let any = false; for (const b of bots) any = b.tick(sim2) || any; return any; } };
+  return { bots, pacer, tick(sim2) {
+    if (pacer) { const now = sim2.timeMs; const dt = lastPaceMs < 0 ? 1 / 60 : Math.max(0, (now - lastPaceMs) / 1000); lastPaceMs = now; pacer.observe(sim2, paceSeat, dt); }   // advance the shared rubber-band once, before the bots read it
+    let any = false; for (const b of bots) any = b.tick(sim2) || any; return any; } };
 }
 
 // ── guarded self-test — `node engine/bots.mjs` ──
@@ -513,6 +525,23 @@ if (typeof process !== "undefined" && process.argv?.[1]?.replace(/\\/g, "/").end
     sim2.setStunRecoveryScale = (s, k) => { pushes2.push([s, k]); };
     makeBot(0, { seat: 0, seed: 7, profile: resolveDifficulty("hard") }).tick(sim2);
     ok(pushes2.length === 0, "a recover=1 profile pushes NO stun-recovery scale (null control, byte-identical)"); }
+
+  // ── MATCH-PACER (opt-in rubber-band) — PROVE THE WIRE: a buried "human" seat eases the bots (a breather → fewer flicks); off = identical ──
+  { const flicks = (pace) => {
+      const sim = makeSim({ N: 4, startStock: 12, radius: 10, paddle: true, flickCooldownMs: 0, timerMs: 120000 }, { seed: 9 });
+      const take = { 1: 5, 2: 5, 3: 5 }; for (const m of sim.marbles) { if (take[m.owner] > 0) { take[m.owner]--; m.owner = 0; } }   // BURY seat 0: pull 5 from EACH opponent (seat0≈27, others≈7 — losing badly, none emptied)
+      const ai = makeBots(sim, { seed: 9, human: 0, difficulty: "hard", pace });
+      let n = 0; const real = sim.flick.bind(sim); sim.flick = (s, id, ix, iy) => { n++; return real(s, id, ix, iy); };
+      for (let f = 0; f < 400; f++) { ai.tick(sim); sim.step(16.7); }                                             // fixed window, no early-win confound (startStock 12 → nobody empties)
+      return n;
+    };
+    const paced = flicks(true), raw = flicks(false);
+    ok(paced < raw, "pacer BREATHER: a buried human eases the bots → FEWER flicks than unpaced (" + paced + " < " + raw + ")");
+    ok(flicks(true) === paced, "paced bot match is DETERMINISTIC (the pacer adds no rng)");
+    // null control: with the match EVEN (no burial), the pacer barely eases — flick counts stay close to unpaced (not a blowout breather).
+    const evenP = (() => { const sim = makeSim({ N: 4, startStock: 12, radius: 10, paddle: true, flickCooldownMs: 0, timerMs: 120000 }, { seed: 9 }); const ai = makeBots(sim, { seed: 9, human: 0, difficulty: "hard", pace: true }); let n = 0; const r = sim.flick.bind(sim); sim.flick = (s, id, ix, iy) => { n++; return r(s, id, ix, iy); }; for (let f = 0; f < 400; f++) { ai.tick(sim); sim.step(16.7); } return n; })();
+    const evenR = (() => { const sim = makeSim({ N: 4, startStock: 12, radius: 10, paddle: true, flickCooldownMs: 0, timerMs: 120000 }, { seed: 9 }); const ai = makeBots(sim, { seed: 9, human: 0, difficulty: "hard" }); let n = 0; const r = sim.flick.bind(sim); sim.flick = (s, id, ix, iy) => { n++; return r(s, id, ix, iy); }; for (let f = 0; f < 400; f++) { ai.tick(sim); sim.step(16.7); } return n; })();
+    ok(evenP >= evenR * 0.8, "null control: an EVEN match barely eases (paced " + evenP + " ≈ unpaced " + evenR + ") — the breather is blowout-specific, not a flat nerf"); }
 
   if (fails) { console.log("bots.mjs: " + fails + " FAILED"); process.exit(1); }
   console.log("bots.mjs self-test PASSED — legacy byte-identical + difficulty profiles wired (goalie reposition, power-shot stun w/ null control, Ace speed, training no-flick, determinism, mixed roster, ladder regression) + GOVERNOR/hidden-characters (on-the-fly strategy switch, readable character, deterministic).");
