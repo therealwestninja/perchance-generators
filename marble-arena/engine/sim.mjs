@@ -54,6 +54,8 @@ export function makeSim(cfgIn, opts) {
   const paddleTarget = new Array(N).fill(null);   // when set, the paddle steers toward this tangential pos (touch "point to move")
   const paddleSpeedScale = new Array(N).fill(1);  // per-seat paddle max-speed multiplier (1 = default → byte-identical; Ace bot sets >1)
   const paddleStunUntil = new Array(N).fill(0);   // timeMs until which a struck paddle is knocked out (Penguin Wars stun)
+  const paddleStunStart = new Array(N).fill(0);   // when the current knockdown began — keep-down extends the end, capped at start + paddleStunMaxMs
+  const paddleStunCount = new Array(N).fill(0);   // # of stuns this episode — drives DIMINISHING RETURNS (each repeat adds less)
   const isStunned = (seat) => cfg.paddleStun && timeMs < paddleStunUntil[seat];
   const paddleHalfLen = () => cfg.paddleHalfLenFrac * (cfg.goalWidthFrac * arena.seats[0].edge.length);
   const paddleRange = () => cfg.paddleRangeFrac * (cfg.goalWidthFrac * arena.seats[0].edge.length);
@@ -185,7 +187,23 @@ export function makeSim(cfgIn, opts) {
   function paddleCollide(m) {
     for (let seat = 0; seat < N; seat++) {
       if (closedSet.has(seat)) continue;                              // closed seats have no paddle (their goal is a wall)
-      if (isStunned(seat) || isTilted(seat)) continue;                // a knocked-out OR tilted goalie can't deflect — the ball passes
+      if (isStunned(seat) || isTilted(seat)) {
+        // KEEP-DOWN (Penguin Wars, opt-in cfg.paddleKeepdown): a ball that strikes an ALREADY-stunned goalie keeps it down longer —
+        // EXTEND the stun up to paddleStunMaxMs. The ball still passes (a downed goalie can't deflect); this just rewards a pile-on.
+        if (cfg.paddleKeepdown && isStunned(seat)) {
+          const seg = paddleSeg(seat); const cp = closestOnSeg(m.x, m.y, seg.ax, seg.ay, seg.bx, seg.by);
+          const dist = Math.hypot(m.x - cp.x, m.y - cp.y), sp = Math.hypot(m.vx, m.vy);
+          if (dist < cfg.marbleRadius && sp >= cfg.paddleKeepdownSpeed) {
+            // DIMINISHING RETURNS: the k-th extension adds paddleStunMs·falloff^k (1100→605→333→…), so repeats can't stun-LOCK —
+            // the goalie recovers sooner and sooner per hit. Hard ceiling at start + paddleStunMaxMs as a final safety.
+            const k = paddleStunCount[seat]++;
+            const ext = cfg.paddleStunMs * Math.pow(cfg.paddleStunFalloff, k);
+            paddleStunUntil[seat] = Math.min(paddleStunStart[seat] + cfg.paddleStunMaxMs, paddleStunUntil[seat] + ext);
+            events.push({ type: "stun", seat, x: m.x, y: m.y, keepdown: true });
+          }
+        }
+        continue;                                                     // a knocked-out OR tilted goalie can't deflect — the ball passes
+      }
       const s = arena.seats[seat];
       // only the paddle of a goal the marble is heading OUT through can intercept it
       const vOut = m.vx * s.edge.goal.outward.x + m.vy * s.edge.goal.outward.y;
@@ -204,7 +222,7 @@ export function makeSim(cfgIn, opts) {
       let dx = ix * Math.cos(th) - iy * Math.sin(th), dy = ix * Math.sin(th) + iy * Math.cos(th);
       const sp = Math.hypot(m.vx, m.vy) || cfg.maxFlickPower * 0.4; // preserve speed
       // a hard enough hit KNOCKS OUT this goalie for a beat (Penguin Wars) — this shot still deflects; follow-ups get through
-      if (cfg.paddleStun && sp >= cfg.paddleStunSpeed) { paddleStunUntil[seat] = timeMs + cfg.paddleStunMs; events.push({ type: "stun", seat, x: m.x, y: m.y }); }
+      if (cfg.paddleStun && sp >= cfg.paddleStunSpeed) { paddleStunStart[seat] = timeMs; paddleStunCount[seat] = 1; paddleStunUntil[seat] = timeMs + cfg.paddleStunMs; events.push({ type: "stun", seat, x: m.x, y: m.y }); }
       m.vx = dx * sp + seg.tang.x * seg.vel * cfg.paddleImpart;
       m.vy = dy * sp + seg.tang.y * seg.vel * cfg.paddleImpart;
       // the goalie scrapes english onto the ball: a moving paddle imparts spin (opt-in, clamped)
@@ -399,7 +417,8 @@ export function makeSim(cfgIn, opts) {
       const range = paddleRange();
       for (let seat = 0; seat < N; seat++) {
         if (closedSet.has(seat)) continue;
-        if (isStunned(seat) || isTilted(seat)) { paddleVel[seat] = 0; continue; }   // knocked-out OR tilted goalie is frozen
+        if (isTilted(seat)) { paddleVel[seat] = 0; continue; }   // a TILTED goalie (over-nudge penalty) is frozen; a STUNNED one can
+        // still be MOVED (it just can't deflect) — slide it out of the line of fire to dodge keep-down and recover.
         // a target (touch "point to move here") steers the inertial paddle; else use the raw input axis
         if (paddleTarget[seat] != null) { const err = paddleTarget[seat] - paddlePos[seat]; paddleInput[seat] = Math.max(-1, Math.min(1, err * 1.4)); }
         const inp = Math.max(-1, Math.min(1, paddleInput[seat] || 0));
@@ -752,9 +771,28 @@ if (typeof process !== "undefined" && process.argv?.[1]?.replace(/\\/g, "/").end
   const hard = fireStun(22);
   ok(hard.stunned, "a hard/charged shot (≥ stun speed) KNOCKS OUT the goalie");
   ok(hard.nowStunned, "the struck paddle is flagged stunned in the snapshot");
-  // while stunned the paddle can't move: a steer input has no effect
+  // a stunned goalie can't DEFLECT but is still MOVABLE — a steer input repositions it, so you can slide it out of the line of fire to recover
   { const before = hard.s.paddleState(0).pos; hard.s.setPaddleTarget(0, 3); for (let i = 0; i < 20; i++) hard.s.step(16.7); const during = hard.s.snapshot().stunned[0];
-    ok(during ? Math.abs(hard.s.paddleState(0).pos - before) < 0.2 : true, "a stunned goalie cannot reposition"); }
+    ok(during ? Math.abs(hard.s.paddleState(0).pos - before) > 0.3 : true, "a stunned goalie is MOVABLE (slide it aside to dodge keep-down + recover) — it just can't deflect"); }
+
+  // ── KEEP-DOWN (Penguin Wars "keep them knocked down"): re-hitting a DOWNED goalie extends the stun up to paddleStunMaxMs ──
+  const keepdownMs = (keepdown) => {
+    // stun threshold 30 so the follow-up pelts (speed 18) can ONLY keep a DOWNED goalie down via keep-down — they can't re-stun a
+    // recovered goalie through the normal path. The initial knockdown uses a charged shot (35). Isolates the keep-down mechanic.
+    const s = makeSim({ N: 4, startStock: 24, radius: 10, paddle: true, paddleStun: true, paddleStunSpeed: 30, paddleStunMs: 1000, paddleKeepdown: keepdown, paddleKeepdownSpeed: 12, paddleStunMaxMs: 3000, flickCooldownMs: 0, k_friction: 0 }, { seed: 41 });
+    const s0 = s.arena.seats[0], out = s0.edge.goal.outward, ctr = s0.goalCenter;
+    const launch = (sp) => { const m = s.marbles.find((x) => x.owner === 1 && x.state === 0); if (!m) return; m.state = 1; m.settled = false; m.x = ctr.x - out.x * 2.0; m.y = ctr.y - out.y * 2.0; m.vx = out.x * sp; m.vy = out.y * sp; };
+    launch(35);                                                    // initial knockdown (charged ≥ 30)
+    let stunFrames = 0, ever = false;
+    for (let i = 0; i < 300; i++) { if (i > 0 && i % 16 === 0) launch(18); s.step(16.7); const st = s.snapshot().stunned; if (st && st[0]) { stunFrames++; ever = true; } }
+    return { ever, ms: stunFrames * 16.7 };
+  };
+  const kON = keepdownMs(true), kOFF = keepdownMs(false);
+  ok(kON.ever && kOFF.ever, "keep-down: the initial knockdown lands either way");
+  ok(kON.ms > kOFF.ms + 400, "keep-down ON: pelting a downed goalie EXTENDS the stun (" + kON.ms.toFixed(0) + "ms > " + kOFF.ms.toFixed(0) + "ms)");
+  ok(kON.ms <= 3000 + 120, "keep-down total is capped at paddleStunMaxMs (" + kON.ms.toFixed(0) + "ms ≤ ~3300)");
+  ok(kON.ms < 2900, "DIMINISHING RETURNS self-bounds the stun BELOW the hard cap (" + kON.ms.toFixed(0) + "ms) — can't stun-lock");
+  ok(kOFF.ms < 1200, "keep-down OFF (default): stun lasts ~paddleStunMs regardless of re-hits (byte-identical)");
 
   // ── pinball bumper (data-driven obstacle) ──
   const sb = makeSim({ N: 4, startStock: 1, radius: 10, k_friction: 0.02, obstacles: [{ type: "bumper", x: 3, y: 0, r: 0.8, kick: 8 }] }, { seed: 7 });
@@ -983,5 +1021,5 @@ if (typeof process !== "undefined" && process.argv?.[1]?.replace(/\\/g, "/").end
     ok(count <= 3, "bumper event debounced across overlapping frames (" + count + " in ~200ms, not ~12)"); }
 
   if (fails) { console.log("sim.mjs: " + fails + " FAILED"); process.exit(1); }
-  console.log("sim.mjs self-test PASSED — conservation, capture, win, flick, no-escape, lozenge-containment, determinism, timer, goalie-paddle, closed-seats, win-by-group, rally-accel, stun-on-hit, pinball-bumper, physics pass, pivoting flippers, scoring+banks, nudge/tilt, + sensor furniture (gate/saucer/magnet), event debounce.");
+  console.log("sim.mjs self-test PASSED — conservation, capture, win, flick, no-escape, lozenge-containment, determinism, timer, goalie-paddle, closed-seats, win-by-group, rally-accel, stun-on-hit, pinball-bumper, physics pass, pivoting flippers, scoring+banks, nudge/tilt, keep-down (extend+cap), + sensor furniture (gate/saucer/magnet), event debounce.");
 }

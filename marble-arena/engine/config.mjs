@@ -60,7 +60,14 @@ export const DEFAULTS = Object.freeze({
   paddleStunSpeed: 30,     // min marble speed to stun a paddle. ABOVE maxFlickPower(26) so a NORMAL shot can't stun — only a
                            // CHARGED shot (maxFlickPower + chargeBonusPower = 38) can (Penguin Wars: the stun is an earned charge,
                            // not incidental). Humans charge by holding (src/input.mjs); bots fire a charged power-shot.
-  paddleStunMs: 1100,      // how long a struck paddle stays knocked out
+  paddleStunMs: 1100,      // base duration a struck paddle stays knocked out (the FIRST knockdown of an episode)
+  paddleStunFalloff: 0.55, // DIMINISHING RETURNS: each repeat stun/keep-down in the same episode adds this fraction of the previous
+                           // extension (1100→605→333→…), so a pile-on can't stun-LOCK the goalie — the extensions self-bound (~2.2× base)
+  paddleKeepdown: false,   // KEEP-DOWN (Penguin Wars "keep them knocked down"): re-hitting an ALREADY-stunned goalie EXTENDS the stun
+  paddleKeepdownSpeed: 15, // a re-hit this fast keeps a DOWNED goalie down (lower than the stun threshold — the first knockdown needs
+                           // a charge, but any decent follow-up ball keeps them there) — rewards the alpha-strike (Mouse personality)
+  paddleStunMaxMs: 3300,   // hard safety ceiling on total time-down per episode (diminishing returns usually bounds well under this)
+                           // NOTE: a stunned goalie can't DEFLECT but is still MOVABLE — slide it out of the line of fire to recover.
   chargeFullMs: 600,       // hold time to a full charge (Penguin Wars charge-up throw); builds EXTRA power for a stun-capable attack
   chargeBonusPower: 12,    // extra impulse added at full charge (lets a charged shot exceed maxFlickPower)
   // ── pivoting flippers (opt-in; REPLACES the sliding goalie with two classic pinball flippers per goal that the player FLIPS.

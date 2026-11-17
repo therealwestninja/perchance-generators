@@ -54,6 +54,20 @@ export function makeBot(seat, opts) {
       else if (sim.cfg.paddle && sim.setPaddleTarget) sim.setPaddleTarget(seat, 0);
       return;
     }
+    // DODGE WHILE STUNNED (profile): a stunned goalie can't deflect but is still MOVABLE — slide AWAY from the nearest incoming shot
+    // so it stops getting re-hit (keep-down) and recovers sooner, instead of dumbly steering into the barrage.
+    if (profile && sim.isStunned && sim.isStunned(seat) && sim.cfg.paddle && !sim.cfg.flippers && sim.setPaddleTarget) {
+      const s = sim.arena.seats[seat], out = s.edge.goal.outward, ctr = s.goalCenter, tang = s.edge.goal.dir;
+      let nearLat = null, nearT = Infinity;
+      for (const m of sim.marbles) {
+        if (m.state !== 1) continue;
+        const vOut = m.vx * out.x + m.vy * out.y; if (vOut <= 0.02) continue;
+        const t = ((ctr.x - m.x) * out.x + (ctr.y - m.y) * out.y) / vOut; if (t < 0 || t > nearT || t > 1.0) continue;
+        nearLat = (m.x + m.vx * t - ctr.x) * tang.x + (m.y + m.vy * t - ctr.y) * tang.y; nearT = t;
+      }
+      sim.setPaddleTarget(seat, nearLat == null ? 0 : -Math.sign(nearLat || 1) * 1000);   // flee to the far side (clamped to range)
+      return;
+    }
     if (sim.cfg.flippers && sim.setFlipper) return defendFlippers(sim);
     if (!sim.cfg.paddle || !sim.setPaddleTarget) return;
     const wmul = profile ? profile.wanderMul : 1;                                    // higher wander = sloppier hold (easier bot)
