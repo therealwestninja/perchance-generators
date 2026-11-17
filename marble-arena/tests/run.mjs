@@ -26,6 +26,7 @@ const SUITES = [
   "src/score.mjs",
   "src/flash.mjs",
   "src/chargetell.mjs",
+  "src/fxlab.mjs",
   "vendor/ease.mjs",
   "vendor/juice3d.mjs",
   "vendor/juiceprofile.mjs",

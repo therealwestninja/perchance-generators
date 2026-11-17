@@ -1,0 +1,488 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>Marble Arena — FX Lab</title>
+<style>
+  :root { --bg:#0a0e18; --panel:#121a2e; --panel2:#16203a; --line:#2a3550; --ink:#e9eeff; --mut:#8a98bd; --accent:#4fc3f7; --warn:#ff6b4a; --ok:#54d88a; }
+  * { box-sizing:border-box; }
+  html,body { margin:0; height:100%; background:var(--bg); color:var(--ink); font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif; overflow:hidden; }
+  #tabs { display:flex; gap:6px; padding:8px 10px; background:#0c1222; border-bottom:1px solid var(--line); align-items:center; }
+  #tabs button { background:#1b2440; color:var(--ink); border:1px solid var(--line); border-radius:8px; padding:7px 12px; font-size:13px; font-weight:600; cursor:pointer; }
+  #tabs button.sel { background:var(--accent); color:#06101e; border-color:var(--accent); }
+  #tabs .sp { flex:1; }
+  #tabs .lbl { font-size:12px; color:var(--mut); }
+  #wrap { display:flex; height:calc(100% - 45px); }
+  .col { height:100%; overflow:auto; padding:10px; }
+  #left { width:210px; border-right:1px solid var(--line); background:var(--panel); }
+  #center { flex:1; display:flex; flex-direction:column; min-width:320px; }
+  #right { width:330px; border-left:1px solid var(--line); background:var(--panel); }
+  h3 { font-size:11px; text-transform:uppercase; letter-spacing:1px; color:var(--mut); margin:4px 0 8px; }
+  .evbtn { display:block; width:100%; text-align:left; background:#1b2440; color:var(--ink); border:1px solid var(--line); border-radius:7px; padding:7px 9px; font-size:13px; margin-bottom:5px; cursor:pointer; }
+  .evbtn.sel { background:#24345c; border-color:var(--accent); }
+  .evbtn .dot { float:right; opacity:.55; font-size:11px; }
+  button.act { background:#26304d; color:var(--ink); border:1px solid #3a4870; border-radius:8px; padding:8px 12px; font-size:13px; font-weight:600; cursor:pointer; }
+  button.fire { background:var(--warn); color:#1a0a06; border:none; width:100%; padding:11px; font-size:15px; font-weight:800; border-radius:9px; cursor:pointer; margin-top:6px; }
+  label.f { font-size:11px; color:var(--mut); display:block; margin:10px 0 3px; }
+  input[type=number], input[type=text], select, textarea { width:100%; background:#0e1526; border:1px solid var(--line); color:var(--ink); border-radius:7px; padding:6px 8px; font-size:13px; }
+  textarea { font-family:ui-monospace,Consolas,monospace; font-size:11px; height:120px; resize:vertical; }
+  #glwrap { position:relative; flex:1; min-height:220px; background:#070b14; }
+  #gl { width:100%; height:100%; display:block; }
+  #readout { position:absolute; top:8px; left:8px; background:rgba(8,12,24,.78); border:1px solid var(--line); border-radius:8px; padding:8px 10px; font-family:ui-monospace,Consolas,monospace; font-size:11px; line-height:1.55; color:#cfe0ff; pointer-events:none; }
+  #readout b { color:var(--accent); }
+  #scrub { padding:9px 12px; background:var(--panel2); border-top:1px solid var(--line); }
+  #scrub .ctl { display:flex; align-items:center; gap:7px; }
+  #scrub button { background:#26304d; color:var(--ink); border:1px solid #3a4870; border-radius:7px; padding:6px 9px; font-size:14px; cursor:pointer; min-width:36px; }
+  #frng { flex:1; }
+  #frameLbl { font-family:ui-monospace,monospace; font-size:12px; color:var(--mut); min-width:94px; text-align:right; }
+  .step { border:1px solid var(--line); border-radius:9px; padding:8px; margin-bottom:9px; background:#0f1626; }
+  .step .hd { display:flex; align-items:center; gap:6px; margin-bottom:6px; }
+  .step .hd .nm { font-weight:700; font-size:13px; flex:1; }
+  .step .hd button { background:#24304d; color:var(--ink); border:1px solid var(--line); border-radius:6px; padding:3px 7px; font-size:12px; cursor:pointer; }
+  .knob { display:grid; grid-template-columns:70px 1fr 46px; gap:6px; align-items:center; margin:4px 0; font-size:12px; }
+  .knob .kn { color:var(--mut); overflow:hidden; text-overflow:ellipsis; }
+  .knob input[type=range] { width:100%; }
+  .knob .kv { font-family:ui-monospace,monospace; font-size:11px; text-align:right; color:#cfe0ff; }
+  .row2 { display:flex; gap:7px; }
+  .row2 > * { flex:1; }
+  .mini { font-size:11px; color:var(--mut); }
+  table.ab { width:100%; border-collapse:collapse; font-size:12px; margin-top:6px; }
+  table.ab th, table.ab td { border:1px solid var(--line); padding:4px 6px; text-align:right; }
+  table.ab th:first-child, table.ab td:first-child { text-align:left; color:var(--mut); }
+  table.ab td.pos { color:var(--ok); } table.ab td.neg { color:var(--warn); }
+  .hide { display:none !important; }
+  .sec { border-top:1px solid var(--line); margin-top:12px; padding-top:10px; }
+</style>
+</head>
+<body>
+<div id="tabs">
+  <button id="tabJuice" class="sel">Juice Workshop</button>
+  <button id="tabMarble">Marble-Arena FX</button>
+  <span class="sp"></span>
+  <span class="lbl" id="status">loading…</span>
+</div>
+<div id="wrap">
+  <!-- LEFT: event palette + fire + seed -->
+  <div id="left" class="col">
+    <div id="juiceLeft">
+      <h3>Event</h3>
+      <div id="evlist"></div>
+      <button id="fireBtn" class="fire">▶ FIRE</button>
+      <label class="f">Seed</label>
+      <input id="seed" type="number" value="1234" />
+      <label class="f">Timeline frames</label>
+      <input id="frames" type="number" value="150" min="10" max="600" />
+      <div class="sec">
+        <h3>Event settings</h3>
+        <label class="f"><input type="checkbox" id="evEnabled" style="width:auto" /> enabled</label>
+        <label class="f">Cooldown (s)</label>
+        <input id="evCooldown" type="number" value="0" step="0.01" min="0" max="10" />
+      </div>
+    </div>
+    <div id="marbleLeft" class="hide">
+      <h3>Charge tell</h3>
+      <label class="f">Attacker seat</label>
+      <select id="atkSeat"></select>
+      <label class="f">Target goal</label>
+      <select id="goalSeat"></select>
+      <label class="f">Lateral (lat)</label>
+      <input id="lat" type="range" min="-3" max="3" step="0.1" value="1" />
+      <div class="mini" id="latv">1.0</div>
+      <div class="sec">
+        <h3>Flash demo (flash.mjs)</h3>
+        <button id="flashBtn" class="act">Pulse flash</button>
+        <div class="mini">bumps a hit-flash key; watch the cube glow + pop, then decay.</div>
+      </div>
+    </div>
+  </div>
+  <!-- CENTER: stage + scrubber -->
+  <div id="center">
+    <div id="glwrap">
+      <canvas id="gl"></canvas>
+      <div id="readout">ready</div>
+    </div>
+    <div id="scrub">
+      <div class="ctl">
+        <button id="btnReset" title="reset">⟲</button>
+        <button id="btnBack" title="step back">◀</button>
+        <button id="btnPlay" title="play/pause">▶</button>
+        <button id="btnFwd" title="step forward">▶|</button>
+        <input id="frng" type="range" min="0" max="149" step="1" value="0" />
+        <span id="frameLbl">0 / 150</span>
+      </div>
+    </div>
+  </div>
+  <!-- RIGHT: step stack editor + A/B + load/save -->
+  <div id="right" class="col">
+    <div id="juiceRight">
+      <h3>Step stack — <span id="rightEvent">kill</span></h3>
+      <div id="steps"></div>
+      <div class="row2">
+        <select id="addFx"></select>
+        <button id="addStepBtn" class="act">+ Add</button>
+      </div>
+      <div class="sec">
+        <h3>A / B compare</h3>
+        <div class="row2">
+          <button id="snapA" class="act">Snapshot as A</button>
+          <button id="clearA" class="act">Clear A</button>
+        </div>
+        <div id="abBox" class="mini" style="margin-top:6px">No A captured — snapshot, then edit knobs to diff.</div>
+      </div>
+      <div class="sec">
+        <h3>Profile JSON</h3>
+        <textarea id="json" spellcheck="false"></textarea>
+        <div class="row2" style="margin-top:6px">
+          <button id="loadJson" class="act">Load</button>
+          <button id="saveLocal" class="act">Save</button>
+          <button id="resetProf" class="act">Default</button>
+        </div>
+        <div class="mini" id="saveMsg" style="margin-top:5px"></div>
+      </div>
+    </div>
+    <div id="marbleRight" class="hide">
+      <h3>Marble-Arena FX</h3>
+      <p class="mini">This tab drives the game's OWN render effects on a stub sim — tune the charge wind-up telegraph (chargetell.mjs) and the hit-flash (flash.mjs) outside a live match.</p>
+      <label class="f">Charge time (ms) — wind-up → release</label>
+      <input id="chargeTime" type="range" min="0" max="1100" step="10" value="0" />
+      <div class="mini" id="ctv">0 ms (p=0.00)</div>
+      <div class="row2" style="margin-top:8px">
+        <button id="chPlay" class="act">▶ Play wind-up</button>
+        <button id="chReset" class="act">⟲ Reset</button>
+      </div>
+      <div class="mini sec" id="chInfo"></div>
+    </div>
+  </div>
+</div>
+
+<script type="module">
+import * as THREE from 'https://esm.sh/three@0.180.0';
+import { scrub, measure, abCompare, addStep, removeStep, reorderStep, setKnob, setCooldown, setEnabled, chargeStubSim,
+         JUICE_EVENTS, JUICE_PRIMITIVES, JUICE_PRIMITIVE_NAMES, defaultProfile, sanitizeProfile } from './src/fxlab.mjs';
+import { makeJuice3d } from './vendor/juice3d.mjs';
+import { makeJuicePlayer } from './vendor/juiceprofile.mjs';
+import { makeJuiceStage } from './vendor/juicestage.mjs';
+import { makeChargeTell, chargeProgress } from './src/chargetell.mjs';
+import { makeFlash } from './src/flash.mjs';
+import { buildArena, domeHeight } from './engine/geometry.mjs';
+
+const $ = (id) => document.getElementById(id);
+const LS_KEY = 'marble-fxlab-profile';
+const DT = 1 / 60;
+
+// ── state ──
+let profile = loadProfile();
+let currentEvent = 'kill';
+let seed = 1234;
+let TOTAL = 150;
+let playhead = 0, playing = false;
+let run = null, agg = null;        // cached headless scrub + measure
+let profileA = null;               // A snapshot for compare
+let mode = 'juice';
+
+function loadProfile() {
+  try { const raw = localStorage.getItem(LS_KEY); if (raw) { const p = sanitizeProfile(JSON.parse(raw)); if (p) return p; } } catch (_e) {}
+  return defaultProfile();
+}
+
+// ── three.js live stage (juice workshop) — reuses game.html's renderer/camera idiom ──
+const canvas = $('gl');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: false });
+renderer.setPixelRatio(Math.min(2, (typeof devicePixelRatio !== 'undefined' ? devicePixelRatio : 1)));
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0a0e18);
+scene.fog = new THREE.Fog(0x0a0e18, 18, 48);
+const camera = new THREE.PerspectiveCamera(46, 1, 0.1, 400);
+camera.position.set(0, 4.4, 8.2); camera.lookAt(0, 1, 0);
+scene.add(new THREE.AmbientLight(0x6677aa, 0.75));
+const key = new THREE.DirectionalLight(0xffffff, 1.0); key.position.set(5, 9, 6); scene.add(key);
+const rim = new THREE.DirectionalLight(0x88aaff, 0.4); rim.position.set(-6, 5, -6); scene.add(rim);
+// ground plane
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(60, 60),
+  new THREE.MeshStandardMaterial({ color: 0x141d33, metalness: 0.1, roughness: 0.9 }));
+ground.rotation.x = -Math.PI / 2; scene.add(ground);
+// a faint grid for scale reference
+const grid = new THREE.GridHelper(40, 40, 0x273355, 0x1b2440); grid.position.y = 0.01; scene.add(grid);
+// subject: a marble-like chrome sphere
+const subject = new THREE.Mesh(new THREE.SphereGeometry(0.72, 32, 22),
+  new THREE.MeshStandardMaterial({ color: 0x6f8bd0, metalness: 0.45, roughness: 0.22, emissive: new THREE.Color(0x000000), emissiveIntensity: 1 }));
+subject.position.set(0, 1, 0); subject.name = 'demo'; scene.add(subject);
+
+let j3 = null, player = null, stage = null;
+function buildStage() {
+  try { if (stage) stage.dispose(); } catch (_e) {}
+  try { if (j3) j3.dispose(); } catch (_e) {}
+  j3 = makeJuice3d(THREE, { scene, seed });
+  player = makeJuicePlayer({ profile, j3, seed });
+  stage = makeJuiceStage(THREE, { scene, j3, player, target: subject, seed });
+}
+buildStage();
+
+// land the LIVE visual exactly on frame K by deterministic replay (fire + K applies from a fresh seeded stage)
+function replayTo(frame) {
+  buildStage();
+  try { stage.fire(currentEvent, { x: 0, y: 1, z: 0, id: 'demo' }); } catch (_e) {}
+  for (let i = 1; i <= frame; i++) { try { stage.apply(DT); } catch (_e) {} }
+  playhead = frame;
+}
+
+// ── recompute the headless timeline (measure panel + A/B + scrubber range) ──
+function recompute() {
+  run = scrub(profile, currentEvent, { seed, frames: TOTAL });
+  agg = measure(run);
+  $('frng').max = String(Math.max(0, TOTAL - 1));
+  refreshAB();
+}
+
+// ── readout (from the live stage snapshot so the number matches what you SEE) ──
+function readout() {
+  let snap = null, dbg = null;
+  try { snap = stage.snapshot(); } catch (_e) {}
+  try { dbg = stage.debug(); } catch (_e) {}
+  const fx = (snap && snap.fx) || { live: 0, shakes: 0, tfx: 0 };
+  const cam = (snap && snap.cam) || { x: 0, y: 0, z: 0 };
+  const camMag = Math.hypot(cam.x, cam.y, cam.z);
+  const flash = dbg ? dbg.amt : 0, sc = dbg ? dbg.scaleX : 1;
+  $('readout').innerHTML =
+    'frame <b>' + playhead + '</b> / ' + TOTAL +
+    '<br>particles <b>' + fx.live + '</b>   shakes <b>' + fx.shakes + '</b>   tfx <b>' + fx.tfx + '</b>' +
+    '<br>shake |cam| <b>' + camMag.toFixed(3) + '</b>' +
+    '<br>flash <b>' + (+flash).toFixed(3) + '</b>   scaleX <b>' + (+sc).toFixed(3) + '</b>' +
+    (agg ? ('<br>— peak: part <b>' + agg.peakParticles + '</b> shake <b>' + agg.shakePeak + '</b> flash <b>' + agg.flashPeak + '</b> settle <b>' + agg.settleFrame + '</b>') : '');
+}
+
+function updateScrubUI() { $('frng').value = String(playhead); $('frameLbl').textContent = playhead + ' / ' + TOTAL; }
+
+// ── LEFT palette ──
+function renderEvents() {
+  const host = $('evlist'); host.textContent = '';
+  for (const ev of JUICE_EVENTS) {
+    const e = profile.events && profile.events[ev];
+    const n = (e && Array.isArray(e.steps)) ? e.steps.length : 0;
+    const b = document.createElement('button'); b.className = 'evbtn' + (ev === currentEvent ? ' sel' : '');
+    b.innerHTML = ev + '<span class="dot">' + (n ? (n + (e.enabled === false ? ' ×' : '')) : '·') + '</span>';
+    b.addEventListener('click', () => { currentEvent = ev; onEventChanged(); });
+    host.appendChild(b);
+  }
+}
+function onEventChanged() {
+  renderEvents(); renderSteps(); syncEventSettings();
+  $('rightEvent').textContent = currentEvent;
+  recompute(); replayTo(0); updateScrubUI(); readout();
+}
+function syncEventSettings() {
+  const e = profile.events && profile.events[currentEvent];
+  $('evEnabled').checked = !(e && e.enabled === false);
+  $('evCooldown').value = String((e && e.cooldown) || 0);
+}
+
+// ── RIGHT step stack editor ──
+function renderSteps() {
+  const host = $('steps'); host.textContent = '';
+  const e = profile.events && profile.events[currentEvent];
+  const steps = (e && Array.isArray(e.steps)) ? e.steps : [];
+  if (!steps.length) { const d = document.createElement('div'); d.className = 'mini'; d.textContent = 'No steps — add a primitive below.'; host.appendChild(d); }
+  steps.forEach((st, i) => {
+    const prim = JUICE_PRIMITIVES[st.fx]; if (!prim) return;
+    const box = document.createElement('div'); box.className = 'step';
+    const hd = document.createElement('div'); hd.className = 'hd';
+    const nm = document.createElement('span'); nm.className = 'nm'; nm.textContent = prim.label + '  (' + st.fx + ')'; hd.appendChild(nm);
+    const up = mkBtn('↑', () => { profile = reorderStep(profile, currentEvent, i, i - 1); afterEdit(); });
+    const dn = mkBtn('↓', () => { profile = reorderStep(profile, currentEvent, i, i + 1); afterEdit(); });
+    const rm = mkBtn('✕', () => { profile = removeStep(profile, currentEvent, i); afterEdit(); });
+    hd.appendChild(up); hd.appendChild(dn); hd.appendChild(rm); box.appendChild(hd);
+    for (const kn in prim.knobs) box.appendChild(mkKnob(st, i, kn, prim.knobs[kn]));
+    host.appendChild(box);
+  });
+}
+function mkBtn(txt, fn) { const b = document.createElement('button'); b.textContent = txt; b.addEventListener('click', fn); return b; }
+function mkKnob(step, stepIdx, name, spec) {
+  const row = document.createElement('div'); row.className = 'knob';
+  const lab = document.createElement('span'); lab.className = 'kn'; lab.textContent = name; row.appendChild(lab);
+  const cur = (step.params && step.params[name] != null) ? step.params[name] : spec.def;
+  if (spec.type === 'number') {
+    const rng = document.createElement('input'); rng.type = 'range';
+    const lo = spec.min != null ? spec.min : 0, hi = spec.max != null ? spec.max : 1;
+    rng.min = lo; rng.max = hi; rng.step = String(Math.max(0.001, (hi - lo) / 200)); rng.value = cur;
+    const val = document.createElement('span'); val.className = 'kv'; val.textContent = (+cur).toFixed(2);
+    rng.addEventListener('input', () => { val.textContent = (+rng.value).toFixed(2); profile = setKnob(profile, currentEvent, stepIdx, name, +rng.value); afterEdit(true); });
+    row.appendChild(rng); row.appendChild(val);
+  } else if (spec.type === 'color') {
+    const col = document.createElement('input'); col.type = 'color'; col.value = /^#[0-9a-fA-F]{6}$/.test(cur) ? cur : '#ffffff';
+    col.addEventListener('input', () => { profile = setKnob(profile, currentEvent, stepIdx, name, col.value); afterEdit(true); });
+    const sp = document.createElement('span'); sp.className = 'kv'; row.appendChild(col); row.appendChild(sp);
+  } else if (spec.type === 'enum') {
+    const sel = document.createElement('select');
+    for (const o of (spec.options || [])) { const op = document.createElement('option'); op.value = o; op.textContent = o; if (o === cur) op.selected = true; sel.appendChild(op); }
+    sel.addEventListener('change', () => { profile = setKnob(profile, currentEvent, stepIdx, name, sel.value); afterEdit(true); });
+    const sp = document.createElement('span'); row.appendChild(sel); row.appendChild(sp);
+  } else {
+    const txt = document.createElement('input'); txt.type = 'text'; txt.value = cur == null ? '' : String(cur);
+    txt.addEventListener('change', () => { profile = setKnob(profile, currentEvent, stepIdx, name, txt.value); afterEdit(true); });
+    const sp = document.createElement('span'); row.appendChild(txt); row.appendChild(sp);
+  }
+  return row;
+}
+// after any profile edit: refresh JSON, recompute, re-land the visual on the current frame, persist-in-memory
+function afterEdit(keepFrame) {
+  syncJson();
+  const f = keepFrame ? Math.min(playhead, TOTAL - 1) : 0;
+  renderEvents(); recompute(); replayTo(f); updateScrubUI(); readout();
+  if (!keepFrame) renderSteps();
+}
+
+// ── add-step dropdown ──
+function fillAddFx() { const sel = $('addFx'); sel.textContent = '';
+  for (const n of JUICE_PRIMITIVE_NAMES) { const o = document.createElement('option'); o.value = n; o.textContent = JUICE_PRIMITIVES[n].label + ' (' + n + ')'; sel.appendChild(o); } }
+
+// ── A/B compare ──
+function refreshAB() {
+  const box = $('abBox');
+  if (!profileA) { box.innerHTML = 'No A captured — snapshot, then edit knobs to diff.'; return; }
+  const cmp = abCompare(profileA, profile, currentEvent, { seed, frames: TOTAL });
+  const a = cmp.metricsA, b = cmp.metricsB, d = cmp.diff;
+  const rowM = (lbl, va, vb, dv) => '<tr><td>' + lbl + '</td><td>' + va + '</td><td>' + vb + '</td><td class="' + (dv > 0 ? 'pos' : dv < 0 ? 'neg' : '') + '">' + (dv > 0 ? '+' : '') + dv + '</td></tr>';
+  box.innerHTML = '<table class="ab"><tr><th>metric</th><th>A</th><th>B</th><th>Δ</th></tr>' +
+    rowM('peakParticles', a.peakParticles, b.peakParticles, d.peakParticles) +
+    rowM('shakePeak', a.shakePeak, b.shakePeak, d.shakePeak) +
+    rowM('flashPeak', a.flashPeak, b.flashPeak, d.flashPeak) +
+    rowM('scalePeak', a.scalePeak, b.scalePeak, d.scalePeak) +
+    rowM('settleFrame', a.settleFrame, b.settleFrame, d.settleFrame) +
+    '</table><div class="mini" style="margin-top:4px">A = snapshot · B = current · Δ = B − A (event: ' + currentEvent + ')</div>';
+}
+
+// ── JSON textarea ──
+function syncJson() { try { $('json').value = JSON.stringify(profile, null, 1); } catch (_e) {} }
+
+// ── wire controls ──
+function wire() {
+  $('fireBtn').addEventListener('click', () => { replayTo(0); playing = true; $('btnPlay').textContent = '⏸'; updateScrubUI(); });
+  $('seed').addEventListener('change', () => { seed = (+$('seed').value) | 0; recompute(); replayTo(0); updateScrubUI(); readout(); });
+  $('frames').addEventListener('change', () => { TOTAL = Math.max(10, Math.min(600, (+$('frames').value) | 0)); recompute(); replayTo(0); updateScrubUI(); readout(); });
+  $('evEnabled').addEventListener('change', () => { profile = setEnabled(profile, currentEvent, $('evEnabled').checked); afterEdit(); });
+  $('evCooldown').addEventListener('change', () => { profile = setCooldown(profile, currentEvent, +$('evCooldown').value); afterEdit(); });
+  $('addStepBtn').addEventListener('click', () => { profile = addStep(profile, currentEvent, $('addFx').value, {}); afterEdit(); });
+
+  $('btnReset').addEventListener('click', () => { playing = false; $('btnPlay').textContent = '▶'; replayTo(0); updateScrubUI(); readout(); });
+  $('btnBack').addEventListener('click', () => { playing = false; $('btnPlay').textContent = '▶'; replayTo(Math.max(0, playhead - 1)); updateScrubUI(); readout(); });
+  $('btnFwd').addEventListener('click', () => { playing = false; $('btnPlay').textContent = '▶'; if (playhead < TOTAL - 1) { try { stage.apply(DT); } catch (_e) {} playhead++; } updateScrubUI(); readout(); });
+  $('btnPlay').addEventListener('click', () => { playing = !playing; $('btnPlay').textContent = playing ? '⏸' : '▶'; if (playing && playhead >= TOTAL - 1) replayTo(0); });
+  $('frng').addEventListener('input', () => { playing = false; $('btnPlay').textContent = '▶'; replayTo((+$('frng').value) | 0); updateScrubUI(); readout(); });
+
+  $('snapA').addEventListener('click', () => { profileA = sanitizeProfile(JSON.parse(JSON.stringify(profile))); refreshAB(); });
+  $('clearA').addEventListener('click', () => { profileA = null; refreshAB(); });
+
+  $('loadJson').addEventListener('click', () => { try { const p = sanitizeProfile(JSON.parse($('json').value)); if (p) { profile = p; onEventChanged(); $('saveMsg').textContent = 'loaded'; } else $('saveMsg').textContent = 'invalid profile'; } catch (e) { $('saveMsg').textContent = 'parse error: ' + e.message; } });
+  $('saveLocal').addEventListener('click', () => { try { localStorage.setItem(LS_KEY, JSON.stringify(profile)); $('saveMsg').textContent = 'saved to localStorage'; } catch (e) { $('saveMsg').textContent = 'save failed: ' + e.message; } });
+  $('resetProf').addEventListener('click', () => { profile = defaultProfile(); onEventChanged(); $('saveMsg').textContent = 'reset to default'; });
+
+  $('tabJuice').addEventListener('click', () => setMode('juice'));
+  $('tabMarble').addEventListener('click', () => setMode('marble'));
+  // marble tab controls
+  $('lat').addEventListener('input', () => { $('latv').textContent = (+$('lat').value).toFixed(1); });
+  $('chargeTime').addEventListener('input', () => { chPlaying = false; chTime = +$('chargeTime').value; });
+  $('chPlay').addEventListener('click', () => { chPlaying = !chPlaying; $('chPlay').textContent = chPlaying ? '⏸ Playing' : '▶ Play wind-up'; });
+  $('chReset').addEventListener('click', () => { chTime = 0; chPlaying = false; $('chPlay').textContent = '▶ Play wind-up'; });
+  $('flashBtn').addEventListener('click', () => { if (chFlash) chFlash.hit('cube', 1); });
+}
+
+// ── MARBLE-ARENA FX tab: chargetell on a stub sim + flash.mjs demo ──
+const arena = buildArena({ N: 4, radius: 11 });
+const CCFG = { marbleRadius: 0.5, chargeFullMs: 900 };
+const RELEASE = 900;
+const chScene = new THREE.Scene(); chScene.background = new THREE.Color(0x0a0e18);
+const chRoot = new THREE.Group(); chScene.add(chRoot);
+chScene.add(new THREE.AmbientLight(0x6677aa, 0.8));
+const chKey = new THREE.DirectionalLight(0xffffff, 0.9); chKey.position.set(6, 16, 7); chScene.add(chKey);
+const R = arena.radius;
+const chCam = new THREE.PerspectiveCamera(46, 1, 0.1, 400);
+chCam.position.set(0, R * 2.7, R * 1.0); chCam.lookAt(0, 0, 0);
+const hAt = (r) => domeHeight(arena, r) * 1.1;
+// a dark reference floor disc + goal markers so the lanes read
+const disc = new THREE.Mesh(new THREE.CircleGeometry(R * 1.02, 64), new THREE.MeshStandardMaterial({ color: 0x18223c, metalness: 0.1, roughness: 0.9 }));
+disc.rotation.x = -Math.PI / 2; disc.position.y = 0.0; chRoot.add(disc);
+for (const s of arena.seats) { const g = s.goalCenter || (s.edge && s.edge.goal && s.edge.goal.center); if (!g) continue;
+  const mk = new THREE.Mesh(new THREE.BoxGeometry(1.4, 0.3, 0.3), new THREE.MeshStandardMaterial({ color: 0x4fc3f7, emissive: new THREE.Color(0x183048) }));
+  mk.position.set(g.x, hAt(Math.hypot(g.x, g.y)) + 0.15, g.y); chRoot.add(mk); }
+const chargeTell = makeChargeTell(chRoot, arena, CCFG, THREE, { floorHeightAt: hAt });
+// flash.mjs demo cube
+const chFlash = makeFlash(THREE, { decayPerSec: 2.5, popScale: 0.4, emissiveBoost: 1.8 });
+const flashCube = new THREE.Mesh(new THREE.BoxGeometry(1.2, 1.2, 1.2), new THREE.MeshStandardMaterial({ color: 0x44507a, metalness: 0.3, roughness: 0.4, emissive: new THREE.Color(0x8899ff) }));
+flashCube.position.set(0, 1.0, 0); chRoot.add(flashCube);
+let chTime = 0, chPlaying = false;
+let atkSeat = 2, goalSeatSel = 0;
+
+function fillMarbleSelects() {
+  for (const id of ['atkSeat', 'goalSeat']) { const sel = $(id); sel.textContent = '';
+    for (const s of arena.seats) { const o = document.createElement('option'); o.value = String(s.index); o.textContent = 'seat ' + s.index; sel.appendChild(o); } }
+  $('atkSeat').value = '2'; $('goalSeat').value = '0';
+  $('atkSeat').addEventListener('change', () => { atkSeat = +$('atkSeat').value; });
+  $('goalSeat').addEventListener('change', () => { goalSeatSel = +$('goalSeat').value; });
+}
+// the stub sim the charge tell reads (charges()/timeMs/cfg.chargeFullMs/arena.seats) — built by the HEADLESS-TESTED driver helper
+// so the page and the regression-locked path are the SAME code (one winding-up slot; `real` carried but never leaked by the tell).
+function stubSim() {
+  return chargeStubSim({ arena, timeMs: chTime, releaseAtMs: RELEASE, chargeFullMs: CCFG.chargeFullMs, atkSeat, goalSeat: goalSeatSel, lat: +$('lat').value, real: true });
+}
+
+function setMode(m) {
+  mode = m;
+  $('tabJuice').classList.toggle('sel', m === 'juice');
+  $('tabMarble').classList.toggle('sel', m === 'marble');
+  $('juiceLeft').classList.toggle('hide', m !== 'juice');
+  $('marbleLeft').classList.toggle('hide', m !== 'marble');
+  $('juiceRight').classList.toggle('hide', m !== 'juice');
+  $('marbleRight').classList.toggle('hide', m !== 'marble');
+  $('scrub').classList.toggle('hide', m !== 'juice');
+}
+
+// ── resize ──
+function resize() {
+  const w = $('glwrap').clientWidth, h = $('glwrap').clientHeight;
+  renderer.setSize(w, h, false);
+  camera.aspect = w / h; camera.updateProjectionMatrix();
+  chCam.aspect = w / h; chCam.updateProjectionMatrix();
+}
+window.addEventListener('resize', resize);
+
+// ── main loop ──
+let last = performance.now();
+function loop(now) {
+  requestAnimationFrame(loop);
+  const dtMs = Math.min(50, now - last); last = now;
+  if (mode === 'juice') {
+    if (playing) { if (playhead < TOTAL - 1) { try { stage.apply(DT); } catch (_e) {} playhead++; updateScrubUI(); } else { playing = false; $('btnPlay').textContent = '▶'; } }
+    renderer.render(scene, camera);
+    readout();
+  } else {
+    if (chPlaying) { chTime += dtMs; if (chTime > RELEASE + 160) { chTime = 0; } $('chargeTime').value = String(Math.min(1100, chTime | 0)); }
+    const p = chargeProgress(chTime, RELEASE, CCFG.chargeFullMs);
+    $('ctv').textContent = (chTime | 0) + ' ms (p=' + p.toFixed(2) + ')';
+    try { chargeTell.update(stubSim(), dtMs); } catch (_e) {}
+    chFlash.tick(dtMs); chFlash.applyEmissive(flashCube, 'cube', 0x8899ff, 0.4); flashCube.scale.setScalar(chFlash.scaleOf('cube'));
+    $('chInfo').textContent = 'attacker seat ' + atkSeat + ' → goal ' + goalSeatSel + ' · flash ' + chFlash.get('cube').toFixed(2);
+    renderer.render(chScene, chCam);
+  }
+}
+
+// ── init ──
+function init() {
+  seed = (+$('seed').value) | 0; TOTAL = (+$('frames').value) | 0;
+  renderEvents(); fillAddFx(); renderSteps(); syncEventSettings(); syncJson(); fillMarbleSelects(); wire();
+  $('rightEvent').textContent = currentEvent;
+  resize(); recompute(); replayTo(0); updateScrubUI(); readout();
+  $('status').textContent = 'ready · ' + JUICE_EVENTS.length + ' events · ' + JUICE_PRIMITIVE_NAMES.length + ' primitives';
+  requestAnimationFrame(loop);
+}
+init();
+window.__fxlab = { get profile() { return profile; }, scrub, measure, replayTo, setMode,
+  // factory-debug probes: scene object count + the subject's live emissive/scale (for leak + restore checks across many fires)
+  sceneCount() { return scene.children.length; },
+  subjectState() { const e = subject.material.emissive; return { er: +e.r.toFixed(4), eg: +e.g.toFixed(4), eb: +e.b.toFixed(4), sx: +subject.scale.x.toFixed(4), sy: +subject.scale.y.toFixed(4) }; },
+  liveSnapshot() { try { return { snap: stage.snapshot(), dbg: stage.debug(), playhead }; } catch (_e) { return null; } },
+  setEvent(ev) { currentEvent = ev; onEventChanged(); } };
+</script>
+</body>
+</html>
