@@ -44,17 +44,24 @@ Personality knobs (a `personality` object beside the difficulty `profile`): `hoa
 `comboFocus` (pile-on a stunned opponent). Deterministic, opt-in, gated so it never breaks the ladder.
 
 ## Back-port menu — ranked (design signal, not copied assets)
-1. **Charge-to-stun threshold** — stun requires a charged shot (do now). Makes the power-shot a real, earned ability + the
-   charge/juke meaningful for humans. *Small; config + bot charged power.*
-2. **Bot personalities** (Mouse/Bunny/baseline + the charge **wind-up / fake-out** state bots currently lack). *Medium; a
-   personality layer in `bots.mjs` + a charge-hold state. The biggest "feel" win.*
-3. **Keep-down combo** — repeated hits on a stunned goalie **extend** the stun (stack `paddleStunMs`), so an alpha strike pays
-   off (ties to Mouse). *Small; a sim tweak to the stun timer on re-hit.*
-4. **Moving mid-table deflector** — a time-triggered obstacle that slides and deflects (our first *dynamic* furniture; a new
-   `obstacles` subtype with a motion function). *Medium; new collider behavior.*
-5. **Character asymmetry / selectable characters** — per-seat stats (move-speed = `paddleSpeedScale`; roll-speed = a flick
-   power scale; stun-recovery = per-seat `paddleStunMs`). Turns tiers+personalities into pickable **characters**. *Medium;
-   per-seat stat seams (we already have `paddleSpeedScale`).*
+1. ✅ **BUILT — Charge-to-stun threshold** (`2ebe6c0`): `paddleStunSpeed` raised above `maxFlickPower` so only a CHARGED shot stuns.
+2. ✅ **BUILT — Bot personalities** (`dad109c`): a per-bot **governor** (`engine/botgovernor.mjs`, rotate-45 of the Home app's
+   wave director) switches strategy (baseline/hoard/alphaStrike/defend/dump) on the fly; hidden **characters** (mouse/bunny/bear/
+   rat/cow) are bounded weight-vectors over it. STILL TODO: a visible **charge wind-up / fake-out** state (bots commit to the
+   charged shot instantly — the Bunny *feint* wants a telegraphed wind-up you can cancel).
+3. ✅ **BUILT — Keep-down combo** (`8d245bf`): re-hitting a downed goalie extends the stun, with DIMINISHING RETURNS (anti-lock)
+   and a MOVABLE-while-stunned counterplay.
+4. ✅ **BUILT — Moving mid-table deflector** (`32d39ad`): any obstacle can carry a `move` spec (appear-after + slide); wireable.
+5. ◐ **PARTIAL — Character asymmetry / selectable characters** (`dad109c`): characters carry a `speedMul` (move-speed) stat
+   override + governor weights, assigned HIDDEN from the player. STILL TODO: roll-speed (a flick-power scale) + stun-recovery
+   (per-seat `paddleStunMs` seam), and — if ever wanted — a *visible* character picker (the owner wants these HIDDEN for now).
+
+## Additional lifts surfaced (Rook Home / DLC app research — ranked, for later)
+- ✅ **BUILT — target-hysteresis** (`steering.senseTarget`) → `pickTarget` incumbent-stick (concentrate pressure, no head-snap).
+- **makeReactivePacer** (`director.mjs`) as a GLOBAL match-pacer that rubber-bands all bots to keep a blowout close.
+- **loopgovernor** watchdog → force a strategy switch when a bot repeats the same (target,power) with no capture (break a standstill).
+- **throwGovernor** Schmitt latch → a cleaner two-threshold enter/exit for alphaStrike.
+- **rosterForBudget** (`gamecatalog.mjs`) → assemble a mixed bot roster sized to a target challenge budget.
 
 ## Sourcing
 Core mechanics: [Penguin Wars (Wikipedia)](https://en.wikipedia.org/wiki/Penguin_Wars),
