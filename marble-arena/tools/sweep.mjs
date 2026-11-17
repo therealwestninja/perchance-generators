@@ -10,7 +10,8 @@ import { makeConfig } from "../engine/config.mjs";
 import { headToHead, randomMatch, arenaScale } from "../engine/presets.mjs";
 import { makeObstacles } from "../engine/procgen.mjs";
 import { makeProbe } from "../engine/probe.mjs";
-import { makeBots } from "../engine/bots.mjs";
+import { makeBots, makeBot } from "../engine/bots.mjs";
+import { resolveDifficulty } from "../engine/difficulty.mjs";
 
 const DOME = { domeProfile: "flatbay", domeFlatFrac: 0.6 };   // the flatbay geometry every playable mode now uses
 
@@ -57,16 +58,17 @@ function metrics(r) {
 // honest FFA read the scripted runMatch cannot give: runMatch parks every paddle dead-center (exactly where a tilt facet aims),
 // so tilt is always maximally blocked. A moving goalie can only cover one spot → an undefended angle actually scores. Runs until
 // a winner or `frames`, and reports who won + how many frames it took (ftw) alongside the usual occupancy/stall/capture metrics.
-function runBotMatch(cfg, frames = FRAMES, seed = 7) {
+function runBotMatch(cfg, frames = FRAMES, seed = 7, botOpts = null) {
   const sim = makeSim(cfg, { seed });
-  const ai = makeBots(sim, { seed, skill: 0.78 });
+  const ai = makeBots(sim, Object.assign({ seed, skill: 0.78 }, botOpts));   // botOpts.difficulty overrides the default skill
   const probe = makeProbe(sim.arena, sim.cfg);
   let f = 0;
   for (; f < frames && sim.winner == null; f++) {
     ai.tick(sim);
     probe.observe(sim.marbles, sim.step(16.7), 16.7);
   }
-  return Object.assign(metrics(probe.report()), { winner: sim.winner == null ? "—" : "s" + sim.winner, ftw: f });
+  const rep = probe.report();
+  return Object.assign(metrics(rep), { winner: sim.winner == null ? "—" : "s" + sim.winner, ftw: f, hits: rep.hits });
 }
 
 const f2 = (n, w = 6) => (typeof n === "number" ? n.toFixed(2) : String(n)).padStart(w);
@@ -230,6 +232,118 @@ if (which === "all" || which === "botdef") {
   }
   table(rows, BCOLS);
   console.log("\n(if tilt-pure now terminates with healthy caps + low stall, the FFA pyramid HOLDS vs real defense — the static sweep was the pessimist)");
+}
+
+// ── SWEEP 8: DIFFICULTY TELEMETRY — run the heat-map probe over HOMOGENEOUS all-bot matches at each tier (easy/normal/hard/ace).
+//    Not a strength test (all seats same tier) — a FIELD-CHARACTER read: how bot skill reshapes WHERE balls live, how FAST, how
+//    much they STALL, and the match PACE. This is diag.html's heat-map harness, headless + quantified, averaged over seeds. ──
+if (which === "all" || which === "difficulty") {
+  console.log("\n### DIFFICULTY TELEMETRY — homogeneous all-bot matches per tier, probe heat-map read (avg of 3 seeds) ###");
+  console.log("(all seats = same tier; reads the FIELD each tier produces, not who wins. caps=pace, ftw=frames-to-winner, center/rim=where balls live, stallP=% ticks stalled)\n");
+  const DCOLS = [
+    { h: "config / tier", k: "name", w: 20 }, { h: "caps", k: "captures", w: 6 }, { h: "ftw", k: "ftw", w: 6 }, { h: "center%", k: "center", w: 7 }, { h: "rim%", k: "rim", w: 6 },
+    { h: "spd p50", k: "p50", w: 7 }, { h: "spd p90", k: "p90", w: 7 }, { h: "stallP", k: "stallPlt", w: 7 }, { h: "stallRim", k: "stallRim", w: 8 }, { h: "stuckU", k: "stuckUn", w: 6, int: true },
+  ];
+  const SEEDS = [7, 23, 101];
+  const KEYS = ["captures", "ftw", "center", "rim", "p50", "p90", "stallPlt", "stallRim", "stuckUn"];
+  const avg = (cfgFn, tier) => {
+    const acc = {}; for (const k of KEYS) acc[k] = 0;
+    for (const sd of SEEDS) { const r = runBotMatch(cfgFn(), FRAMES, sd, { difficulty: tier }); for (const k of KEYS) acc[k] += (+r[k] || 0); }
+    for (const k of KEYS) acc[k] /= SEEDS.length;
+    return acc;
+  };
+  const configs = [
+    ["PADDLE 2P", () => headToHead({ paddleStun: true, nudge: true })],
+    ["FLIPPER 2P", () => headToHead({ flippers: true, nudge: true })],
+    ["FFA 4P", () => randomMatch({ N: 4, seed: 1234, paddle: true, paddleStun: true, nudge: true })],
+  ];
+  const rows = [];
+  for (const [cname, cfgFn] of configs) {
+    for (const tier of ["easy", "normal", "hard", "ace"]) rows.push(Object.assign({ name: cname + " " + tier }, avg(cfgFn, tier)));
+    rows.push({ name: "", captures: "", ftw: "", center: "", rim: "", p50: "", p90: "", stallPlt: "", stallRim: "", stuckUn: "" });
+  }
+  table(rows, DCOLS);
+  console.log("\n(center/rim/stall are per-tick RATES — length-independent. caps is a COUNT — read it with ftw, since stronger tiers may end the match sooner.)");
+}
+
+// ── SWEEP 9: BOT MECHANICS AUDIT — how each tier USES the play field: pinball furniture (bumpers/slingshots/spinners/targets),
+//    drop-target BANKS, and GOALIE placement (deflection "saves" vs goals conceded). Furniture configs only. Reads the probe's
+//    per-event hit tally. NOTE: bots aim a DIRECT shot at a target point (pickTarget→aimPoint→straight flick) — they do NOT plan
+//    bank/rebound shots or seek/avoid furniture; all furniture engagement here is INCIDENTAL to direct aiming (see report notes). ──
+if (which === "all" || which === "mechanics") {
+  console.log("\n### BOT MECHANICS AUDIT — furniture + goalie use per tier (avg of 3 seeds) ###");
+  console.log("(save% = deflections / (deflections + goals conceded) — the goalie's placement effectiveness. furniture hits are INCIDENTAL: bots aim direct, they don't plan banks.)\n");
+  const MCOLS = [
+    { h: "config / tier", k: "name", w: 22 }, { h: "bumper", k: "bumper", w: 7 }, { h: "sling", k: "slingshot", w: 6 }, { h: "spin", k: "spinner", w: 6 },
+    { h: "target", k: "target", w: 7 }, { h: "bankC", k: "bankComplete", w: 6 }, { h: "saves", k: "saves", w: 6 }, { h: "stun", k: "stun", w: 5 }, { h: "conceded", k: "capture", w: 8 }, { h: "save%", k: "savePct", w: 6 },
+  ];
+  const HK = ["bumper", "slingshot", "spinner", "target", "bankComplete", "paddle", "flipper", "stun", "capture"];
+  const auditAvg = (cfgFn, tier) => {
+    const acc = {}; for (const k of HK) acc[k] = 0;
+    for (const sd of [7, 23, 101]) { const h = runBotMatch(cfgFn(), FRAMES, sd, { difficulty: tier }).hits || {}; for (const k of HK) acc[k] += (+h[k] || 0); }
+    for (const k of HK) acc[k] /= 3;
+    const saves = acc.paddle + acc.flipper;
+    return Object.assign(acc, { saves, savePct: saves + acc.capture > 0 ? +(100 * saves / (saves + acc.capture)).toFixed(1) : 0 });
+  };
+  const configs = [
+    ["PINBALL 2P (paddle)", () => headToHead({ paddleStun: true, nudge: true })],
+    ["FFA 4P + obstacles", () => { const c = randomMatch({ N: 4, seed: 1234, paddle: true, paddleStun: true, nudge: true }); c.obstacles = makeObstacles(c, { seed: 55 }); return c; }],
+  ];
+  for (const [cname, cfgFn] of configs) {
+    console.log("-- " + cname + " --");
+    const rows = ["easy", "normal", "hard", "ace"].map((tier) => Object.assign({ name: tier }, auditAvg(cfgFn, tier)));
+    table(rows, MCOLS);
+    console.log("");
+  }
+  console.log("(save% should RISE with tier if higher skill = better goalie placement. stun>0 only where a sliding paddle exists. bank-shot planning is ABSENT by design — a follow-up idea.)");
+}
+
+// ── SWEEP 10: GOALIE PLACEMENT (clean isolation) — the homogeneous audit's save% mixes offense+defense. This fires an IDENTICAL
+//    scripted shot battery (same spread of lateral offsets + speeds) at ONE goal defended by a DEFEND-ONLY bot at each tier, so only
+//    goalie skill varies. save% here is a clean read of placement. Run for the sliding paddle AND pivoting flippers. ──
+if (which === "all" || which === "goalie") {
+  console.log("\n### GOALIE PLACEMENT — identical scripted battery vs a defend-only bot per tier (clean isolation) ###");
+  console.log("(save% = deflected / (deflected + conceded) against a FIXED attack; isolates goalie skill. should RISE monotonically with tier.)\n");
+  const batterySeed = (tier, flippers, seed, shots = 200) => {
+    const cfg = makeConfig({ N: 2, radius: 11, paddle: !flippers, flippers, paddleStun: true, startStock: shots + 4, flickCooldownMs: 0, timerMs: null });
+    const sim = makeSim(cfg, { seed });
+    const prof = Object.assign(resolveDifficulty(tier), { defendOnly: true });   // tier's DEFENSE knobs, never attacks
+    const bot = makeBot(0, { seed, profile: prof });
+    const s0 = sim.arena.seats[0], out = s0.edge.goal.outward, ctr = s0.goalCenter, tang = s0.edge.goal.dir;
+    const mouthHalf = 0.5 * cfg.goalWidthFrac * s0.edge.length;
+    let saved = 0, scored = 0;
+    for (let i = 0; i < shots; i++) {
+      const m = sim.marbles.find((x) => x.owner === 1 && x.state === 0);
+      if (!m) break;
+      const h = (i + seed * 101) >>> 0;
+      const lat = ((h * 2654435761) % 1000 / 1000 - 0.5) * 2 * (mouthHalf * 0.92);   // spread across the mouth
+      const sp = 14 + ((h * 40503) % 1000 / 1000) * 9;
+      const startDist = 7 + ((h * 193) % 100 / 100) * 8;   // 7..15: varied range so the reaction-window lever engages (not point-blank)
+      m.state = 1; m.settled = false;
+      m.x = ctr.x - out.x * startDist + tang.x * lat * 0.3; m.y = ctr.y - out.y * startDist + tang.y * lat * 0.3;
+      let dx = (ctr.x + tang.x * lat) - m.x, dy = (ctr.y + tang.y * lat) - m.y; const L = Math.hypot(dx, dy) || 1;
+      m.vx = dx / L * sp; m.vy = dy / L * sp;
+      let done = false;
+      for (let f = 0; f < 120 && !done; f++) {
+        bot.tick(sim);
+        for (const e of sim.step(16.7)) {
+          if ((e.type === "paddle" || e.type === "flipper") && e.seat === 0 && e.id === m.id) { saved++; done = true; }
+          else if (e.type === "capture" && e.id === m.id && e.to === 0) { scored++; done = true; }
+        }
+      }
+    }
+    return { saved, scored };
+  };
+  const battery = (tier, flippers) => {
+    let saved = 0, scored = 0;
+    for (const sd of [5, 19, 44, 88]) { const r = batterySeed(tier, flippers, sd); saved += r.saved; scored += r.scored; }
+    return { name: tier, faced: saved + scored, saved, conceded: scored, savePct: saved + scored > 0 ? +(100 * saved / (saved + scored)).toFixed(1) : 0 };
+  };
+  const GCOLS = [{ h: "tier", k: "name", w: 8 }, { h: "faced", k: "faced", w: 6, int: true }, { h: "saved", k: "saved", w: 6, int: true }, { h: "conceded", k: "conceded", w: 9, int: true }, { h: "save%", k: "savePct", w: 7 }];
+  console.log("-- sliding PADDLE goalie --");
+  table(["easy", "normal", "hard", "ace"].map((t) => battery(t, false)), GCOLS);
+  console.log("\n-- pivoting FLIPPER goalie --");
+  table(["easy", "normal", "hard", "ace"].map((t) => battery(t, true)), GCOLS);
 }
 
 // ── SWEEP 5: PLAYER-COUNT SCALING — N=2..24, health + captures + a wall-clock PERF proxy (seeded random tables) ──

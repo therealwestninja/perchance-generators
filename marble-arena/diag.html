@@ -55,6 +55,15 @@
     <option value="gutter">rim gutter only</option>
     <option value="both">gutter + unstick</option>
   </select>
+  <select id="drive" title="who drives the marbles">
+    <option value="scripted">drive: scripted attack</option>
+    <option value="easy">bots: Easy</option>
+    <option value="normal">bots: Normal</option>
+    <option value="hard">bots: Hard</option>
+    <option value="ace">bots: Ace</option>
+    <option value="stationary">bots: Practice (stationary)</option>
+    <option value="sparring">bots: Spar (defend-only)</option>
+  </select>
   <button id="play" class="on">⏸ Pause</button>
   <button id="step">Step</button>
   <button id="fast">⏩ Fast-run 10k</button>
@@ -99,6 +108,7 @@
 
 <script type="module">
 import { makeSim } from "./engine/sim.mjs";
+import { makeBots } from "./engine/bots.mjs";
 import { headToHead, randomMatch } from "./engine/presets.mjs";
 import { makeProbe } from "./engine/probe.mjs";
 import { tiltAccel } from "./engine/geometry.mjs";
@@ -109,7 +119,7 @@ const c = $("c"), ctx = c.getContext("2d");
 const histC = $("hist").getContext("2d"), roseC = $("rose").getContext("2d");
 const hex = (n) => "#" + ((n>>>0)&0xffffff).toString(16).padStart(6,"0");
 
-let sim, probe, playing = true, layers = { Heat:true, Props:true, Marbles:true, Stalls:false, Flags:true };
+let sim, probe, bots = null, playing = true, layers = { Heat:true, Props:true, Marbles:true, Stalls:false, Flags:true };
 let fixFires = 0;   // unstick events seen (gutter is continuous, not evented)
 const presets = {
   h2h: () => headToHead({ flippers:true }),
@@ -135,8 +145,11 @@ function build() {
   else if (a === "unstick") { cfg.unstickMs = 1600; cfg.gutterSpeed = 0; }
   else if (a === "gutter") { cfg.unstickMs = 0; cfg.gutterSpeed = 5; }
   else if (a === "both") { cfg.unstickMs = 1600; cfg.gutterSpeed = 5; }
+  const drv = $("drive").value;
+  if (drv !== "scripted") { cfg.paddleStun = true; cfg.nudge = true; }   // bots: enable the ability mechanics so power-shots/nudge show
   sim = makeSim(cfg, { seed: 7 });
   probe = makeProbe(sim.arena, sim.cfg);
+  bots = (drv === "scripted") ? null : makeBots(sim, { seed: 7, difficulty: drv });   // real difficulty-driven bots (attack+defend)
   frame = 0; fixFires = 0;
 }
 
@@ -263,6 +276,11 @@ function drawMarbles(toPx) {
 // ── scripted attack: each seat flicks an available marble toward the opposite goal with spread ──
 let frame = 0;
 function drive() {
+  if (bots) {   // real difficulty-driven bots attack + defend; the probe reads the field they produce
+    bots.tick(sim);
+    const evs = sim.step(16.7); for (const e of evs) if (e.type === "unstick") fixFires++; probe.observe(sim.marbles, evs, 16.7); frame++;
+    return;
+  }
   const N = sim.arena.N;
   for (let seat=0; seat<N; seat++) {
     if (!sim.canFlick(seat)) continue;
@@ -312,7 +330,7 @@ function draw() {
   if (layers.Props) drawProps(toPx);
   if (layers.Marbles) drawMarbles(toPx);
   stats();
-  $("status").textContent = (playing?"running":"paused")+" · "+$("preset").options[$("preset").selectedIndex].text;
+  $("status").textContent = (playing?"running":"paused")+" · "+$("preset").options[$("preset").selectedIndex].text+" · "+$("drive").options[$("drive").selectedIndex].text+(bots&&sim.winner!=null?" · WON s"+sim.winner:"");
 }
 function loop() { if (playing) drive(); draw(); requestAnimationFrame(loop); }
 
@@ -324,6 +342,7 @@ $("reset").onclick = () => { build(); draw(); };
 $("preset").onchange = () => { build(); draw(); };
 $("dome").onchange = () => { build(); draw(); };
 $("anti").onchange = () => { build(); draw(); };
+$("drive").onchange = () => { build(); draw(); };
 for (const L of ["Heat","Props","Marbles","Stalls","Flags"]) { const btn=$("l"+L); btn.onclick=()=>{ layers[L]=!layers[L]; btn.classList.toggle("on",layers[L]); draw(); }; }
 
 build(); loop();
