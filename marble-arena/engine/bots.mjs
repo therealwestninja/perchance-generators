@@ -28,7 +28,7 @@ export function makeBot(seat, opts) {
   if (o.feint != null) feintRate = +o.feint;   // an explicit feint rate OVERRIDES a character's default (sweeps / tuning)
   // a GOVERNOR (opt-in via a character or weights) switches STRATEGY on the fly, overlaying clamped multipliers on the profile.
   // null → the static profile path (byte-identical). The governor adds NO rng — its decision is pure (sim-state, last strategy).
-  const governor = (profile && (govWeights || o.governor)) ? makeGovernor({ weights: govWeights || {} }) : null;
+  const governor = (profile && (govWeights || o.governor)) ? makeGovernor({ weights: govWeights || {}, schmitt: o.governorSchmitt }) : null;
   const skill = profile ? profile.skill : (o.skill == null ? 0.72 : o.skill);        // 0..1 — higher = less aim noise, more power
   const legacyAgg = (o.aggression == null ? 0.9 : o.aggression);                      // only used on the legacy (no-profile) path
   let eff = profile;                                     // EFFECTIVE profile THIS tick (governor overlay applied); = profile when ungoverned
@@ -314,7 +314,7 @@ export function makeBots(sim, opts) {
     const diff = typeof o.difficultyOf === "function" ? o.difficultyOf(s.index) : o.difficulty;   // per-seat difficulty (mixed rosters)
     const ch = typeof o.characterOf === "function" ? o.characterOf(s.index)
       : (o.character != null ? o.character : (budgetRoster ? budgetRoster.get(s.index) : (o.governed ? pickChar(s.index) : null)));   // budget roster picks the character when no explicit characterOf/character
-    bots.push(makeBot(s.index, { seed: o.seed, skill: sk, aggression: o.aggression, rng: o.rng, difficulty: diff, profile: o.profile, character: ch, weights: o.weights, governor: o.governor, feint: o.feint, pacer, watchdog: o.watchdog }));
+    bots.push(makeBot(s.index, { seed: o.seed, skill: sk, aggression: o.aggression, rng: o.rng, difficulty: diff, profile: o.profile, character: ch, weights: o.weights, governor: o.governor, governorSchmitt: o.governorSchmitt, feint: o.feint, pacer, watchdog: o.watchdog }));
   }
   return { bots, pacer, tick(sim2) {
     if (pacer) { const now = sim2.timeMs; const dt = lastPaceMs < 0 ? 1 / 60 : Math.max(0, (now - lastPaceMs) / 1000); lastPaceMs = now; pacer.observe(sim2, paceSeat, dt); }   // advance the shared rubber-band once, before the bots read it

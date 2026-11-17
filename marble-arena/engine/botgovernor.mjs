@@ -9,6 +9,7 @@
 // governor adds NO rng (pure fn of sim-state + last strategy). Off unless a bot opts in (opts.governor / opts.character).
 
 import { resolveDifficulty } from "./difficulty.mjs";
+import { makeSchmitt } from "./schmitt.mjs";
 
 export const STRATEGIES = ["baseline", "hoard", "alphaStrike", "defend", "dump"];
 
@@ -83,6 +84,13 @@ export function makeGovernor(opts) {
   const w = (id) => (+weights[id] || 0);
   const STICK = o.stick == null ? 0.15 : o.stick;  // a challenger must beat the incumbent by this to steal the slot
   const CADENCE = o.cadenceMs == null ? 270 : o.cadenceMs;
+  // SCHMITT alphaStrike latch (opt-in, default OFF → byte-identical to the original single-boolean latch). When on, the open-net
+  // signal is HELD-WITH-DECAY and run through a two-threshold latch: enter alphaStrike pursuit high, keep it until clearly closed,
+  // so a stun window flickering near its edge doesn't thrash the strategy and the bot presses a beat (grace) after the net closes.
+  const useSchmitt = !!o.schmitt;
+  const S_DECAY = o.schmittDecay == null ? 0.34 : o.schmittDecay;   // open-held decay per cadence when the net is NOT open (grace length)
+  const latch = useSchmitt ? makeSchmitt({ enter: o.schmittEnter == null ? 0.5 : o.schmittEnter, exit: o.schmittExit == null ? 0.2 : o.schmittExit }) : null;
+  let openHeld = 0;                                 // continuous open-ness [0..1], 1 when a net is open, decaying otherwise
   let strat = "baseline", decideAt = -1;
 
   function scores(sig) {
@@ -97,14 +105,19 @@ export function makeGovernor(opts) {
 
   return {
     get strategy() { return strat; },
-    reset() { strat = "baseline"; decideAt = -1; },
+    reset() { strat = "baseline"; decideAt = -1; openHeld = 0; if (latch) latch.reset(false); },
     // advance the decision on cadence; returns the active strategy id. Pure fn of (sim-state, last strat) — no rng.
     update(sim, seat) {
       const now = (sim && sim.timeMs) || 0;
       if (decideAt >= 0 && now < decideAt) return strat;
       decideAt = now + CADENCE;
       const sig = readSignals(sim, seat);
-      if (strat === "alphaStrike" && sig.oppOpen) return strat;     // LATCH: keep pouring while the net stays open
+      if (useSchmitt) {
+        openHeld = sig.oppOpen ? 1 : Math.max(0, openHeld - S_DECAY);  // hold the open-net signal, decaying it over cadences
+        if (strat === "alphaStrike" && latch.update(openHeld)) return strat;  // SCHMITT LATCH: hysteresis gap + grace (anti-chatter)
+      } else {
+        if (strat === "alphaStrike" && sig.oppOpen) return strat;    // LATCH (original): keep pouring while the net stays open
+      }
       const sc = scores(sig);
       let best = strat, bestScore = (sc[strat] || 0) + STICK;       // incumbent keeps the slot unless beaten by > STICK
       for (const id of STRATEGIES) if (sc[id] > bestScore) { bestScore = sc[id]; best = id; }
@@ -186,6 +199,27 @@ if (typeof process !== "undefined" && process.argv?.[1]?.replace(/\\/g, "/").end
   // DETERMINISM: same state sequence → same strategy timeline.
   { const run = () => { const g = makeGovernor({ cadenceMs: 0 }); const seq = [mkSim({ counts: [5, 5, 5] }), mkSim({ stunned: { 1: true } }), mkSim({ counts: [8, 2, 2], timeMs: 55000 })]; return seq.map((s) => g.update(s, 0)).join(","); };
     ok(run() === run(), "governor is deterministic (same states → same strategy timeline)"); }
+
+  // ── SCHMITT alphaStrike latch (opt-in) — PROVE THE WIRE: the two-threshold latch adds a grace + anti-chatter the OFF path lacks ──
+  // OFF (default = byte-identical original latch): alphaStrike drops the very cadence the net closes.
+  { const g = makeGovernor({ cadenceMs: 0 });
+    ok(g.update(mkSim({ stunned: { 1: true } }), 0) === "alphaStrike", "schmitt OFF: enters alphaStrike on an open net");
+    ok(g.update(mkSim({ counts: [5, 5, 5] }), 0) !== "alphaStrike", "schmitt OFF: drops alphaStrike the cadence the net closes (byte-identical original latch)"); }
+  // ON: a GRACE — alphaStrike persists a beat after the net closes (held-with-decay through the hysteresis band), then releases.
+  { const g = makeGovernor({ cadenceMs: 0, schmitt: true });
+    ok(g.update(mkSim({ stunned: { 1: true } }), 0) === "alphaStrike", "schmitt ON: enters alphaStrike on an open net");
+    ok(g.update(mkSim({ counts: [5, 5, 5] }), 0) === "alphaStrike", "schmitt ON: HOLDS alphaStrike the first cadence after close (grace) — the OFF path dropped here");
+    ok(g.update(mkSim({ counts: [5, 5, 5] }), 0) === "alphaStrike", "schmitt ON: still pressing through the grace band");
+    const dropped = g.update(mkSim({ counts: [5, 5, 5] }), 0);
+    ok(dropped !== "alphaStrike", "schmitt ON: releases alphaStrike once the net is clearly closed (grace expired), got " + dropped); }
+  // ON: anti-chatter — a one-cadence flicker (open→closed→open) never drops the strategy.
+  { const g = makeGovernor({ cadenceMs: 0, schmitt: true });
+    g.update(mkSim({ stunned: { 1: true } }), 0);
+    g.update(mkSim({ counts: [5, 5, 5] }), 0);                      // brief close (inside the grace band)
+    ok(g.update(mkSim({ stunned: { 1: true } }), 0) === "alphaStrike", "schmitt ON: a flicker open→closed→open never drops alphaStrike (anti-chatter)"); }
+  // ON: still deterministic (the latch adds no rng/clock).
+  { const run = () => { const g = makeGovernor({ cadenceMs: 0, schmitt: true }); const seq = [mkSim({ stunned: { 1: true } }), mkSim({ counts: [5, 5, 5] }), mkSim({ counts: [5, 5, 5] }), mkSim({ counts: [5, 5, 5] })]; return seq.map((s) => g.update(s, 0)).join(","); };
+    ok(run() === run(), "schmitt governor is deterministic (same states → same timeline)"); }
 
   // applyOverlay CLAMPS — alphaStrike can't push aggression past 1 (a strategy redistributes within the tier, never exceeds it).
   { const prof = resolveDifficulty("hard"); const eff = applyOverlay(prof, OVERLAYS.alphaStrike);
