@@ -28,6 +28,8 @@ const SUITES = [
   "src/chargetell.mjs",
   "vendor/ease.mjs",
   "vendor/juice3d.mjs",
+  "vendor/juiceprofile.mjs",
+  "vendor/juicestage.mjs",
   "net/protocol.mjs",
   "net/emulator.mjs",
   "net/nettest.mjs",
