@@ -104,7 +104,11 @@ const DOME = { domeProfile: 'flatbay', domeFlatFrac: 0.6, unstickMs: 1600, gutte
 // FFA config auto-scales the arena + flick power to the player count so goal mouths stay playable up to 8+ players (tools/sweep.mjs).
 function cfgNow() { return makeConfig(Object.assign({ N: players, startStock: 7, timerMs: 180000, paddle: true, paddleStun: true }, DOME, arenaScale(players))); }
 
-function launch(opts) { if (client) client.destroy(); menu.style.display = 'none'; client = makeClient(THREE, opts); client.start(); window.__marble = client; }
+function launch(opts) { if (client) client.destroy(); menu.style.display = 'none'; client = makeClient(THREE, opts);
+  // hand the LIVE sim to the renderer's charge wind-up tell (human-facing telegraph). The snapshot omits the telegraph for
+  // determinism, so the tell reads sim.charges()/timeMs directly; online (no local sim) leaves it a silent no-op.
+  if (client.render && client.render.setChargeSim) client.render.setChargeSim(client.sim || (client.core && client.core.sim) || null);
+  client.start(); window.__marble = client; }
 
 // ── local vs bots ──
 $('goLocal').onclick = () => launch({ canvas, hudMount, cfg: cfgNow(), seat: 0, vsBots: true, difficulty: diff, governed: ['easy', 'normal', 'hard', 'ace'].includes(diff), seed: (Date.now() & 0xffff) });

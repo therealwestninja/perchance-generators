@@ -25,6 +25,7 @@ const SUITES = [
   "src/sfx.mjs",
   "src/score.mjs",
   "src/flash.mjs",
+  "src/chargetell.mjs",
   "vendor/ease.mjs",
   "vendor/juice3d.mjs",
   "net/protocol.mjs",

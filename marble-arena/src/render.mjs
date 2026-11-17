@@ -11,6 +11,7 @@ import { SEAT_COLORS } from "../engine/config.mjs";
 import { makeJuice3d } from "../vendor/juice3d.mjs";
 import { makeBallField } from "./ballbillboard.mjs";
 import { makeFlash } from "./flash.mjs";
+import { makeChargeTell } from "./chargetell.mjs";
 
 const DOME_H = 1.1;   // visual dome height (world units) — the floor mound; purely cosmetic, sim uses its own k_dome
 
@@ -220,6 +221,13 @@ export function makeRenderer(THREE, opts) {
   // ── juice: particle bursts + camera shake + per-target flash, all over one pooled Points cloud ──
   const juice = makeJuice3d(THREE, { scene: root, seed: 0xBEE });
 
+  // ── charge wind-up TELL: the human-facing telegraph (chargetell.mjs). Added under `root` so its lane position maps through the
+  // same seat rotation as the paddles/pockets. It reads the LIVE sim (sim.charges()/timeMs) — the snapshot deliberately omits the
+  // telegraph for determinism — so the client hands us that sim via setChargeSim(); until then it's a silent no-op (fail-open). ──
+  const chargeTell = makeChargeTell(root, arena, cfg, THREE, { floorHeightAt: hAt });
+  let chargeSim = null;
+  function setChargeSim(s) { chargeSim = s || null; }
+
   function buildFloor() {
     // concentric rings fanned into triangles; z displaced by the dome; vertex-colored gradient
     const RINGS = 20, SEG = Math.max(24, arena.N * 8);
@@ -357,6 +365,9 @@ export function makeRenderer(THREE, opts) {
     // pulse goal pockets by how full that seat is (more marbles = brighter danger)
     for (const p of pockets) { const owned = snap.counts[p.seat] || 0; p.mesh.material.opacity = 0.3 + Math.min(0.5, owned * 0.06) + Math.sin(snap.t * 0.004 + p.seat) * 0.08; }
 
+    // charge wind-up tell: read the live sim's public telegraph (sim.charges()) and draw/animate the lane glow (fail-open if unwired)
+    chargeTell.update(chargeSim, dtMs);
+
     // juice particles + trauma² camera shake
     const dts = dtMs / 1000;
     juice.tick(dts);
@@ -440,6 +451,7 @@ export function makeRenderer(THREE, opts) {
   function render() { renderer.render(scene, camera); }
 
   return { scene, camera, renderer, root, update, onEvent, showAim, resize, render, juice, idToInstance,
+    setChargeSim, chargeTell,
     // map a screen ray to the sim plane (for picking a marble to flick) — returns sim {x,y} on the floor
     screenToSim(nx, ny) {
       const ray = new THREE.Raycaster();
