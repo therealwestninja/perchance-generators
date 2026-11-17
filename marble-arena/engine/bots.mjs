@@ -23,6 +23,7 @@ export function makeBot(seat, opts) {
   let speedPushed = false;                               // Ace speedMul is pushed to the sim once (idempotent)
 
   let wander = 0, wanderN = 0;
+  let feedPhase = 0, feedUntil = 0;   // VARIED FEED: tempo phase (0 normal / 1 burst / 2 brief hold) + when it expires (ms)
   // goalie defense (port of Pummel Party's PongPlayer AI, mines/pummel-party-pong.md): steer the paddle to intercept the
   // soonest incoming marble heading into our goal, plus a slow wander so the bot isn't a perfect wall.
   // flipper defense: flip the side an incoming marble is arriving on, but only once it's CLOSE (so a flip actually bats it).
@@ -92,8 +93,19 @@ export function makeBot(seat, opts) {
     if (profile && sim.nudge && wantNudge(sim, seat, rng, profile)) { const s = sim.arena.seats[seat]; const inw = s ? s.inward : { x: 0, y: 1 }; sim.nudge(seat, inw.x, inw.y); }
     // STATIONARY / SPARRING (training): the bot defends but never attacks.
     if (profile && (profile.stationary || profile.defendOnly)) return false;
+    // VARIED FEED (profile): cluster flicks into BURSTS + brief HOLDS so the incoming tempo is unpredictable — a human can't lock a
+    // rhythm when marbles arrive in rushes then gaps. Net attack VOLUME stays ~constant; only the CLUSTERING varies.
+    if (profile) {
+      if (sim.timeMs >= feedUntil) {
+        const r = rng();
+        if (r < 0.35) { feedPhase = 1; feedUntil = sim.timeMs + 350 + rng() * 650; }        // BURST: fire whenever able
+        else if (r < 0.55) { feedPhase = 2; feedUntil = sim.timeMs + 250 + rng() * 450; }   // brief HOLD: a deliberate gap
+        else { feedPhase = 0; feedUntil = sim.timeMs + 500 + rng() * 900; }                  // normal cadence
+      }
+      if (feedPhase === 2) return false;
+    }
     if (!sim.canFlick(seat)) return false;
-    if (rng() > aggression) return false;
+    if (!(profile && feedPhase === 1) && rng() > aggression) return false;   // a BURST bypasses the per-frame aggression roll
     const mine = sim.marbles.filter((m) => m.owner === seat && (m.state === 0 || (m.state === 1 && m.settled)));
     if (!mine.length) return false;
     // prefer a stock marble at the launch zone; fall back to any flickable
@@ -108,9 +120,15 @@ export function makeBot(seat, opts) {
       const noise = (1 - skill) * 0.5;
       let a = Math.atan2(dy, dx) + (rng() * 2 - 1) * noise;              // constant per-skill aim jitter …
       a = applyWhiff(a, rng, profile);                                   // … plus the occasional LARGE mistake (humanizing)
+      // VARIED SPEED: mix slow lobs / controlled mids / fast rips so arrival TIMING varies too (a constant speed is easy to read).
+      let powMul;
+      const sr = rng();
+      if (sr < 0.2) powMul = 0.58;                           // slow lob — arrives late, changes the defender's timing
+      else if (sr > 0.78) powMul = 0.95 + rng() * 0.05;      // fast rip — full-power drive
+      else powMul = 0.70 + skill * 0.18 + rng() * 0.1;       // controlled mid (skill firms it up)
       const power = tgt.powerShot
         ? sim.cfg.maxFlickPower                                          // stun shot: full power (≥ paddleStunSpeed knocks the goalie out)
-        : sim.cfg.maxFlickPower * (0.7 + skill * 0.3 * rng() + 0.2);
+        : sim.cfg.maxFlickPower * powMul;
       return sim.flick(seat, m.id, Math.cos(a) * power, Math.sin(a) * power);
     }
 
