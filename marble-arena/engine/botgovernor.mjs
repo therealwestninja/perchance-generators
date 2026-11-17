@@ -119,14 +119,14 @@ export function makeGovernor(opts) {
 // player never picks these (the menu shows only the difficulty); the game assigns one per bot invisibly. The test harness CAN set
 // and read them. Mouse/Bunny are the owner's Penguin-Wars archetypes; the rest are the stat-asymmetry animals. ──
 export const CHARACTERS = {
-  // owner's Penguin-Wars archetypes
-  mouse:  { tier: "hard",   over: {},                 weights: { hoard: 0.5, alphaStrike: 0.45, dump: 0.15 } },  // hoard → slow-roll → alpha-strike → dump
-  bunny:  { tier: "normal", over: {},                 weights: { alphaStrike: 0.3, baseline: 0.15 } },           // opportunist: strike when open, else normal
+  // owner's Penguin-Wars archetypes. `feint` = chance a wound-up stun shot CANCELS into a normal roll (bait the block).
+  mouse:  { tier: "hard",   over: {},                 weights: { hoard: 0.5, alphaStrike: 0.45, dump: 0.15 }, feint: 0.08 },  // hoard → slow-roll → alpha-strike → dump (commits)
+  bunny:  { tier: "normal", over: {},                 weights: { alphaStrike: 0.3, baseline: 0.15 },          feint: 0.5 },   // opportunist: strike when open, else FEINT
   // stat-asymmetry animals (move = speedMul; a "tank"/"blitz"/"bruiser" flavour via tier + weights + stat overrides)
-  bear:   { tier: "hard",   over: { speedMul: 0.95 }, weights: { alphaStrike: 0.6 } },                           // bruiser: slow goalie, loves the charge
-  rat:    { tier: "normal", over: { speedMul: 1.2 },  weights: { defend: 0.55 } },                               // blitz goalie, timid attacker (a wall)
-  cow:    { tier: "normal", over: { speedMul: 0.85 }, weights: { defend: 0.3 } },                                // slow but stubborn defender
-  baseline: { tier: "normal", over: {},               weights: {} },
+  bear:   { tier: "hard",   over: { speedMul: 0.95 }, weights: { alphaStrike: 0.6 },                          feint: 0.05 },  // bruiser: slow goalie, loves the charge
+  rat:    { tier: "normal", over: { speedMul: 1.2 },  weights: { defend: 0.55 },                              feint: 0.2 },   // blitz goalie, timid+tricky attacker
+  cow:    { tier: "normal", over: { speedMul: 0.85 }, weights: { defend: 0.3 },                               feint: 0.1 },   // slow but stubborn defender
+  baseline: { tier: "normal", over: {},               weights: {},                                           feint: 0 },
 };
 export const CHARACTER_NAMES = Object.keys(CHARACTERS);
 
@@ -138,7 +138,7 @@ export function resolveCharacter(name, baseTier) {
   const c = known ? CHARACTERS[name] : CHARACTERS.baseline;
   const base = resolveDifficulty(baseTier != null ? baseTier : c.tier);
   const profile = resolveDifficulty({ ...base, ...c.over, name: known ? name : "baseline" });
-  return { profile, weights: c.weights || {}, character: known ? name : "baseline" };
+  return { profile, weights: c.weights || {}, feint: +c.feint || 0, character: known ? name : "baseline" };
 }
 
 // ── guarded self-test — `node engine/botgovernor.mjs` ──

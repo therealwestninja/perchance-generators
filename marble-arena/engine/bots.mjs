@@ -19,8 +19,8 @@ export function makeBot(seat, opts) {
   const rng = typeof o.rng === "function" ? o.rng : mulberry32(((seat + 1) * 0x9e37 + (o.seed >>> 0)) >>> 0);
   // profile source: an explicit CHARACTER (hidden personality → difficulty tier + stat overrides + governor weights) wins; else a
   // difficulty/profile. A resolved profile turns the new path ON; null → legacy (byte-identical) behavior.
-  let profile, govWeights = null, character = null;
-  if (o.character != null) { const rc = resolveCharacter(o.character, o.difficulty); profile = rc.profile; govWeights = rc.weights; character = rc.character; }
+  let profile, govWeights = null, character = null, feintRate = +o.feint || 0;
+  if (o.character != null) { const rc = resolveCharacter(o.character, o.difficulty); profile = rc.profile; govWeights = rc.weights; character = rc.character; feintRate = rc.feint; }
   else { profile = o.profile || (o.difficulty != null ? resolveDifficulty(o.difficulty) : null); govWeights = o.weights || null; }
   // a GOVERNOR (opt-in via a character or weights) switches STRATEGY on the fly, overlaying clamped multipliers on the profile.
   // null → the static profile path (byte-identical). The governor adds NO rng — its decision is pure (sim-state, last strategy).
@@ -33,6 +33,9 @@ export function makeBot(seat, opts) {
   let wander = 0, wanderN = 0;
   let feedPhase = 0, feedUntil = 0;   // VARIED FEED: tempo phase (0 normal / 1 burst / 2 brief hold) + when it expires (ms)
   let lastGoal = null;                // target-hysteresis: the goal this bot attacked last (keeps pressure on one net, no head-snap)
+  // CHARGE WIND-UP state (governed bots): a stun shot isn't instant — the bot winds up (a telegraphed tell) then RELEASES a charged
+  // shot, or FEINTS (cancels into a normal roll to bait the block). Penguin Wars charge/juke.
+  let charging = false, chargeUntil = 0, chargeMid = null, chargeGoal = 0, feintThis = false;
   // goalie defense (port of Pummel Party's PongPlayer AI, mines/pummel-party-pong.md): steer the paddle to intercept the
   // soonest incoming marble heading into our goal, plus a slow wander so the bot isn't a perfect wall.
   // flipper defense: flip the side an incoming marble is arriving on, but only once it's CLOSE (so a flip actually bats it).
@@ -107,6 +110,23 @@ export function makeBot(seat, opts) {
     sim.setPaddleTarget(seat, bestLat == null ? 0 : bestLat + wander);               // hold center when nothing's incoming
   }
 
+  // fire the wound-up shot: a REAL charge aims at the goalie BODY at charged power (stun); a FEINT cancels into a normal roll at the
+  // OPEN side (score while the defender braced for the stun). The goalie moved during the wind-up, so aim is recomputed on release.
+  function releaseCharge(sim) {
+    const m = sim.marbles.find((x) => x.id === chargeMid && (x.state === 0 || (x.state === 1 && x.settled)));
+    if (!m) return;                                                 // the marble is no longer flickable — the wind-up fizzles (a real cost)
+    const pk = sim.arena.seats[chargeGoal] || sim.arena.seats.find((s) => s.index !== seat) || sim.arena.seats[0];
+    const g = pk.goalCenter, tang = (pk.edge && pk.edge.goal && pk.edge.goal.dir) || { x: 0, y: 0 };
+    let pos = 0; try { if (sim.paddleState && sim.cfg.paddle && !sim.cfg.flippers) { const ps = sim.paddleState(pk.index); pos = ps ? +ps.pos : 0; } } catch (_e) {}
+    const ax = feintThis ? g.x - tang.x * pos : g.x + tang.x * pos;   // FEINT → the OPEN side; REAL → the goalie body
+    const ay = feintThis ? g.y - tang.y * pos : g.y + tang.y * pos;
+    const dx = ax - m.x, dy = ay - m.y, L = Math.hypot(dx, dy) || 1;
+    const a = Math.atan2(dy / L, dx / L) + (rng() * 2 - 1) * (1 - skill) * 0.5;
+    const power = feintThis ? sim.cfg.maxFlickPower * 0.85                           // feint: a normal roll (can't stun)
+      : sim.cfg.maxFlickPower + (sim.cfg.chargeBonusPower || 0);                     // real: the CHARGED stun shot
+    sim.flick(seat, m.id, Math.cos(a) * power, Math.sin(a) * power);
+  }
+
   function tick(sim) {
     if (sim.winner != null) return false;
     // GOVERNOR: on a cadence, pick a strategy from the live match state and overlay its CLAMPED multipliers on the profile → eff.
@@ -114,7 +134,13 @@ export function makeBot(seat, opts) {
     eff = governor ? applyOverlay(profile, (governor.update(sim, seat), governor.overlay())) : profile;
     // Ace speed-edge: push the per-seat paddle-speed multiplier to the sim once (no-op unless the seam exists AND speedMul≠1).
     if (profile && !speedPushed && profile.speedMul !== 1 && sim.setPaddleSpeedScale) { sim.setPaddleSpeedScale(seat, profile.speedMul); speedPushed = true; }
-    defend(sim);
+    defend(sim);   // the goalie keeps defending even mid-wind-up
+    // CHARGE WIND-UP (governed): while winding up a stun shot the bot is COMMITTED — it defends but starts no other flick, then fires
+    // on release. The wind-up is a telegraphed tell; a FEINT cancels it into a normal roll. (Ungoverned bots keep the instant shot.)
+    if (governor && charging) {
+      if (sim.timeMs >= chargeUntil) { releaseCharge(sim); charging = false; }
+      return false;
+    }
     // NUDGE ability: shove the table to save an imminent own-goal drain (gated by the mechanic being on + the tier's/governor's rate).
     if (profile && sim.nudge && wantNudge(sim, seat, rng, eff)) { const s = sim.arena.seats[seat]; const inw = s ? s.inward : { x: 0, y: 1 }; sim.nudge(seat, inw.x, inw.y); }
     // STATIONARY / SPARRING (training): the bot defends but never attacks.
@@ -142,6 +168,12 @@ export function makeBot(seat, opts) {
     if (profile) {
       const tgt = pickTarget(sim, seat, rng, eff, lastGoal);   // eff = profile + governor overlay; lastGoal = target-hysteresis incumbent
       lastGoal = tgt.goalSeat;
+      // a governed bot WINDS UP a stun shot instead of firing it instantly — commit to the charge (telegraphed), decide now whether
+      // it's a FEINT (cancels into a normal roll at release). Fires on a later tick via releaseCharge.
+      if (governor && tgt.powerShot && (sim.cfg.chargeFullMs || 0) > 0) {
+        charging = true; chargeUntil = sim.timeMs + sim.cfg.chargeFullMs; chargeMid = m.id; chargeGoal = tgt.goalSeat; feintThis = rng() < feintRate;
+        return false;
+      }
       const fallback = (sim.arena.seats[tgt.goalSeat] || sim.arena.seats.find((s) => s.index !== seat) || sim.arena.seats[0]);
       const ap = tgt.aimPoint || fallback.goalCenter;
       // BANK SHOT (skill-gated): occasionally bounce off a side wall so the marble arrives at the goal from a DIFFERENT vector —
@@ -185,7 +217,8 @@ export function makeBot(seat, opts) {
     return sim.flick(seat, m.id, Math.cos(a) * power, Math.sin(a) * power);
   }
   // `character`/`strategy` are for the TEST HARNESS (and render) — the player UI never shows them. strategy is "static" when ungoverned.
-  return { seat, tick, get character() { return character; }, get strategy() { return governor ? governor.strategy : "static"; } };
+  return { seat, tick, get character() { return character; }, get strategy() { return governor ? governor.strategy : "static"; },
+    get charging() { return charging; }, get feinting() { return charging && feintThis; } };
 }
 
 // build a bot for every seat (or every seat except `human`). Difficulty is OPT-IN: pass `difficulty` (one tier) or `difficultyOf(seat)`
@@ -353,6 +386,24 @@ if (typeof process !== "undefined" && process.argv?.[1]?.replace(/\\/g, "/").end
     let f = 0, conserved = true; const total = sim.marbles.length;
     while (sim.winner == null && f < 60 * 90) { ai.tick(sim); sim.step(16.7); if (sim.marbles.length !== total) { conserved = false; break; } f++; }
     ok(conserved && sim.winner != null, "mouse vs bunny: conserved + terminates"); }
+
+  // ── CHARGE WIND-UP + FEINT (Penguin Wars charge/juke) ──
+  { // a governed bot with forced power-shots WINDS UP (telegraphed) before firing — not instant — then the charged stun lands
+    const sim = makeSim({ N: 2, startStock: 6, radius: 11, paddle: true, paddleStun: true, flickCooldownMs: 0, chargeFullMs: 400, k_friction: 0, timerMs: 60000 }, { seed: 5 });
+    const b = makeBot(0, { seed: 5, profile: { ...resolveDifficulty("hard"), abilities: { powerShot: 1, nudge: 0 } }, weights: {}, feint: 0 });
+    let sawCharging = false, firstFlick = -1, stun = 0, frame = 0;
+    const realFlick = sim.flick.bind(sim); sim.flick = (s, id, ix, iy) => { if (s === 0 && firstFlick < 0) firstFlick = frame; return realFlick(s, id, ix, iy); };
+    for (; frame < 120; frame++) { b.tick(sim); if (b.charging) sawCharging = true; for (const e of sim.step(16.7)) if (e.type === "stun") stun++; }
+    ok(sawCharging, "charge wind-up: a governed bot enters the CHARGING state before firing a stun shot");
+    ok(firstFlick >= 18, "charge wind-up: the shot fires AFTER the ~400ms wind-up, not instantly (first flick frame " + firstFlick + ")");
+    ok(stun > 0, "charge wind-up: the released charged shot STUNS the goalie"); }
+  { // a FEINT bot (feint=1) winds up but CANCELS into a normal roll — no stun from the charge (the wind-up was a bait)
+    const sim = makeSim({ N: 2, startStock: 6, radius: 11, paddle: true, paddleStun: true, flickCooldownMs: 0, chargeFullMs: 400, k_friction: 0, timerMs: 60000 }, { seed: 5 });
+    const b = makeBot(0, { seed: 5, profile: { ...resolveDifficulty("hard"), abilities: { powerShot: 1, nudge: 0 } }, weights: {}, feint: 1 });
+    let feinted = false, stun = 0;
+    for (let f = 0; f < 120; f++) { b.tick(sim); if (b.feinting) feinted = true; for (const e of sim.step(16.7)) if (e.type === "stun") stun++; }
+    ok(feinted, "feint: a feint bot shows the FEINTING state during the wind-up");
+    ok(stun === 0, "feint: a feinted charge fires a NORMAL roll (no stun) — the wind-up was a bait"); }
 
   if (fails) { console.log("bots.mjs: " + fails + " FAILED"); process.exit(1); }
   console.log("bots.mjs self-test PASSED — legacy byte-identical + difficulty profiles wired (goalie reposition, power-shot stun w/ null control, Ace speed, training no-flick, determinism, mixed roster, ladder regression) + GOVERNOR/hidden-characters (on-the-fly strategy switch, readable character, deterministic).");
