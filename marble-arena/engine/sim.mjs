@@ -558,6 +558,7 @@ export function makeSim(cfgIn, opts) {
 
   const api = { cfg, arena, seed, step, flick, counts, groupCounts, snapshot, byId, timeLeftMs, setPaddleInput, setPaddleTarget, setPaddleSpeedScale, worldToPaddlePos, paddleState, paddleSeg, setFlipper, flipperSeg, nudge,
     groupOf: (s) => groups[s], activeGroups: () => activeGroups.slice(), isClosed: (s) => closedSet.has(s),
+    isStunned: (s) => isStunned(s), isTilted: (s) => isTilted(s),   // goalie-down state (a bot capitalizes a stun by scoring through it)
     get marbles() { return marbles; }, get timeMs() { return timeMs; }, get winner() { return winner; },
     canFlick(seat) { return winner == null && timeMs >= seatCooldownUntil[seat]; } };
   seed();

@@ -29,7 +29,7 @@ export function pickTarget(sim, seat, rng, profile) {
   const opps = seats.filter((s) => s && s.index !== seat);
   if (!opps.length) return { goalSeat: -1, powerShot: false, aimPoint: { x: 0, y: 0 } };
 
-  const powerShot = wantPowerShot(r, p);
+  const psWanted = wantPowerShot(r, p);   // "does the bot want a power-shot this flick" — gated below by the target's goalie state
   const skill = num(p.skill, 0.6);
   const cfg = (sim && sim.cfg) || {};
   // where is this shot flung FROM? the nearest own flickable marble, else the shooter's own goal — only used to rank "nearest".
@@ -66,6 +66,16 @@ export function pickTarget(sim, seat, rng, profile) {
       pick = opps[(r() * opps.length) | 0] || opps[0];
     }
   }
+
+  // CAPITALIZE the stun (factory-debug fix, docs/bot-difficulty.md): a power-shot aims at the goalie BODY and does NOT score, so it
+  // only pays off if a follow-up exploits the opened net. Only power-shot an ACTIVE goalie; if the target's goalie is ALREADY down
+  // (stunned or tilted → the net is open), never waste a body shot — take a SCORING shot at the open mouth. Un-gated, power-shots
+  // spend ~40% of a hard bot's flicks not scoring and sink it below normal (the ladder inverts); gating makes the ability pay off.
+  const goalieDown = !!(sim && ((sim.isStunned && sim.isStunned(pick.index)) || (sim.isTilted && sim.isTilted(pick.index))));
+  // a power-shot only makes sense where a stun is POSSIBLE: a sliding paddle with paddleStun on. In FLIPPER mode (no paddle) a
+  // body shot can't stun — it's pure waste — so never power-shot there. (This is the other half of the flipper-2P ladder inversion.)
+  const stunPossible = !!(cfg.paddleStun && cfg.paddle && !cfg.flippers);
+  const powerShot = stunPossible && !goalieDown && psWanted;
 
   const g = pick.goalCenter || { x: 0, y: 0 };
   const gx = num(g.x, 0), gy = num(g.y, 0);
@@ -152,7 +162,7 @@ if (typeof process !== "undefined" && process.argv?.[1]?.replace(/\\/g, "/").end
   // (pos 4 → its far side is wide open). a sliding-paddle config.
   const PADDLE = { 0: 0, 1: 0, 2: 4 };
   const makeFakeSim = (withPaddle) => ({
-    cfg: { paddle: true, flippers: false, nudge: false, paddleStunSpeed: 15, maxFlickPower: 26, marbleRadius: 0.42 },
+    cfg: { paddle: true, flippers: false, nudge: false, paddleStun: true, paddleStunSpeed: 15, maxFlickPower: 26, marbleRadius: 0.42 },
     arena: { N: 3, seats: [
       { index: 0, goalCenter: { x: 0, y: -10 }, inward: { x: 0, y: 1 }, edge: { goal: { outward: { x: 0, y: -1 }, dir: { x: 1, y: 0 }, center: { x: 0, y: -10 } } } },
       { index: 1, goalCenter: { x: 10, y: 0 }, inward: { x: -1, y: 0 }, edge: { goal: { outward: { x: 1, y: 0 }, dir: { x: 0, y: 1 }, center: { x: 10, y: 0 } } } },
@@ -195,6 +205,23 @@ if (typeof process !== "undefined" && process.argv?.[1]?.replace(/\\/g, "/").end
   { const sim = makeFakeSim(true);
     const ps = pickTarget(sim, 0, mulberry32(1), { ...high, abilitiesOn: true, abilities: { powerShot: 1, nudge: 0 } });
     ok(ps.powerShot === true && Math.abs(ps.aimPoint.y - 4) < 1e-9, "power-shot aims AT the goalie body (goalCenter + tang·pos)"); }
+
+  // CAPITALIZE (factory-debug fix): if the target goalie is ALREADY down (stunned/tilted), DON'T power-shot — score the open net.
+  { const sim = makeFakeSim(true); sim.isStunned = (s) => s === 2;   // seat 2's goalie is stunned (the net is open)
+    const prof = { ...high, abilitiesOn: true, abilities: { powerShot: 1, nudge: 0 } };
+    const r = pickTarget(sim, 0, mulberry32(1), prof);
+    ok(r.goalSeat === 2, "capitalize: still targets the open seat 2");
+    ok(r.powerShot === false, "capitalize: a down (stunned) goalie is NOT power-shot — the net is open");
+    ok(Math.abs(r.aimPoint.y - (-4)) < 1e-9, "capitalize: aims at the OPEN side to SCORE through the stunned goalie");
+    // isTilted counts as down too
+    const sim2 = makeFakeSim(true); sim2.isTilted = (s) => s === 2;
+    ok(pickTarget(sim2, 0, mulberry32(1), prof).powerShot === false, "capitalize: a TILTED goalie is also treated as down"); }
+
+  // STUN-POSSIBLE gate: a power-shot can't stun where there's no sliding paddle (flipper mode / paddleStun off) → never power-shot.
+  { const flip = makeFakeSim(true); flip.cfg = { ...flip.cfg, flippers: true, paddle: false };   // flippers → no stun mechanic
+    ok(pickTarget(flip, 0, mulberry32(1), { ...high, abilitiesOn: true, abilities: { powerShot: 1, nudge: 0 } }).powerShot === false, "no power-shot in flipper mode (a body shot can't stun → pure waste)");
+    const nos = makeFakeSim(true); nos.cfg = { ...nos.cfg, paddleStun: false };
+    ok(pickTarget(nos, 0, mulberry32(1), { ...high, abilitiesOn: true, abilities: { powerShot: 1, nudge: 0 } }).powerShot === false, "no power-shot when paddleStun is off (stun impossible)"); }
 
   // wantNudge: false when cfg.nudge off; true path needs an imminent own-goal drain + rate.
   { const sim = makeFakeSim(true);

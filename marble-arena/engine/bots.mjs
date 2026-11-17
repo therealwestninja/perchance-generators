@@ -232,6 +232,27 @@ if (typeof process !== "undefined" && process.argv?.[1]?.replace(/\\/g, "/").end
     while (sim.winner == null && f < 60 * 90) { ai.tick(sim); sim.step(16.7); if (sim.marbles.length !== total) { conserved = false; break; } f++; }
     ok(conserved && sim.winner != null, "mixed roster (ace vs easies): conserved + terminates"); }
 
+  // 7) REGRESSION (factory-debug): the ladder must be MONOTONIC in 2P — hard must NOT underperform normal. Original defect: hard
+  //    spent ~40% of flicks on non-scoring power-shots it never capitalized and LOST to normal (0.63 < 0.83). The fix gates the
+  //    power-shot on goalie-state (capitalize the stun) + stun-possibility (never in flipper mode). This locks hard ≥ normal.
+  //    Metric = capDiff (net captures: opp_scored − self_scored), aggregated over seeds — robust to the 2P seat-0 win-ceiling that
+  //    makes raw winRate noisy. The fixed ladder separates by SIGN: normal is net-negative vs itself-as-seat0, hard/ace net-positive.
+  { const capDiff2P = (tier, over, seeds = 20) => {
+      let cd = 0;
+      for (let s = 0; s < seeds; s++) {
+        const sim = makeSim(Object.assign({ N: 2, startStock: 6, radius: 11, paddle: true, paddleStun: true, nudge: true, flickCooldownMs: 200, timerMs: 70000 }, over), { seed: 3000 + s });
+        const ai = makeBots(sim, { seed: 3000 + s, difficultyOf: (seat) => (seat === 0 ? tier : "normal") });
+        let c0 = 0, c1 = 0, f = 0;
+        while (sim.winner == null && f < 60 * 70) { ai.tick(sim); for (const e of sim.step(16.7)) if (e.type === "capture") { if (e.to === 0) c0++; else if (e.to === 1) c1++; } f++; }
+        cd += (c1 - c0);
+      }
+      return cd / seeds;
+    };
+    const pH = capDiff2P("hard", {}), pN = capDiff2P("normal", {});
+    ok(pH > pN, "ladder 2P paddle: hard capDiff (" + pH.toFixed(2) + ") > normal (" + pN.toFixed(2) + ") — power-shots capitalize, no inversion");
+    const fH = capDiff2P("hard", { flippers: true }), fN = capDiff2P("normal", { flippers: true });
+    ok(fH > fN, "ladder 2P flipper: hard capDiff (" + fH.toFixed(2) + ") > normal (" + fN.toFixed(2) + ") — no power-shot waste in flipper mode"); }
+
   if (fails) { console.log("bots.mjs: " + fails + " FAILED"); process.exit(1); }
   console.log("bots.mjs self-test PASSED — legacy byte-identical (terminate/deterministic/flipper) + difficulty profiles wired (hard match + goalie reposition, power-shot stun w/ null control, Ace speed seam, stationary/sparring no-flick, profile determinism, mixed roster).");
 }
