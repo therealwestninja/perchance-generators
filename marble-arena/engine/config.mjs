@@ -57,7 +57,9 @@ export const DEFAULTS = Object.freeze({
   paddleImpart: 0.35,      // fraction of the paddle's lateral velocity added to the deflected marble (the "smack")
   // ── stun-on-hit (opt-in; Penguin Wars — a hard shot that strikes a goalie knocks it out for a beat) ──
   paddleStun: false,       // a fast marble hitting a paddle stuns it (frozen + can't deflect) for paddleStunMs
-  paddleStunSpeed: 15,     // minimum marble speed to stun a paddle (a charged/attack shot)
+  paddleStunSpeed: 30,     // min marble speed to stun a paddle. ABOVE maxFlickPower(26) so a NORMAL shot can't stun — only a
+                           // CHARGED shot (maxFlickPower + chargeBonusPower = 38) can (Penguin Wars: the stun is an earned charge,
+                           // not incidental). Humans charge by holding (src/input.mjs); bots fire a charged power-shot.
   paddleStunMs: 1100,      // how long a struck paddle stays knocked out
   chargeFullMs: 600,       // hold time to a full charge (Penguin Wars charge-up throw); builds EXTRA power for a stun-capable attack
   chargeBonusPower: 12,    // extra impulse added at full charge (lets a charged shot exceed maxFlickPower)
@@ -152,6 +154,7 @@ if (typeof process !== "undefined" && process.argv?.[1]?.replace(/\\/g, "/").end
   ok(SEAT_COLORS.length >= 8, "at least 8 seat colors");
   ok(DEFAULTS.spin === 0 && DEFAULTS.restitutionCurve === 0 && DEFAULTS.stopEps === 0 && DEFAULTS.maxBallSpeed === 0, "physics pass is off by default (byte-identical base model)");
   ok(DEFAULTS.domeProfile === "paraboloid" && DEFAULTS.tiltCoreFrac === 0.06, "default field is paraboloid (tilt is opt-in; byte-identical base)");
+  ok(DEFAULTS.paddleStunSpeed > DEFAULTS.maxFlickPower, "stun requires a CHARGED shot (threshold above the normal max — Penguin Wars: earned, not incidental)");
   ok(DEFAULTS.lozengeWidthFrac === LOZENGE_WIDTH_FRAC && makeConfig({ lozengeWidthFrac: 0.7 }).lozengeWidthFrac === 0.7, "lozenge width is a single-source overridable knob");
   let threw = false; try { makeConfig(null); makeConfig(undefined); } catch (_e) { threw = true; } ok(!threw, "makeConfig junk-safe");
   if (fails) { console.log("config.mjs: " + fails + " FAILED"); process.exit(1); }

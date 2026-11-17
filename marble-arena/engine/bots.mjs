@@ -136,7 +136,7 @@ export function makeBot(seat, opts) {
       else if (sr > 0.78) powMul = 0.95 + rng() * 0.05;      // fast rip — full-power drive
       else powMul = 0.70 + skill * 0.18 + rng() * 0.1;       // controlled mid (skill firms it up)
       const power = tgt.powerShot
-        ? sim.cfg.maxFlickPower                                          // stun shot: full power (≥ paddleStunSpeed knocks the goalie out)
+        ? sim.cfg.maxFlickPower + (sim.cfg.chargeBonusPower || 0)        // CHARGED stun shot: exceeds maxFlickPower to clear paddleStunSpeed (a normal shot no longer stuns)
         : sim.cfg.maxFlickPower * powMul;
       return sim.flick(seat, m.id, Math.cos(a) * power, Math.sin(a) * power);
     }
