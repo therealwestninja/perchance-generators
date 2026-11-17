@@ -134,9 +134,15 @@ Mine docs in `mines/`: `pinball-model-geometry-2.md` (cracked FarSight `.rez`!),
 - Lesson: the owner's dome intent was RIGHT, but the slope must stop before the DEFENDED rim — a center-only tent sheds open-space
   loiterers yet still lets balls park + be defended at the goals. A slope all the way to the mouth just trades a rim-pin for a mouth-pile.
 
+- **FFA tilt revisit — RESOLVED NEGATIVE (2026-11-16).** Suspected the FFA loss was a static-defender artifact (SWEEP 6's `runMatch`
+  parks every paddle dead-center, right where a tilt facet aims). Added `runBotMatch` (SWEEP 7 "botdef") — real bots that ATTACK *and*
+  steer their goalies — and re-ran N=4/6/8. Tilt loses WORSE vs moving defense, not better: caps N=4 74→46, N=6 120→46, N=8 165→60;
+  stall doubles (1.4–4% → 8–9%); rim-pin 95–99.7% (balls live on the rim). Cause is the opposite of the hypothesis — the facet aims
+  every ball at the mouth, so a MOVING goalie defends a predictable stream even more easily (park at the mouth); flatbay scatters the
+  approach angles the goalie must chase, so more convert. **FFA keeps flatbay+gutter, now confirmed on the realistic harness.** The 2P
+  tent ship stands (separately a strict win). Bonus: `runBotMatch` is a reusable moving-defense harness for future geometry questions.
+
 ## Open design decisions (SPEC §12)
-- **FFA tilt revisit:** the 4P/FFA pyramid loses to STATIC defenders in the sweep (paddles don't move). With real/AI defense an
-  undefended goal scores — the sweep is pessimistic for tilt. Worth a re-test once bots actively defend (then the pyramid may hold).
 - Final title / branding (codename marble-arena); marble art style; hippo mascots or pure marbles.
 - Flick scheme: slingshot pull-back (current default) vs shuffleboard push — playtest.
 - Team-goal rule: teammate goals closed, or marbles in a teammate goal leave play / re-serve? (teams not yet in sim.)

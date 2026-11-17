@@ -10,6 +10,7 @@ import { makeConfig } from "../engine/config.mjs";
 import { headToHead, randomMatch, arenaScale } from "../engine/presets.mjs";
 import { makeObstacles } from "../engine/procgen.mjs";
 import { makeProbe } from "../engine/probe.mjs";
+import { makeBots } from "../engine/bots.mjs";
 
 const DOME = { domeProfile: "flatbay", domeFlatFrac: 0.6 };   // the flatbay geometry every playable mode now uses
 
@@ -35,7 +36,11 @@ function runMatch(cfg, frames = FRAMES, seed = 7) {
     }
     probe.observe(sim.marbles, sim.step(16.7), 16.7);
   }
-  const r = probe.report();
+  return metrics(probe.report());
+}
+
+// pull the comparison fields out of a probe report (shared by the scripted-attack and bot-driven match runners)
+function metrics(r) {
   const mag = r.props.filter((p) => p.type === "magnet").reduce((a, p) => a + p.count, 0);
   const sling = r.props.filter((p) => p.type === "slingshot").reduce((a, p) => a + p.count, 0);
   return {
@@ -46,6 +51,22 @@ function runMatch(cfg, frames = FRAMES, seed = 7) {
     stallPlt: r.stall ? +(r.stall.perLiveTick * 100).toFixed(2) : 0,   // % of live-marble-ticks spent stalled (slow+unsettled)
     stallRim: r.stall ? +r.stall.rimPct.toFixed(1) : 0,                // of those stalls, what % are pinned on the rim (r>0.72R)
   };
+}
+
+// drive a match with REAL bots on every seat — they ATTACK (flick) and DEFEND (steer paddles / work flippers). This is the
+// honest FFA read the scripted runMatch cannot give: runMatch parks every paddle dead-center (exactly where a tilt facet aims),
+// so tilt is always maximally blocked. A moving goalie can only cover one spot → an undefended angle actually scores. Runs until
+// a winner or `frames`, and reports who won + how many frames it took (ftw) alongside the usual occupancy/stall/capture metrics.
+function runBotMatch(cfg, frames = FRAMES, seed = 7) {
+  const sim = makeSim(cfg, { seed });
+  const ai = makeBots(sim, { seed, skill: 0.78 });
+  const probe = makeProbe(sim.arena, sim.cfg);
+  let f = 0;
+  for (; f < frames && sim.winner == null; f++) {
+    ai.tick(sim);
+    probe.observe(sim.marbles, sim.step(16.7), 16.7);
+  }
+  return Object.assign(metrics(probe.report()), { winner: sim.winner == null ? "—" : "s" + sim.winner, ftw: f });
 }
 
 const f2 = (n, w = 6) => (typeof n === "number" ? n.toFixed(2) : String(n)).padStart(w);
@@ -186,6 +207,29 @@ if (which === "all" || which === "tilt") {
     rows.push(Object.assign({ name: "N=" + N + " tilt +gut+unstick" }, runMatch(mk(N, { domeProfile: "tilt", k_dome: 2.2, unstickMs: 1600, gutterSpeed: 5, stopEps: 0.3 }))));
   }
   table(rows, TCOLS);
+}
+
+// ── SWEEP 7: TILT UNDER *MOVING* DEFENSE — the deferred FFA revisit. SWEEP 6 judged tilt against STATIC goalies (runMatch parks
+//    every paddle dead-center, right where a tilt facet aims → tilt always maximally blocked, piles up, stalls). This drives real
+//    bots that ATTACK and DEFEND (steer the paddle to intercept). The hypothesis: a moving goalie can't be everywhere, so tilt's
+//    constant toward-the-mouth pressure CONVERTS where the static sweep said it dies. Read caps↑, stall↓, and that it TERMINATES. ──
+if (which === "all" || which === "botdef") {
+  console.log("\n### TILT UNDER MOVING DEFENSE — all-bot FFA (bots attack AND steer their goalies), up to " + FRAMES + " frames ###");
+  console.log("(vs SWEEP 6's static goalies. ftw = frames-to-winner (" + FRAMES + " = hit the cap, no winner). caps must stay healthy, stall must fall)\n");
+  const BCOLS = [
+    { h: "variant", k: "name", w: 30 }, { h: "winner", k: "winner", w: 7 }, { h: "ftw", k: "ftw", w: 6, int: true },
+    { h: "caps", k: "captures", w: 5, int: true }, { h: "center%", k: "center", w: 7 }, { h: "rim%", k: "rim", w: 6 },
+    { h: "spd p50", k: "p50", w: 7 }, { h: "stallP", k: "stallPlt", w: 7 }, { h: "stallRim", k: "stallRim", w: 8 }, { h: "stuckU", k: "stuckUn", w: 6, int: true },
+  ];
+  const mk = (N, over) => { const c = randomMatch({ N, seed: 1234, paddle: true, timerMs: 180000 }); return Object.assign(c, over); };
+  const rows = [];
+  for (const N of [4, 6, 8]) {
+    rows.push(Object.assign({ name: "N=" + N + " flatbay+gut (SHIPPED)" }, runBotMatch(mk(N, {}))));
+    rows.push(Object.assign({ name: "N=" + N + " tilt pure" }, runBotMatch(mk(N, { domeProfile: "tilt", k_dome: 2.2, unstickMs: 0, gutterSpeed: 0, stopEps: 0.3 }))));
+    rows.push(Object.assign({ name: "N=" + N + " tilt center-tent of.6" }, runBotMatch(mk(N, { domeProfile: "tilt", k_dome: 2.2, tiltOuterFlatFrac: 0.6, unstickMs: 0, gutterSpeed: 0, stopEps: 0.3 }))));
+  }
+  table(rows, BCOLS);
+  console.log("\n(if tilt-pure now terminates with healthy caps + low stall, the FFA pyramid HOLDS vs real defense — the static sweep was the pessimist)");
 }
 
 // ── SWEEP 5: PLAYER-COUNT SCALING — N=2..24, health + captures + a wall-clock PERF proxy (seeded random tables) ──
