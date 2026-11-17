@@ -346,6 +346,57 @@ if (which === "all" || which === "goalie") {
   table(["easy", "normal", "hard", "ace"].map((t) => battery(t, true)), GCOLS);
 }
 
+// ── SWEEP 11: CHARACTER SHAKEDOWN — round-robin of every hidden personality vs every other (2P duels, governed), through the probe
+//    bench. Cell[A][B] = A's win% as seat 0 vs B as seat 1 (the DIAGONAL A-vs-A shows the 2P seat-0 advantage baseline). capDiff is
+//    the less seat-biased strength read. Surfaces which personalities beat which + an overall ranking. ──
+if (which === "all" || which === "personas") {
+  console.log("\n### CHARACTER SHAKEDOWN — round-robin 2P duels (row = seat0 char, col = seat1 char), avg of 6 seeds ###");
+  console.log("(cell = seat0 WIN%; diagonal = the 2P seat-0 advantage baseline. compare [A][B] vs [B][A] for the true edge. governed + furniture + charge/stun all live)\n");
+  const CHARS = ["mouse", "bunny", "bear", "rat", "cow"];
+  const SEEDS = [11, 23, 37, 51, 67, 83];
+  const duel = (A, B) => {
+    let wins = 0, cd = 0;
+    for (const sd of SEEDS) {
+      const cfg = randomMatch({ N: 2, seed: 1234, paddle: true, paddleStun: true, nudge: true, timerMs: 90000 });
+      cfg.obstacles = makeObstacles(cfg, { seed: 55 }); cfg.startStock = 6;
+      const sim = makeSim(cfg, { seed: sd });
+      const ai = makeBots(sim, { seed: sd, characterOf: (s) => (s === 0 ? A : B) });
+      let c0 = 0, c1 = 0, f = 0; const cap = 60 * 90;
+      while (sim.winner == null && f < cap) { ai.tick(sim); for (const e of sim.step(16.7)) if (e.type === "capture") { if (e.to === 0) c0++; else if (e.to === 1) c1++; } f++; }
+      if (sim.winner === 0) wins++; cd += (c1 - c0);
+    }
+    return { win: wins / SEEDS.length, cd: cd / SEEDS.length };
+  };
+  const cells = {}, avgW = {}, avgCd = {};
+  for (const A of CHARS) { cells[A] = {}; let sw = 0, sc = 0; for (const B of CHARS) { const r = duel(A, B); cells[A][B] = r; sw += r.win; sc += r.cd; } avgW[A] = sw / CHARS.length; avgCd[A] = sc / CHARS.length; }
+  console.log("win%     ".padEnd(9) + CHARS.map((c) => c.slice(0, 6).padStart(7)).join("") + "    avg");
+  for (const A of CHARS) console.log(A.padEnd(9) + CHARS.map((B) => (String(Math.round(cells[A][B].win * 100)) + "%").padStart(7)).join("") + "   " + (Math.round(avgW[A] * 100)) + "%");
+  console.log("\ncapDiff  ".padEnd(9) + CHARS.map((c) => c.slice(0, 6).padStart(7)).join("") + "    avg");
+  for (const A of CHARS) console.log(A.padEnd(9) + CHARS.map((B) => cells[A][B].cd.toFixed(1).padStart(7)).join("") + "   " + avgCd[A].toFixed(1));
+  console.log("\nStrength ranking (avg capDiff as seat0 across all opponents — less seat-biased than win%):");
+  for (const [c, v] of Object.entries(avgCd).sort((a, b) => b[1] - a[1])) console.log("  " + c.padEnd(8) + v.toFixed(2) + "   (win " + Math.round(avgW[c] * 100) + "%)");
+
+  // per-character FIELD telemetry (homogeneous all-same-character matches, read through the probe heat-map bench)
+  console.log("\n-- per-character FIELD telemetry (homogeneous, probe heat-map bench, FFA 4P) --");
+  const PTC = [
+    { h: "character", k: "name", w: 10 }, { h: "caps", k: "captures", w: 6 }, { h: "center%", k: "center", w: 7 }, { h: "rim%", k: "rim", w: 6 },
+    { h: "spd p50", k: "p50", w: 7 }, { h: "stallP", k: "stallPlt", w: 7 }, { h: "stun", k: "stun", w: 5 }, { h: "sling", k: "sling", w: 5 }, { h: "stuckU", k: "stuckUn", w: 6, int: true },
+  ];
+  const prows = CHARS.map((char) => {
+    const acc = { captures: 0, center: 0, rim: 0, p50: 0, stallPlt: 0, stuckUn: 0, stun: 0, sling: 0 };
+    for (const sd of [7, 23, 101]) {
+      const cfg = randomMatch({ N: 4, seed: 1234, paddle: true, paddleStun: true, nudge: true });
+      cfg.obstacles = makeObstacles(cfg, { seed: 55 });
+      const r = runBotMatch(cfg, FRAMES, sd, { character: char });
+      acc.captures += r.captures; acc.center += r.center; acc.rim += r.rim; acc.p50 += r.p50; acc.stallPlt += r.stallPlt; acc.stuckUn += r.stuckUn;
+      acc.stun += (r.hits && r.hits.stun) || 0; acc.sling += (r.hits && r.hits.slingshot) || 0;
+    }
+    for (const k of Object.keys(acc)) acc[k] /= 3;
+    return Object.assign({ name: char }, acc);
+  });
+  table(prows, PTC);
+}
+
 // ── SWEEP 5: PLAYER-COUNT SCALING — N=2..24, health + captures + a wall-clock PERF proxy (seeded random tables) ──
 if (which === "all" || which === "scale") {
   console.log("\n### PLAYER-COUNT SCALING — random tables, " + FRAMES + " frames, flatbay ###");
