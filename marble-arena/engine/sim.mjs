@@ -8,7 +8,7 @@
 // Marbles are conserved: total count never changes; a goal capture only moves `owner`. Win = a seat owns ZERO marbles.
 
 import { makeConfig, MARBLE, LOZENGE_WIDTH_FRAC } from "./config.mjs";
-import { buildArena, domeAccel } from "./geometry.mjs";
+import { buildArena, domeAccel, tiltAccel } from "./geometry.mjs";
 import { sensorEffect } from "./sensors.mjs";   // pass-through / trigger furniture: gate (one-way), saucer (capture-eject), magnet
 
 function mulberry32(a) { return function () { a |= 0; a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
@@ -323,10 +323,16 @@ export function makeSim(cfgIn, opts) {
 
   // resolve walls for one marble over a single (sub)step of length dt; integrates position with swept wall bounces
   function moveAndWalls(m, dt) {
-    // dome + friction on velocity first (semi-implicit)
+    // field + friction on velocity first (semi-implicit). TILT is a directional faceted drain; every other profile is the
+    // radial dome (byte-identical path, left verbatim).
     const r = Math.hypot(m.x, m.y) || 1e-6;
-    const a = domeAccel(arena, r, cfg.k_dome);
-    m.vx += (m.x / r) * a * dt; m.vy += (m.y / r) * a * dt;
+    if (cfg.domeProfile === "tilt") {
+      const f = tiltAccel(arena, m.x, m.y, cfg.k_dome);
+      m.vx += f.ax * dt; m.vy += f.ay * dt;
+    } else {
+      const a = domeAccel(arena, r, cfg.k_dome);
+      m.vx += (m.x / r) * a * dt; m.vy += (m.y / r) * a * dt;
+    }
     const fr = Math.max(0, 1 - friction * dt);
     m.vx *= fr; m.vy *= fr;
     // ENGLISH (opt-in): spin curves the flight (Magnus) and bleeds off over time — gives bounces a lingering "english" feel
@@ -455,8 +461,13 @@ export function makeSim(cfgIn, opts) {
         // no perpetual creep down a shallow slope, so a rested marble can actually be re-flicked.
         if (cfg.stopEps > 0 && sp < cfg.stopEps) {
           const rr = Math.hypot(m.x, m.y) || 1e-6;
-          // terminal creep speed here = domeAccel / friction; if that is below the deadzone, the dome can't sustain motion → park.
-          if (domeAccel(arena, rr, cfg.k_dome) < friction * cfg.stopEps) { m.vx = 0; m.vy = 0; m.spin = 0; m.settled = true; m._restN = cfg.restSteps; continue; }
+          // terminal creep speed here = field accel / friction; if the field here is too weak to sustain motion → park. For TILT
+          // the slope is ~k everywhere except the tiny apex core, so a ball on a face keeps creeping to its goal (never parks
+          // mid-face) and only the apex can rest — exactly the "no open-space stall" intent.
+          const fmag = (cfg.domeProfile === "tilt")
+            ? (() => { const f = tiltAccel(arena, m.x, m.y, cfg.k_dome); return Math.hypot(f.ax, f.ay); })()
+            : domeAccel(arena, rr, cfg.k_dome);
+          if (fmag < friction * cfg.stopEps) { m.vx = 0; m.vy = 0; m.spin = 0; m.settled = true; m._restN = cfg.restSteps; continue; }
         }
         if (sp < cfg.restEps) { m._restN = (m._restN || 0) + 1; if (m._restN >= cfg.restSteps) m.settled = true; }
         else { m._restN = 0; m.settled = false; }
@@ -846,6 +857,26 @@ if (typeof process !== "undefined" && process.argv?.[1]?.replace(/\\/g, "/").end
     s.step(16.7); const ms = s.byId(slow.id), mf = s.byId(fast.id);
     ok(Math.abs(Math.hypot(ms.vx, ms.vy) - 5) < 0.6, "gutter → a slow rim marble is channelled toward the nearest open goal at ~gutterSpeed");
     ok(Math.hypot(mf.vx, mf.vy) > 6, "gutter does NOT catch a FAST rim shot (the capped-speed anti-abuse)"); }
+
+  // ── TILT field (opt-in; domeProfile:"tilt") — the faceted pyramid/tent. A ball left dead in OPEN SPACE never stalls: the
+  //    persistent downhill drains it to a goal, and because the slope is per-face toward the goal MOUTH it reaches a goal, not
+  //    a wall corner. This is the dome's original intent done faceted. Default profile is NOT tilt (base model unchanged). ──
+  { // a marble dropped at rest mid-field on a flatbay (flat center) can just sit; the SAME drop on tilt drains to a goal
+    const mk = (prof) => { const s = makeSim({ N: 4, radius: 10, startStock: 1, domeProfile: prof, k_dome: 2.2, k_friction: 1.15, stopEps: 0.3 }, { seed: 11 });
+      const m = s.marbles[0]; m.owner = 2; m.state = 1; m.settled = false; m.x = 2.5; m.y = 1.3; m.vx = 0; m.vy = 0;   // dead in open space, off-axis
+      let captured = false; for (let i = 0; i < 400 && !captured; i++) for (const e of s.step(16.7)) if (e.type === "capture") captured = true;
+      return { captured, r: Math.hypot(s.byId(m.id).x, s.byId(m.id).y), st: s.byId(m.id).state }; };
+    const flat = mk("flatbay"), tilt = mk("tilt");
+    ok(!flat.captured, "flatbay: a ball dead in the flat center just SITS there (the open-space stall tilt is meant to cure)");
+    ok(tilt.captured || tilt.st === 2, "tilt: the same dead-in-open-space ball DRAINS downhill and is captured at a goal (no open-space stall)"); }
+  { // the tilt drain reaches a GOAL edge, not a wall vertex: track where a slow off-goal ball ends up
+    const s = makeSim({ N: 6, radius: 12, startStock: 1, domeProfile: "tilt", k_dome: 2.0, k_friction: 1.15, stopEps: 0.3 }, { seed: 12 });
+    const m = s.marbles[0]; m.owner = 3; m.state = 1; m.settled = false; m.x = 0.2; m.y = 0.2; m.vx = 0; m.vy = 0;
+    let captured = false; for (let i = 0; i < 500 && !captured; i++) for (const e of s.step(16.7)) if (e.type === "capture") captured = true;
+    ok(captured, "tilt N=6: a ball nudged off the apex rolls down a face and is captured (drains to a goal mouth)"); }
+  { // OFF by default: tilt must be explicitly requested — a default sim is radial, so a dead-center ball does NOT auto-drain
+    const s = makeSim({ N: 4, radius: 10, startStock: 1, k_friction: 1.15 }, { seed: 13 });
+    ok((s.cfg.domeProfile || "paraboloid") !== "tilt", "default field is not tilt (opt-in; base model unchanged)"); }
 
   // ── pivoting flippers (opt-in; mined from js_flipper_redux_tree / js_pinball / JensonChoi + FarSight geometry) ──
   ok(makeSim({ N: 2 }, { seed: 1 }).snapshot().flippers === null, "flippers off by default (snapshot.flippers null)");

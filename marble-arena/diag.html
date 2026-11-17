@@ -45,6 +45,8 @@
     <option value="bay6">flatbay f=0.6</option>
     <option value="bay65">flatbay f=0.65</option>
     <option value="lip">lipbay (rim lip)</option>
+    <option value="tilt">tilt: pyramid (full slope)</option>
+    <option value="tent">tilt: center-tent of=0.6 (2P default)</option>
   </select>
   <select id="anti" title="anti-stall mechanic override">
     <option value="">anti-stall: preset</option>
@@ -99,6 +101,7 @@
 import { makeSim } from "./engine/sim.mjs";
 import { headToHead, randomMatch } from "./engine/presets.mjs";
 import { makeProbe } from "./engine/probe.mjs";
+import { tiltAccel } from "./engine/geometry.mjs";
 import { SEAT_COLORS } from "./engine/config.mjs";
 
 const $ = (id) => document.getElementById(id);
@@ -125,6 +128,8 @@ function build() {
   else if (d === "bay6") { cfg.domeProfile = "flatbay"; cfg.domeFlatFrac = 0.6; cfg.k_dome = 2.2; }
   else if (d === "bay65") { cfg.domeProfile = "flatbay"; cfg.domeFlatFrac = 0.65; cfg.k_dome = 2.2; }
   else if (d === "lip") { cfg.domeProfile = "lipbay"; cfg.domeFlatFrac = 0.5; cfg.domeRimLip = 0.4; cfg.k_dome = 2.2; }
+  else if (d === "tilt") { cfg.domeProfile = "tilt"; cfg.k_dome = 2.2; cfg.tiltOuterFlatFrac = 1; cfg.stopEps = 0.3; }
+  else if (d === "tent") { cfg.domeProfile = "tilt"; cfg.k_dome = 2.2; cfg.tiltOuterFlatFrac = 0.6; cfg.stopEps = 0.3; }
   const a = $("anti").value;   // anti-stall override
   if (a === "none") { cfg.unstickMs = 0; cfg.gutterSpeed = 0; }
   else if (a === "unstick") { cfg.unstickMs = 1600; cfg.gutterSpeed = 0; }
@@ -162,6 +167,31 @@ function drawArena(toPx) {
     for (const w of (e.walls || [{a:e.a,b:e.b}])) { const [ax,ay]=toPx(w.a.x,w.a.y),[bx,by]=toPx(w.b.x,w.b.y); ctx.beginPath(); ctx.moveTo(ax,ay); ctx.lineTo(bx,by); ctx.stroke(); }
     if (e.goal) { const [ax,ay]=toPx(e.goal.a.x,e.goal.a.y),[bx,by]=toPx(e.goal.b.x,e.goal.b.y); ctx.strokeStyle = hex(SEAT_COLORS[e.owner%SEAT_COLORS.length])+"55"; ctx.setLineDash([5,4]); ctx.beginPath(); ctx.moveTo(ax,ay); ctx.lineTo(bx,by); ctx.stroke(); ctx.setLineDash([]); }
   }
+}
+// TILT overlay: the pyramid/tent made visible — the ridge lines (pyramid edges / the 2P fold) in cyan, and a field of small
+// downhill arrows sampling tiltAccel so you can SEE every face draining toward its own goal mouth.
+function drawTilt(toPx) {
+  if ((sim.cfg.domeProfile || "") !== "tilt") return;
+  const arena = sim.arena, R = arena.radius, N = arena.N;
+  // ridges: rays from the apex (center) out to each N-gon vertex (the creases between faces); for N=2 the fold is the y=0 line
+  ctx.strokeStyle = "#39d0ff"; ctx.lineWidth = 1; ctx.setLineDash([4,5]); ctx.globalAlpha = 0.7;
+  const [cx,cy] = toPx(0,0);
+  if (N === 2) { const { hw } = bounds(); const [ax,ay]=toPx(-hw,0),[bx,by]=toPx(hw,0); ctx.beginPath(); ctx.moveTo(ax,ay); ctx.lineTo(bx,by); ctx.stroke(); }
+  else { for (let i=0;i<N;i++){ const a=i*Math.PI*2/N, [vx,vy]=toPx(R*Math.cos(a), R*Math.sin(a)); ctx.beginPath(); ctx.moveTo(cx,cy); ctx.lineTo(vx,vy); ctx.stroke(); } }
+  ctx.setLineDash([]);
+  // apex marker
+  ctx.fillStyle = "#39d0ff"; ctx.beginPath(); ctx.arc(cx,cy,3,0,7); ctx.fill();
+  // downhill arrows on a grid (direction = where a dead ball would drain)
+  ctx.strokeStyle = "#39d0ff"; ctx.globalAlpha = 0.5; ctx.lineWidth = 1;
+  const { hw, hh } = bounds(); const step = Math.max(hw,hh)/7;
+  for (let gx=-hw+step*0.5; gx<hw; gx+=step) for (let gy=-hh+step*0.5; gy<hh; gy+=step) {
+    if (Math.hypot(gx,gy) > R*1.02) continue;
+    const f = tiltAccel(arena, gx, gy, 1); const L = Math.hypot(f.ax,f.ay); if (L < 1e-6) continue;
+    const ux=f.ax/L, uy=f.ay/L, len=step*0.42; const [x0,y0]=toPx(gx,gy), [x1,y1]=toPx(gx+ux*len, gy+uy*len);
+    ctx.beginPath(); ctx.moveTo(x0,y0); ctx.lineTo(x1,y1);
+    const ang=Math.atan2(y1-y0,x1-x0); ctx.lineTo(x1-6*Math.cos(ang-0.4), y1-6*Math.sin(ang-0.4)); ctx.moveTo(x1,y1); ctx.lineTo(x1-6*Math.cos(ang+0.4), y1-6*Math.sin(ang+0.4)); ctx.stroke();
+  }
+  ctx.globalAlpha = 1;
 }
 function drawHeat(toPx) {
   const g = probe.grid(); if (!g.max) return;
@@ -278,6 +308,7 @@ function draw() {
   if (layers.Heat) drawHeat(toPx);
   if (layers.Stalls) drawStalls(toPx);
   drawArena(toPx);
+  drawTilt(toPx);
   if (layers.Props) drawProps(toPx);
   if (layers.Marbles) drawMarbles(toPx);
   stats();

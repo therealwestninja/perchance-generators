@@ -81,8 +81,41 @@ export function buildArena(cfgIn) {
 // that only falls away past domeFlatFrac of the radius (a flat play area with a rim lip).
 export function domeHeight(arena, r) {
   const t = Math.min(1, Math.abs(r) / arena.radius), cfg = (arena && arena.cfg) || {};
-  if ((cfg.domeProfile || "paraboloid") === "flatbay") { const f = cfg.domeFlatFrac == null ? 0.45 : cfg.domeFlatFrac; const u = t <= f ? 0 : (t - f) / (1 - f); return 1 - u * u; }
+  const prof = cfg.domeProfile || "paraboloid";
+  if (prof === "flatbay") { const f = cfg.domeFlatFrac == null ? 0.45 : cfg.domeFlatFrac; const u = t <= f ? 0 : (t - f) / (1 - f); return 1 - u * u; }
+  if (prof === "tilt") return 1 - t;   // a straight CONE: apex 1 at center, linear fall to 0 at rim (the pyramid/tent faces,
+                                       // approximated radially for the mesh — the facet creases are a per-wedge detail of tiltAccel)
   return 1 - t * t;
+}
+
+// FACETED TILT field (domeProfile:"tilt") — the "pinball table per player" geometry. Returns the DOWNHILL acceleration VECTOR
+// {ax,ay} at (x,y): a pyramid/tent with its apex at the arena center, each seat's wedge a flat face sloping down to THAT seat's
+// goal edge. Within a face the downhill is CONSTANT and equals the face's outward normal (points at the goal MOUTH, not a
+// vertex → drains toward goals, never pins in a corner). Magnitude = k. A tiny apex core (tiltCoreFrac·radius) eases the slope
+// 0→k so the exact center (where the facet is ambiguous) isn't an impulse discontinuity. 2P lozenge: a tent folded on the y=0
+// ridge, draining to the two short-end goals (the long side walls get no face). N-gon: the angular sector picks the face.
+export function tiltAccel(arena, x, y, k) {
+  const cfg = (arena && arena.cfg) || {};
+  let out;
+  if (arena.N === 2) {
+    // tent ridge along y=0 → above drains to the +Y goal, below to the −Y goal (short ends); walls (±X) never pull.
+    const top = arena.seats.find((s) => s.edge.goal.outward.y >= 0) || arena.seats[0];
+    const bot = arena.seats.find((s) => s.edge.goal.outward.y < 0) || arena.seats[0];
+    out = (y >= 0 ? top : bot).edge.goal.outward;
+  } else {
+    const step = TAU / arena.N;
+    let phi = Math.atan2(y, x); if (phi < 0) phi += TAU;
+    let idx = Math.floor(phi / step); if (idx < 0) idx = 0; if (idx >= arena.N) idx = arena.N - 1;
+    const seat = arena.seats[idx] || arena.seats[0];
+    out = seat.edge.goal.outward;    // seats are owner-ordered; seat i owns edge i = angular sector i
+  }
+  const r = Math.hypot(x, y), t = r / arena.radius;
+  const core = (cfg.tiltCoreFrac == null ? 0.06 : cfg.tiltCoreFrac) * arena.radius;
+  let s = core > 0 ? Math.min(1, r / core) : 1;                          // apex core: ease slope 0→full
+  const of = cfg.tiltOuterFlatFrac == null ? 1 : cfg.tiltOuterFlatFrac;  // outer flat bay: ease slope full→0 past `of` (center-only tent)
+  if (of < 1 && t > of) s *= Math.max(0, 1 - (t - of) / (1 - of));
+  const mag = k * s;
+  return { ax: out.x * mag, ay: out.y * mag };
 }
 
 // Outward radial acceleration MAGNITUDE at radius r (the dome's downhill nudge). The sim multiplies this by the OUTWARD unit
@@ -150,6 +183,35 @@ if (typeof process !== "undefined" && process.argv?.[1]?.replace(/\\/g, "/").end
   // lipbay profile: flat center, outward ramp, then the RIM LIP reverses to INWARD (negative accel) at the wall → anti-pin
   const lip = buildArena({ N: 6, radius: 10, domeProfile: "lipbay", domeFlatFrac: 0.45, domeRimLip: 0.4 });
   ok(near(domeAccel(lip, 3, 2), 0) && domeAccel(lip, 7, 2) > 0 && domeAccel(lip, 10, 2) < 0, "lipbay: 0 in the bay, outward mid, INWARD at the wall (the rim lip)");
+  // TILT profile: faceted pyramid/tent. Each face drains toward its own goal's outward normal (toward the goal MOUTH).
+  const tN4 = buildArena({ N: 4, radius: 10, domeProfile: "tilt" });   // verts at 0/90/180/270 → faces' outward normals at 45/135/225/315
+  const t0 = tiltAccel(tN4, 3, 3, 2);   // (45°) facet 0 → drains toward +x,+y
+  ok(t0.ax > 0 && t0.ay > 0, "tilt N=4: a ball in the +x+y face drains toward that face's goal (ax>0, ay>0)");
+  const t1 = tiltAccel(tN4, -3, 3, 2);  // (135°) facet 1 → −x,+y
+  ok(t1.ax < 0 && t1.ay > 0, "tilt N=4: the −x+y face drains the other way (ax<0, ay>0)");
+  ok(near(Math.hypot(t0.ax, t0.ay), 2, 1e-9), "tilt: downhill magnitude = k away from the apex core");
+  // every face drains toward a GOAL (positive dot of accel with the direction to some seat's goal center), never toward a bare vertex
+  for (let a = 0; a < TAU; a += TAU / 23) {
+    const px = 6 * Math.cos(a), py = 6 * Math.sin(a), f = tiltAccel(tN4, px, py, 2);
+    const best = tN4.seats.reduce((m, s) => { const d = (s.goalCenter.x - px) * f.ax + (s.goalCenter.y - py) * f.ay; return d > m ? d : m; }, -Infinity);
+    ok(best > 0, "tilt N=4: the downhill at angle " + a.toFixed(2) + " points toward a goal");
+  }
+  // apex gentling: ~0 slope at the exact center, full k past the core; direction still defined (no NaN)
+  const tc = tiltAccel(tN4, 0.01, 0.0, 2), tf = tiltAccel(tN4, 9, 0.01, 2);
+  ok(Math.hypot(tc.ax, tc.ay) < 0.5 && Number.isFinite(tc.ax), "tilt: the apex core eases the slope toward 0 (no razor-point impulse)");
+  ok(Math.abs(Math.hypot(tf.ax, tf.ay) - 2) < 1e-9, "tilt: full slope k outside the apex core");
+  // 2P lozenge tent: ridge on y=0 → above drains up (+Y goal), below drains down (−Y goal); x-position doesn't flip it
+  const tLoz = buildArena({ N: 2, radius: 10, domeProfile: "tilt" });
+  const up = tiltAccel(tLoz, 1, 4, 2), dn = tiltAccel(tLoz, -1, -4, 2);
+  ok(up.ay > 0 && dn.ay < 0, "tilt N=2: a tent folded on y=0 — above drains to the +Y goal, below to the −Y goal");
+  ok(Math.abs(up.ax) < 1e-9 && Math.abs(dn.ax) < 1e-9, "tilt N=2: the fold drains straight toward the short-end goals (no sideways pull toward the walls)");
+  ok(domeHeight(tN4, 0) === 1 && near(domeHeight(tN4, 10), 0) && domeHeight(tN4, 5) === 0.5, "tilt mesh height: a straight cone (apex 1 → rim 0)");
+  // center-only TENT (tiltOuterFlatFrac): full slope in the mid, eased back to 0 near the rim → a flat parkable rim bay
+  const tTent = buildArena({ N: 4, radius: 10, domeProfile: "tilt", tiltOuterFlatFrac: 0.6 });
+  const mid = tiltAccel(tTent, 3.5, 0.0, 2), rim = tiltAccel(tTent, 9.8, 0.0, 2);
+  ok(Math.abs(Math.hypot(mid.ax, mid.ay) - 2) < 1e-9, "tilt center-tent: full slope in the mid (sheds center loiterers outward)");
+  ok(Math.hypot(rim.ax, rim.ay) < 0.2, "tilt center-tent: slope eased to ~0 in the rim bay (balls park + are defended near the goals)");
+
   let threw = false; try { buildArena(); buildArena({ N: 3 }); } catch (_e) { threw = true; } ok(!threw, "buildArena junk-safe (N=3→square)");
   ok(buildArena({ N: 3 }).seats.length === 4, "N=3 bumps to square (4 seats)");
 

@@ -43,6 +43,8 @@ function runMatch(cfg, frames = FRAMES, seed = 7) {
     p50: r.speed.p50, p90: r.speed.p90, captures: r.hits.capture || 0, bank: r.hits.bankComplete || 0,
     clips: r.health.clipEvents, escaped: r.health.oobEscaped, stuckUn: r.health.stuckUnrecovered, stuckEp: r.health.stuckEpisodes,
     mag, sling, flags: r.flags.length,
+    stallPlt: r.stall ? +(r.stall.perLiveTick * 100).toFixed(2) : 0,   // % of live-marble-ticks spent stalled (slow+unsettled)
+    stallRim: r.stall ? +r.stall.rimPct.toFixed(1) : 0,                // of those stalls, what % are pinned on the rim (r>0.72R)
   };
 }
 
@@ -140,6 +142,50 @@ if (which === "all" || which === "modes") {
   ];
   const rows = variants.map(([name, cfg]) => Object.assign({ name }, runMatch(cfg)));
   table(rows, COLS);
+}
+
+// ── SWEEP 6: TILT FIELD — the faceted pyramid/tent vs the shipped flatbay(+gutter+unstick). The owner's design: each player's
+//    wedge tilts downhill to its OWN goal, apex at center (2P tent → 4P pyramid → N cone). Question: does the persistent
+//    faceted downhill kill open-space + rim stalls on its OWN (no reactive band-aids) while HOLDING captures? ──
+if (which === "all" || which === "tilt") {
+  console.log("\n### TILT-FIELD SWEEP — faceted pyramid vs the shipped flatbay, " + FRAMES + " frames ###");
+  console.log("(stallP = % of live-ball-ticks stalled; stallRim = % of those stalls pinned on the rim. lower stall = better; caps must HOLD)\n");
+  const TCOLS = [
+    { h: "variant", k: "name", w: 30 }, { h: "center%", k: "center", w: 7 }, { h: "rim%", k: "rim", w: 6 }, { h: "spd p50", k: "p50", w: 7 },
+    { h: "caps", k: "captures", w: 5, int: true }, { h: "stallP", k: "stallPlt", w: 7 }, { h: "stallRim", k: "stallRim", w: 8 },
+    { h: "clip", k: "clips", w: 4, int: true }, { h: "esc", k: "escaped", w: 4, int: true }, { h: "stuckU", k: "stuckUn", w: 6, int: true },
+  ];
+  // head-to-head (2P tent): shipped flatbay+unstick vs pure tilt vs tilt+gutter backstop
+  console.log("-- head-to-head 2P (flippers) --");
+  const h2h = [
+    ["flatbay f=0.6 +unstick (SHIPPED)", headToHead({ flippers: true })],
+    ["tilt k=2.2 (pure geometry)",       headToHead({ flippers: true, domeProfile: "tilt", k_dome: 2.2, unstickMs: 0, gutterSpeed: 0, stopEps: 0.3 })],
+    ["tilt k=1.4 (gentler slope)",       headToHead({ flippers: true, domeProfile: "tilt", k_dome: 1.4, unstickMs: 0, gutterSpeed: 0, stopEps: 0.3 })],
+    ["tilt k=3.2 (steeper slope)",       headToHead({ flippers: true, domeProfile: "tilt", k_dome: 3.2, unstickMs: 0, gutterSpeed: 0, stopEps: 0.3 })],
+  ];
+  table(h2h.map(([name, cfg]) => Object.assign({ name }, runMatch(cfg))), TCOLS);
+
+  // the center-TENT hybrid (tiltOuterFlatFrac) + the tilt-WITH-backstops, head-to-head — the two ways to rescue pure tilt
+  console.log("\n-- head-to-head 2P: rescue variants (center-tent hybrid, tilt + reactive backstops) --");
+  const h2h2 = [
+    ["flatbay f=0.6 +unstick (SHIPPED)", headToHead({ flippers: true })],
+    ["tilt center-tent of=0.6",          headToHead({ flippers: true, domeProfile: "tilt", k_dome: 2.2, tiltOuterFlatFrac: 0.6, unstickMs: 0, gutterSpeed: 0, stopEps: 0.3 })],
+    ["tilt center-tent of=0.6 +stopEps1",headToHead({ flippers: true, domeProfile: "tilt", k_dome: 2.2, tiltOuterFlatFrac: 0.6, unstickMs: 0, gutterSpeed: 0, stopEps: 1.0 })],
+    ["tilt k=2.2 +gutter+unstick",       headToHead({ flippers: true, domeProfile: "tilt", k_dome: 2.2, unstickMs: 1600, gutterSpeed: 5, stopEps: 0.3 })],
+  ];
+  table(h2h2.map(([name, cfg]) => Object.assign({ name }, runMatch(cfg))), TCOLS);
+
+  // FFA scaling: shipped flatbay+gutter+unstick vs pure tilt vs center-tent vs tilt+backstops, across the player-count range
+  console.log("\n-- FFA / scaling: shipped flatbay+gut  vs  pure tilt  vs  center-tent  vs  tilt+backstops --");
+  const rows = [];
+  const mk = (N, over) => { const c = randomMatch({ N, seed: 1234, paddle: true }); return Object.assign(c, over); };
+  for (const N of [4, 8, 16, 24]) {
+    rows.push(Object.assign({ name: "N=" + N + " flatbay+gut (SHIPPED)" }, runMatch(mk(N, {}))));
+    rows.push(Object.assign({ name: "N=" + N + " tilt pure" }, runMatch(mk(N, { domeProfile: "tilt", k_dome: 2.2, unstickMs: 0, gutterSpeed: 0, stopEps: 0.3 }))));
+    rows.push(Object.assign({ name: "N=" + N + " tilt center-tent of.6" }, runMatch(mk(N, { domeProfile: "tilt", k_dome: 2.2, tiltOuterFlatFrac: 0.6, unstickMs: 0, gutterSpeed: 0, stopEps: 0.3 }))));
+    rows.push(Object.assign({ name: "N=" + N + " tilt +gut+unstick" }, runMatch(mk(N, { domeProfile: "tilt", k_dome: 2.2, unstickMs: 1600, gutterSpeed: 5, stopEps: 0.3 }))));
+  }
+  table(rows, TCOLS);
 }
 
 // ── SWEEP 5: PLAYER-COUNT SCALING — N=2..24, health + captures + a wall-clock PERF proxy (seeded random tables) ──

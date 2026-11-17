@@ -112,7 +112,31 @@ Mine docs in `mines/`: `pinball-model-geometry-2.md` (cracked FarSight `.rez`!),
 - Lessons: you can't PROACTIVELY keep balls off the rim without starving rim-goals; the reactive/positional fixes that send stalled
   balls TOWARD goals win. "Reduced speed" is the key gutter anti-abuse lever (a defendable consolation drain, not a wall-chuck score).
 
+## Round 4 — the TILT field: a pinball table per player (2026-11-16, owner's design)
+- **The idea:** each player's wedge is a pinball table tilted downhill to its OWN goal; the halves meet at a center apex — 2P a
+  tent folded on the midline ridge, 4P a 4-face pyramid, N an N-face cone. The honest dome: a persistent FACETED downhill so
+  nothing stalls in open space, but drained to the GOAL MOUTH (the face's outward normal), not the nearest rim point (a wall/vertex
+  → the pinning the radial dome caused). NEW `domeProfile:"tilt"` — the field goes from a radial SCALAR to a directional VECTOR.
+- **BUILT:** `geometry.tiltAccel(arena,x,y,k)` → {ax,ay} (facet by angular sector, N=2 by sign(y)); `tiltCoreFrac` apex gentling +
+  `tiltOuterFlatFrac` outer flat bay; `domeHeight` → cone for the mesh; sim branches the field + park check on the profile (radial
+  bytes left verbatim → byte-identical base preserved). Opt-in, default still paraboloid. Self-tests in geometry + sim; 18 suites green.
+- **Pure pyramid LOSES in FFA** (sweep `node tools/sweep.mjs tilt`): the persistent slope + STATIC defenders drains balls into
+  defended goal mouths where they pile + creep-without-settling (N=4 caps 91→5, stall 5%→65%, stuckU 0→19). The tilt and the PARK
+  mechanic fight (tilt says never-rest, park says rest-when-slow). Only `tilt + gutter + unstick` edges caps at N≥8 (N=24 1026→1088).
+- **Center-TENT hybrid WINS 2P** (`tiltOuterFlatFrac:0.6` — full slope in the mid, flat parkable rim bay near the goals): vs the old
+  flatbay, head-to-head **captures +18% (11→13), stall 6.9%→1.6%, rim-death 95%→27%, livelier (p50 1.28→1.65), stuckU 0.** Strict win
+  on every axis, stable across seeds. Diagnosed because the flat rim lets balls settle + be defended instead of creeping into the mouth.
+- **SHIPPED:** `headToHead` now uses `domeProfile:"tilt", tiltOuterFlatFrac:0.6` (keeps its `unstickMs:1600` backstop). FFA/`randomMatch`
+  + game.html FFA/dual KEEP flatbay+gutter (tilt loses the 4P pyramid to static defenders). The 2P pinball/flipper buttons inherit the
+  tent automatically (they call `headToHead()` without the DOME override). Revert = `domeProfile:"flatbay"` in `headToHead`.
+- **diag.html:** dome selector gained `tilt` (pyramid) + `tent` (2P default); a cyan overlay draws the ridge lines (pyramid edges / the
+  2P fold) + downhill arrows sampling `tiltAccel`, so the tent/pyramid is visible. Verified live (2P tent 1.7% stall, 4P pyramid shown).
+- Lesson: the owner's dome intent was RIGHT, but the slope must stop before the DEFENDED rim — a center-only tent sheds open-space
+  loiterers yet still lets balls park + be defended at the goals. A slope all the way to the mouth just trades a rim-pin for a mouth-pile.
+
 ## Open design decisions (SPEC §12)
+- **FFA tilt revisit:** the 4P/FFA pyramid loses to STATIC defenders in the sweep (paddles don't move). With real/AI defense an
+  undefended goal scores — the sweep is pessimistic for tilt. Worth a re-test once bots actively defend (then the pyramid may hold).
 - Final title / branding (codename marble-arena); marble art style; hippo mascots or pure marbles.
 - Flick scheme: slingshot pull-back (current default) vs shuffleboard push — playtest.
 - Team-goal rule: teammate goals closed, or marbles in a teammate goal leave play / re-serve? (teams not yet in sim.)

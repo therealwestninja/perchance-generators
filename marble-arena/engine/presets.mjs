@@ -60,10 +60,13 @@ export function headToHead(over) {
   const cfg = makeConfig(Object.assign({
     N: 2, radius: R, startStock: 6, paddle: true, paddleStun: true, timerMs: 180000,
     k_friction: 0.9,          // a touch slippier than default so the ball keeps pinging off the furniture
-    // CENTER GEOMETRY (sweep-driven, tools/sweep.mjs): the paraboloid dome STARVES center play — it pins balls to the rim
-    // (53% rim-hug, 104/256 cells reached). A flat center BAY with only a rim lip warms the center AND flows better (more
-    // captures + 5× bank completions + livelier balls) while keeping the dome look. flatbay f=0.6 keeps a rim feed to the drains.
-    domeProfile: "flatbay", domeFlatFrac: 0.6,
+    // CENTER GEOMETRY (sweep-driven, tools/sweep.mjs → tilt): each player's half is a pinball table tilted downhill to its own
+    // goal, the two halves meeting at a center ridge (the apex) — the owner's "2 tables folded into a tent" design. This is the
+    // honest dome: a persistent faceted downhill so nothing stalls in open space, drained to the GOAL MOUTH (not a wall corner).
+    // tiltOuterFlatFrac 0.6 flattens the outer third into a parkable bay so balls settle + are defended near the goals instead of
+    // creeping into the mouth. vs the old flatbay: +18% captures, stall 6.9%→1.6%, rim-death 95%→27%, livelier (p50 1.28→1.65),
+    // stuckU 0. (Override domeProfile:"flatbay" to revert.) FFA keeps flatbay+gutter — tilt loses the 4P pyramid to static defenders.
+    domeProfile: "tilt", tiltOuterFlatFrac: 0.6,
     // physics pass: a real pinball table wants english off the furniture, a touch of energy loss on hard hits, and balls that
     // actually park for re-flick. All moderate + overridable; the base FFA game stays on the plain billiard model.
     spin: 1, spinCurve: 0.8, restitutionCurve: 0.012, stopEps: 0.25, maxBallSpeed: 60,

@@ -18,10 +18,19 @@ export const DEFAULTS = Object.freeze({
   lozengeWidthFrac: LOZENGE_WIDTH_FRAC,  // N=2 lozenge half-width = radius × this (overridable per match; see LOZENGE_WIDTH_FRAC)
   marbleRadius: 0.42,
   startStock: 7,           // marbles each seat starts owning
-  k_dome: 2.2,             // outward radial accel scale (a nudge, not a slide): + = dome (expels to rim), 0 = flat floor
-  domeProfile: "paraboloid", // center-floor shape: "paraboloid" (whole floor slopes out, starves the center) | "flatbay" | "lipbay"
+  k_dome: 2.2,             // field accel scale (a nudge, not a slide): + = dome (expels to rim), 0 = flat floor; for "tilt" = the downhill slope
+  domeProfile: "paraboloid", // floor shape: "paraboloid" (whole floor slopes out, starves center) | "flatbay" | "lipbay" | "tilt"
+  //   "tilt": NOT radial. A faceted pyramid/tent — apex at center, each seat's wedge a flat face draining toward THAT seat's GOAL
+  //   edge (direction = the face's outward normal, toward the goal MOUTH, never a vertex → no corner-pinning). 2P = a tent folded
+  //   on the midline ridge, 4P = a 4-face pyramid, N = an N-face cone. A persistent gentle downhill EVERYWHERE → nothing stalls in
+  //   open space (the dome's original intent, done faceted so balls drain to goals not walls). Magnitude = k_dome.
   domeFlatFrac: 0.45,      // flatbay/lipbay: inner fraction of the radius with ZERO radial accel (a flat center play bay)
   domeRimLip: 0.4,         // lipbay only: how hard the RIM LIP pulls a ball back inward at the wall (anti-pin proactive lever)
+  tiltCoreFrac: 0.06,      // "tilt" only: a tiny apex core (fraction of radius) over which the slope eases 0→full, so the exact
+                           //   center isn't a razor-point impulse discontinuity (the facet direction is ambiguous at r=0)
+  tiltOuterFlatFrac: 1,    // "tilt" only: beyond this fraction of the radius the slope eases back to 0 → a FLAT, parkable rim bay
+                           //   (a center-only TENT: sheds open-space/center loiterers outward but lets balls settle + be defended
+                           //   near the goals instead of creeping into the mouth). 1 = slope all the way to the rim (pure pyramid).
   k_friction: 1.15,        // velocity damping per second
   wallRestitution: 0.72,
   marbleRestitution: 0.9,
@@ -142,6 +151,7 @@ if (typeof process !== "undefined" && process.argv?.[1]?.replace(/\\/g, "/").end
   ok(makeConfig().N === 4, "default config N=4");
   ok(SEAT_COLORS.length >= 8, "at least 8 seat colors");
   ok(DEFAULTS.spin === 0 && DEFAULTS.restitutionCurve === 0 && DEFAULTS.stopEps === 0 && DEFAULTS.maxBallSpeed === 0, "physics pass is off by default (byte-identical base model)");
+  ok(DEFAULTS.domeProfile === "paraboloid" && DEFAULTS.tiltCoreFrac === 0.06, "default field is paraboloid (tilt is opt-in; byte-identical base)");
   ok(DEFAULTS.lozengeWidthFrac === LOZENGE_WIDTH_FRAC && makeConfig({ lozengeWidthFrac: 0.7 }).lozengeWidthFrac === 0.7, "lozenge width is a single-source overridable knob");
   let threw = false; try { makeConfig(null); makeConfig(undefined); } catch (_e) { threw = true; } ok(!threw, "makeConfig junk-safe");
   if (fails) { console.log("config.mjs: " + fails + " FAILED"); process.exit(1); }
