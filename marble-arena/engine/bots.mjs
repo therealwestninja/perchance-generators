@@ -257,7 +257,7 @@ export function makeBot(seat, opts) {
         : sim.cfg.maxFlickPower * powMul * (eff && eff.rollMul != null ? eff.rollMul : 1);   // ROLL-SPEED stat: rat rolls slow, bruiser firm (charge unscaled; rollMul≤1.1 stays < stun threshold)
       // WATCHDOG observe: record this shot's (target, power) + whether we've made PROGRESS (our owned count dropped since the last flick =
       // a marble of ours was captured away). A full window of the same target+power with NO progress → stuck() fires next tick.
-      if (loopgov) { let curOwn; try { curOwn = sim.counts()[seat]; } catch (_e) { curOwn = lastOwn; } loopgov.observe({ targetSeat: tgt.goalSeat, power, captured: curOwn < lastOwn }); lastOwn = curOwn; }
+      if (loopgov) { let curOwn; try { curOwn = sim.counts()[seat]; } catch (_e) { curOwn = lastOwn; } loopgov.observe({ targetSeat: tgt.goalSeat, power, captured: Number.isFinite(lastOwn) && curOwn < lastOwn }); lastOwn = curOwn; }   // first flick has no baseline (lastOwn=Infinity) → no phantom "progress"
       return sim.flick(seat, m.id, Math.cos(a) * power, Math.sin(a) * power);
     }
 

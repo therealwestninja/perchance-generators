@@ -20,6 +20,7 @@ const SOUNDS = {
   flipper:      { wave: "sawtooth", f0: 300, f1: 180, dur: 0.08, gain: 0.55 },
   paddle:       { wave: "triangle", f0: 360, f1: 300, dur: 0.07, gain: 0.45 },
   capture:      { wave: "sine",     f0: 500, f1: 900, dur: 0.12, gain: 0.55 },    // up-sweep
+  saucer:       { wave: "sine",     f0: 680, f1: 320, dur: 0.11, gain: 0.45 },    // soft "gulp" down-sweep (capture-and-hold)
   stun:         { wave: "triangle", f0: 300, f1: 120, dur: 0.13, gain: 0.55 },
   bankComplete: { wave: "sine",     f0: 520, f1: 520, dur: 0.11, gain: 0.55, arp: [1, 1.26, 1.5, 2] },  // arpeggio UP
   win:          { wave: "sine",     f0: 440, f1: 440, dur: 0.13, gain: 0.60, arp: [1, 1.25, 1.5, 2] },  // arpeggio UP
@@ -140,7 +141,7 @@ export function makeSfx(opts) {
 // ── guarded self-test — `node src/sfx.mjs` (fail-open contract + sound-map coverage; audio proven in the browser pane) ──
 if (typeof process !== "undefined" && process.argv?.[1]?.replace(/\\/g, "/").endsWith("src/sfx.mjs")) {
   let fails = 0; const ok = (c, m) => { if (!c) { fails++; console.log("  FAIL: " + m); } return !!c; };
-  const TYPES = ["bumper", "slingshot", "spinner", "target", "post", "bounce", "flipper", "paddle", "capture", "stun", "bankComplete", "win"];
+  const TYPES = ["bumper", "slingshot", "spinner", "target", "post", "bounce", "flipper", "paddle", "capture", "saucer", "stun", "bankComplete", "win"];
 
   // every listed event type has a sound spec
   for (const t of TYPES) ok(hasSound(t), "sound-spec exists for '" + t + "'");

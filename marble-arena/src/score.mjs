@@ -11,8 +11,10 @@ const BANK_COMBO_BUMP = 2;    // a local bankComplete is a "strong" bump — adv
 const hex = (n) => "#" + ((n >>> 0) & 0xffffff).toString(16).padStart(6, "0");
 const comma = (n) => String(n | 0).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
 
-// scoring-relevant hit types that pay out to e.by (combo-eligible for the local seat)
-const HIT_TYPES = new Set(["bumper", "slingshot", "spinner", "target", "flipper"]);
+// scoring-relevant hit types that pay out to e.by (combo-eligible for the local seat).
+// `saucer` carries a by+points payload from sensors.mjs (capture-and-eject, 150/200pt) — it IS a scoring sensor
+// (unlike `magnet`, which emits no by/points), so it tallies + combos like any other hit.
+const HIT_TYPES = new Set(["bumper", "slingshot", "spinner", "target", "flipper", "saucer"]);
 
 export function makeScore(opts) {
   const o = opts || {};
@@ -178,6 +180,16 @@ if (typeof process !== "undefined" && process.argv?.[1]?.replace(/\\/g, "/").end
   bk.onEvent({ type: "bankComplete", bankId: 1, by: 2, points: 5000, x: 0, y: 0 });
   ok(bk.state().perSeat[2] === 5000, "bankComplete credits e.by (seat 2 = 5000), got " + bk.state().perSeat[2]);
   ok(bk.state().total === 5000, "total = sum of perSeat");
+
+  // PROVE-THE-WIRE: a saucer capture (sensors.mjs emits {type:"saucer", by, points}) credits its owner + is combo-eligible
+  const sc = makeScore({ seat: 0, N: 2 });
+  sc.onEvent({ type: "saucer", id: 1, x: 0, y: 0, by: 0, points: 200 });   // local seat, combo×1
+  sc.onEvent({ type: "saucer", id: 2, x: 0, y: 0, by: 0, points: 200 });   // combo×2 → 400
+  ok(sc.state().perSeat[0] === 600, "saucer scores to e.by AND builds combo (200×1 + 200×2 = 600), got " + sc.state().perSeat[0]);
+  ok(sc.state().combo === 2, "saucer is combo-eligible (climbed to 2), got " + sc.state().combo);
+  const sc2 = makeScore({ seat: 0, N: 2 });
+  sc2.onEvent({ type: "saucer", id: 3, x: 0, y: 0, by: 1, points: 150 });  // opponent's saucer → flat to seat 1
+  ok(sc2.state().perSeat[1] === 150 && sc2.state().perSeat[0] === 0, "opponent saucer credits e.by flat (seat 1 = 150, local untouched)");
 
   // ignored types don't score
   const ig = makeScore({ seat: 0, N: 2 });

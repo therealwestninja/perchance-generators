@@ -111,8 +111,9 @@ export function pickTarget(sim, seat, rng, profile, lastGoal) {
   return { goalSeat: pick.index, powerShot, aimPoint };
 }
 
-// should this flick be a STUN power-shot (full power aimed at the enemy goalie — sim stuns on contact at speed ≥ cfg.paddleStunSpeed=15;
-// cfg.maxFlickPower=26 > 15, so a full-power shot already stuns)? gated by the master abilities toggle AND the per-flick rate.
+// should this flick be a STUN power-shot (full power aimed at the enemy goalie — sim stuns on contact at speed ≥ cfg.paddleStunSpeed,
+// default 30; a NORMAL shot (cfg.maxFlickPower=26) stays below it, so only a CHARGED shot (maxFlickPower + chargeBonusPower) actually
+// stuns)? gated by the master abilities toggle AND the per-flick rate. (wantPowerShot reads only the rate — the numbers are context.)
 export function wantPowerShot(rng, profile) {
   const p = profile || {};
   if (!p.abilitiesOn) return false;
@@ -202,7 +203,7 @@ if (typeof process !== "undefined" && process.argv?.[1]?.replace(/\\/g, "/").end
   // (pos 4 → its far side is wide open). a sliding-paddle config.
   const PADDLE = { 0: 0, 1: 0, 2: 4 };
   const makeFakeSim = (withPaddle) => ({
-    cfg: { paddle: true, flippers: false, nudge: false, paddleStun: true, paddleStunSpeed: 15, maxFlickPower: 26, marbleRadius: 0.42 },
+    cfg: { paddle: true, flippers: false, nudge: false, paddleStun: true, paddleStunSpeed: 30, maxFlickPower: 26, marbleRadius: 0.42 },
     arena: { N: 3, seats: [
       { index: 0, goalCenter: { x: 0, y: -10 }, inward: { x: 0, y: 1 }, edge: { goal: { outward: { x: 0, y: -1 }, dir: { x: 1, y: 0 }, center: { x: 0, y: -10 } } } },
       { index: 1, goalCenter: { x: 10, y: 0 }, inward: { x: -1, y: 0 }, edge: { goal: { outward: { x: 1, y: 0 }, dir: { x: 0, y: 1 }, center: { x: 10, y: 0 } } } },
