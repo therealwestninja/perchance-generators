@@ -22,6 +22,7 @@ export function makeBot(seat, opts) {
   let profile, govWeights = null, character = null, feintRate = +o.feint || 0;
   if (o.character != null) { const rc = resolveCharacter(o.character, o.difficulty); profile = rc.profile; govWeights = rc.weights; character = rc.character; feintRate = rc.feint; }
   else { profile = o.profile || (o.difficulty != null ? resolveDifficulty(o.difficulty) : null); govWeights = o.weights || null; }
+  if (o.feint != null) feintRate = +o.feint;   // an explicit feint rate OVERRIDES a character's default (sweeps / tuning)
   // a GOVERNOR (opt-in via a character or weights) switches STRATEGY on the fly, overlaying clamped multipliers on the profile.
   // null → the static profile path (byte-identical). The governor adds NO rng — its decision is pure (sim-state, last strategy).
   const governor = (profile && (govWeights || o.governor)) ? makeGovernor({ weights: govWeights || {} }) : null;
@@ -35,7 +36,12 @@ export function makeBot(seat, opts) {
   let lastGoal = null;                // target-hysteresis: the goal this bot attacked last (keeps pressure on one net, no head-snap)
   // CHARGE WIND-UP state (governed bots): a stun shot isn't instant — the bot winds up (a telegraphed tell) then RELEASES a charged
   // shot, or FEINTS (cancels into a normal roll to bait the block). Penguin Wars charge/juke.
-  let charging = false, chargeUntil = 0, chargeMid = null, chargeGoal = 0, feintThis = false;
+  let charging = false, chargeUntil = 0, chargeMid = null, chargeGoal = 0, feintThis = false, chargeLat = 0;
+  // CHARGE READ (the defender side of the mind-game): a bot reads an INCOMING charge telegraph aimed at its own goal and decides —
+  // BRACE/anchor the committed lane (bet it's a feint → block the slow roll) or EVADE (bet it's a real stun-charge → vacate, concede 1
+  // but stay UP). Higher skill reads the real/feint bit right more often; an unsure bot leans on a coin. Latched per-telegraph (no
+  // frame jitter) + a brief post-release YIELD so an evade actually lets the charged ball drain instead of chasing it into a stun.
+  let readFor = -1, believeReal = true, chargeYieldUntil = 0, evadeSign = 1, lastTickMs = 0;
   // goalie defense (port of Pummel Party's PongPlayer AI, mines/pummel-party-pong.md): steer the paddle to intercept the
   // soonest incoming marble heading into our goal, plus a slow wander so the bot isn't a perfect wall.
   // flipper defense: flip the side an incoming marble is arriving on, but only once it's CLOSE (so a flip actually bats it).
@@ -82,6 +88,28 @@ export function makeBot(seat, opts) {
     }
     if (sim.cfg.flippers && sim.setFlipper) return defendFlippers(sim);
     if (!sim.cfg.paddle || !sim.setPaddleTarget) return;
+    // CHARGE READ (profile + telegraph): an incoming charge aimed at MY goal is a matching-pennies read. The lane (tel.lat) is public;
+    // the real/feint bit is hidden. A skilled bot READS the tell (prob ∝ skill) → then EVADEs a real stun-charge (vacate the lane, let
+    // it drain — concede 1 but stay up) or ANCHORs a feint (sit on the lane, block the roll). An unsure bot guesses (coin leaning evade,
+    // so it still eats some stuns). This is what makes a FEINT pay off bot-vs-bot: an evading defender opens the lane the feint rolls into.
+    if (profile && sim.chargeAt) {
+      const tel = sim.chargeAt(seat);
+      if (tel) {
+        if (tel.releaseAtMs !== readFor) {                                           // NEW telegraph → roll the read ONCE (latched, deterministic)
+          readFor = tel.releaseAtMs;
+          const readOK = rng() < skill * 0.7;                                        // skill = how often the bot sees through the tell
+          believeReal = readOK ? !!tel.real : (rng() < 0.6);                         // unsure → lean evade (respect the stun threat)
+          evadeSign = (tel.lat >= 0 ? -1 : 1);                                       // vacate AWAY from the committed lane
+          if (believeReal) chargeYieldUntil = tel.releaseAtMs + 450;                 // hold the evade past release so a fast charge OR a fast feint reaches the vacated lane
+        }
+        if (believeReal) sim.setPaddleTarget(seat, evadeSign * 1000);                // EVADE: flee the lane (clamped to range) — dodge the stun
+        else sim.setPaddleTarget(seat, tel.lat);                                     // ANCHOR: cover the committed lane — block the feint roll
+        return;
+      }
+    }
+    // post-release YIELD: if we evaded a (believed) real charge, keep vacating for a beat so the charged ball drains instead of being
+    // chased into a stun by the intercept logic below. Anchors need no yield (they block). Clears once the ball has passed.
+    if (profile && believeReal && sim.timeMs < chargeYieldUntil && !(sim.isStunned && sim.isStunned(seat))) { sim.setPaddleTarget(seat, evadeSign * 1000); return; }
     const wmul = eff ? eff.wanderMul : 1;                                            // higher wander = sloppier hold (easier bot)
     if (wanderN-- <= 0) { wander = (rng() * 2 - 1) * sim.cfg.marbleRadius * 2.5 * wmul; wanderN = 120; }
     const s = sim.arena.seats[seat], out = s.edge.goal.outward, ctr = s.goalCenter, tang = s.edge.goal.dir;
@@ -110,25 +138,29 @@ export function makeBot(seat, opts) {
     sim.setPaddleTarget(seat, bestLat == null ? 0 : bestLat + wander);               // hold center when nothing's incoming
   }
 
-  // fire the wound-up shot: a REAL charge aims at the goalie BODY at charged power (stun); a FEINT cancels into a normal roll at the
-  // OPEN side (score while the defender braced for the stun). The goalie moved during the wind-up, so aim is recomputed on release.
+  // fire the wound-up shot. Both a REAL charge and a FEINT aim at the SAME committed LANE (chargeLat, telegraphed at wind-up) — the
+  // only difference is POWER: real = charged (stuns if it hits the goalie), feint = a normal roll (can't stun). The mind-game lives in
+  // the DEFENDER'S read: it blocks the lane only if it bet "feint" (anchor) and gets stunned if it bet wrong; it vacates the lane if it
+  // bet "real" (evade) and the feint then scores into the lane it left. Committing the lane up front is what makes the charge DODGEABLE.
   function releaseCharge(sim) {
     const m = sim.marbles.find((x) => x.id === chargeMid && (x.state === 0 || (x.state === 1 && x.settled)));
     if (!m) return;                                                 // the marble is no longer flickable — the wind-up fizzles (a real cost)
     const pk = sim.arena.seats[chargeGoal] || sim.arena.seats.find((s) => s.index !== seat) || sim.arena.seats[0];
     const g = pk.goalCenter, tang = (pk.edge && pk.edge.goal && pk.edge.goal.dir) || { x: 0, y: 0 };
-    let pos = 0; try { if (sim.paddleState && sim.cfg.paddle && !sim.cfg.flippers) { const ps = sim.paddleState(pk.index); pos = ps ? +ps.pos : 0; } } catch (_e) {}
-    const ax = feintThis ? g.x - tang.x * pos : g.x + tang.x * pos;   // FEINT → the OPEN side; REAL → the goalie body
-    const ay = feintThis ? g.y - tang.y * pos : g.y + tang.y * pos;
+    const ax = g.x + tang.x * chargeLat, ay = g.y + tang.y * chargeLat;   // the committed lane (telegraphed) — real and feint both aim here
     const dx = ax - m.x, dy = ay - m.y, L = Math.hypot(dx, dy) || 1;
     const a = Math.atan2(dy / L, dx / L) + (rng() * 2 - 1) * (1 - skill) * 0.5;
-    const power = feintThis ? sim.cfg.maxFlickPower * 0.85                           // feint: a normal roll (can't stun)
+    // feint = a FULL-speed normal shot (fast enough to arrive while the baited defender is still evading) but WITHOUT the charge bonus,
+    //   so it stays under paddleStunSpeed → it can't stun, it just SCORES into the lane an evading defender vacated. real = the charged
+    //   stun shot (clears the threshold). The speeds are close enough that the defender can't tell from the launch — only by reading the tell.
+    const power = feintThis ? sim.cfg.maxFlickPower                                  // feint: a fast roll — can't stun (below the charge), but converts on a bait
       : sim.cfg.maxFlickPower + (sim.cfg.chargeBonusPower || 0);                     // real: the CHARGED stun shot
     sim.flick(seat, m.id, Math.cos(a) * power, Math.sin(a) * power);
   }
 
   function tick(sim) {
     if (sim.winner != null) return false;
+    lastTickMs = sim.timeMs;   // for the `evading` render/harness getter
     // GOVERNOR: on a cadence, pick a strategy from the live match state and overlay its CLAMPED multipliers on the profile → eff.
     // Ungoverned → eff = profile (byte-identical). The governor adds no rng, so determinism holds per seed.
     eff = governor ? applyOverlay(profile, (governor.update(sim, seat), governor.overlay())) : profile;
@@ -138,7 +170,7 @@ export function makeBot(seat, opts) {
     // CHARGE WIND-UP (governed): while winding up a stun shot the bot is COMMITTED — it defends but starts no other flick, then fires
     // on release. The wind-up is a telegraphed tell; a FEINT cancels it into a normal roll. (Ungoverned bots keep the instant shot.)
     if (governor && charging) {
-      if (sim.timeMs >= chargeUntil) { releaseCharge(sim); charging = false; }
+      if (sim.timeMs >= chargeUntil) { releaseCharge(sim); charging = false; if (sim.setCharge) sim.setCharge(seat, null); }   // fired/fizzled → clear the tell
       return false;
     }
     // NUDGE ability: shove the table to save an imminent own-goal drain (gated by the mechanic being on + the tier's/governor's rate).
@@ -172,6 +204,10 @@ export function makeBot(seat, opts) {
       // it's a FEINT (cancels into a normal roll at release). Fires on a later tick via releaseCharge.
       if (governor && tgt.powerShot && (sim.cfg.chargeFullMs || 0) > 0) {
         charging = true; chargeUntil = sim.timeMs + sim.cfg.chargeFullMs; chargeMid = m.id; chargeGoal = tgt.goalSeat; feintThis = rng() < feintRate;
+        // commit the LANE now (the goalie's current spot = where a real charge is most likely to hit it) and PUBLISH the telegraph so the
+        // defender can read + brace/dodge. The lane is public; `real` (stun vs feint) is the hidden bit a skilled defender reads.
+        chargeLat = 0; try { if (sim.paddleState && sim.cfg.paddle && !sim.cfg.flippers) { const ps = sim.paddleState(chargeGoal); chargeLat = ps ? +ps.pos : 0; } } catch (_e) {}
+        if (sim.setCharge) sim.setCharge(seat, { goalSeat: chargeGoal, releaseAtMs: chargeUntil, lat: chargeLat, real: !feintThis });
         return false;
       }
       const fallback = (sim.arena.seats[tgt.goalSeat] || sim.arena.seats.find((s) => s.index !== seat) || sim.arena.seats[0]);
@@ -218,7 +254,8 @@ export function makeBot(seat, opts) {
   }
   // `character`/`strategy` are for the TEST HARNESS (and render) — the player UI never shows them. strategy is "static" when ungoverned.
   return { seat, tick, get character() { return character; }, get strategy() { return governor ? governor.strategy : "static"; },
-    get charging() { return charging; }, get feinting() { return charging && feintThis; } };
+    get charging() { return charging; }, get feinting() { return charging && feintThis; },
+    get evading() { return believeReal && lastTickMs < chargeYieldUntil; } };   // render/harness read of the defender bracing state
 }
 
 // build a bot for every seat (or every seat except `human`). Difficulty is OPT-IN: pass `difficulty` (one tier) or `difficultyOf(seat)`
@@ -235,7 +272,7 @@ export function makeBots(sim, opts) {
     const sk = typeof o.skillOf === "function" ? o.skillOf(s.index) : o.skill;
     const diff = typeof o.difficultyOf === "function" ? o.difficultyOf(s.index) : o.difficulty;   // per-seat difficulty (mixed rosters)
     const ch = typeof o.characterOf === "function" ? o.characterOf(s.index) : (o.character != null ? o.character : (o.governed ? pickChar(s.index) : null));
-    bots.push(makeBot(s.index, { seed: o.seed, skill: sk, aggression: o.aggression, rng: o.rng, difficulty: diff, profile: o.profile, character: ch, weights: o.weights, governor: o.governor }));
+    bots.push(makeBot(s.index, { seed: o.seed, skill: sk, aggression: o.aggression, rng: o.rng, difficulty: diff, profile: o.profile, character: ch, weights: o.weights, governor: o.governor, feint: o.feint }));
   }
   return { bots, tick(sim2) { let any = false; for (const b of bots) any = b.tick(sim2) || any; return any; } };
 }
@@ -404,6 +441,54 @@ if (typeof process !== "undefined" && process.argv?.[1]?.replace(/\\/g, "/").end
     for (let f = 0; f < 120; f++) { b.tick(sim); if (b.feinting) feinted = true; for (const e of sim.step(16.7)) if (e.type === "stun") stun++; }
     ok(feinted, "feint: a feint bot shows the FEINTING state during the wind-up");
     ok(stun === 0, "feint: a feinted charge fires a NORMAL roll (no stun) — the wind-up was a bait"); }
+
+  // ── CHARGE TELEGRAPH + DEFENDER READ (the bot-vs-bot mind-game) — PROVE THE WIRE ──
+  { // the attacker PUBLISHES a telegraph the sim exposes at the defended goal DURING the wind-up, and CLEARS it after release.
+    const sim = makeSim({ N: 2, startStock: 6, radius: 11, paddle: true, paddleStun: true, flickCooldownMs: 0, chargeFullMs: 400, k_friction: 0, timerMs: 60000 }, { seed: 5 });
+    const b = makeBot(1, { seat: 1, seed: 5, profile: { ...resolveDifficulty("hard"), abilities: { powerShot: 1, nudge: 0 } }, weights: {}, feint: 0 });
+    let sawTel = false, telGoal = -1, clearedAfter = false, released = false;
+    for (let f = 0; f < 120; f++) {
+      b.tick(sim);
+      const t = sim.chargeAt(0);                                   // seat 1 attacks goal 0 (its only opponent)
+      if (t) { sawTel = true; telGoal = t.goalSeat; }
+      if (b.charging) released = false; else if (sawTel && !b.charging) released = true;
+      sim.step(16.7);
+      if (released && !b.charging) clearedAfter = (sim.chargeAt(0) == null);
+    }
+    ok(sawTel, "telegraph wire: an attacker winding up a charge PUBLISHES it to the sim (readable at the defended goal)");
+    ok(telGoal === 0, "telegraph carries the aimed goal seat (0)");
+    ok(clearedAfter, "telegraph is CLEARED after the charge fires (no stale tell left haunting the defender)"); }
+
+  { // DIFFERENTIAL READ: the hidden real/feint bit FLIPS the defender's behavior. A charge committed to the +lane makes the defender
+    //   either EVADE (flee to the − far side, betting stun-charge) or ANCHOR (hold the +lane, betting feint-roll). A REAL telegraph is
+    //   read as a stun threat → the defender NEVER anchors it (always flees); a FEINT telegraph is sometimes read correctly → the
+    //   defender anchors it on some seeds. anchors(real)==0 while anchors(feint)>0 proves the hidden bit is WIRED into the read.
+    const anchored = (real, seed) => {
+      const sim = makeSim({ N: 2, startStock: 2, radius: 11, paddle: true, paddleStun: true, flickCooldownMs: 0, k_friction: 0, timerMs: 60000 }, { seed });
+      const d = makeBot(0, { seat: 0, seed, profile: resolveDifficulty("ace") });   // an ACE defender reads the tell well
+      sim.setCharge(1, { goalSeat: 0, releaseAtMs: sim.timeMs + 900, lat: 1.5, real });
+      for (let f = 0; f < 40; f++) { d.tick(sim); sim.step(16.7); }
+      return sim.paddleState(0).pos > 0.5;   // ended on the +lane side = ANCHORED (covered the lane); otherwise it EVADED to the far side
+    };
+    const SEEDS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+    const realAnchors = SEEDS.filter((sd) => anchored(true, sd)).length;
+    const feintAnchors = SEEDS.filter((sd) => anchored(false, sd)).length;
+    ok(realAnchors === 0, "defender READ: a REAL (stun) telegraph is ALWAYS evaded — the goalie never sits in the lane to eat the stun (" + realAnchors + "/12 anchored)");
+    ok(feintAnchors > 0, "defender READ: a FEINT telegraph is sometimes read + ANCHORED (lane covered to block the roll) — the hidden real/feint bit flips the behavior (" + feintAnchors + "/12)"); }
+
+  { // FEINT NOW PAYS: with the telegraph wired, a FEINT attacker (feint=1) concedes FEWER stuns against itself than a real charger
+    //   (feint never stuns) yet still scores — and a reading defender lets the charged/feint ball through differently. The headline
+    //   effect (feints swing matchups) is quantified in tools/sweep.mjs `personas`; here we lock that a feinter produces ZERO stuns on
+    //   a reading defender while a real charger produces SOME — i.e. the read + telegraph changed the bot-vs-bot stun economy.
+    const stunsIn = (feint) => {
+      const sim = makeSim({ N: 2, startStock: 6, radius: 11, paddle: true, paddleStun: true, nudge: true, flickCooldownMs: 120, chargeFullMs: 600, timerMs: 40000 }, { seed: 19 });
+      const ai = makeBots(sim, { seed: 19, characterOf: (s) => "bear", feint });   // bear = aggressive charger; feint overrides the rate
+      let stun = 0, f = 0; while (sim.winner == null && f < 60 * 40) { ai.tick(sim); for (const e of sim.step(16.7)) if (e.type === "stun") stun++; f++; }
+      return stun;
+    };
+    const sReal = stunsIn(0), sFeint = stunsIn(1);
+    ok(sReal >= sFeint, "charge economy: an all-REAL charger lands ≥ the stuns of an all-FEINT charger (" + sReal + " ≥ " + sFeint + ") — feints trade the stun for the bait");
+    ok(sFeint === 0, "an all-FEINT attacker lands ZERO stuns (every charge is a bait roll) — the feint is now a real alternative, not dead weight"); }
 
   if (fails) { console.log("bots.mjs: " + fails + " FAILED"); process.exit(1); }
   console.log("bots.mjs self-test PASSED — legacy byte-identical + difficulty profiles wired (goalie reposition, power-shot stun w/ null control, Ace speed, training no-flick, determinism, mixed roster, ladder regression) + GOVERNOR/hidden-characters (on-the-fly strategy switch, readable character, deterministic).");

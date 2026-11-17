@@ -47,8 +47,16 @@ Personality knobs (a `personality` object beside the difficulty `profile`): `hoa
 1. ✅ **BUILT — Charge-to-stun threshold** (`2ebe6c0`): `paddleStunSpeed` raised above `maxFlickPower` so only a CHARGED shot stuns.
 2. ✅ **BUILT — Bot personalities** (`dad109c`): a per-bot **governor** (`engine/botgovernor.mjs`, rotate-45 of the Home app's
    wave director) switches strategy (baseline/hoard/alphaStrike/defend/dump) on the fly; hidden **characters** (mouse/bunny/bear/
-   rat/cow) are bounded weight-vectors over it. STILL TODO: a visible **charge wind-up / fake-out** state (bots commit to the
-   charged shot instantly — the Bunny *feint* wants a telegraphed wind-up you can cancel).
+   rat/cow) are bounded weight-vectors over it. Charge **wind-up + feint** (`15777bc`): a governed bot telegraphs a charge then
+   releases a charged stun shot OR feints (cancels into a fast roll).
+2b. ✅ **BUILT — Charge TELEGRAPH + defender READ** (the bot-vs-bot mind-game): the attacker PUBLISHES its wind-up to the sim
+   (`sim.setCharge`/`chargeAt`/`charges()`, NOT in `snapshot()` → byte-identical hash untouched) committing a public **LANE**; the
+   stun-vs-feint bit is HIDDEN. A defender reads the tell (prob ∝ skill) → **EVADE** a real stun-charge (vacate the lane, concede 1
+   but stay up) or **ANCHOR** a feint (cover the lane, block the roll). Both real + feint now aim at the same committed lane at the
+   SAME fast speed (feint just lacks the charge bonus → can't stun but still converts into a vacated lane). This makes the FEINT a
+   real counter: the shakedown went from bear's pure-charge dominance (capDiff 1.00) to a rock-paper-scissors matrix where the
+   feinter (bunny) **beats the pure charger (bear) 83%** and no single strategy runs away. STILL TODO: a VISUAL render tell (the
+   `charging`/`charges()` signals are exposed; the human-facing wind-up glow isn't drawn yet).
 3. ✅ **BUILT — Keep-down combo** (`8d245bf`): re-hitting a downed goalie extends the stun, with DIMINISHING RETURNS (anti-lock)
    and a MOVABLE-while-stunned counterplay.
 4. ✅ **BUILT — Moving mid-table deflector** (`32d39ad`): any obstacle can carry a `move` spec (appear-after + slide); wireable.

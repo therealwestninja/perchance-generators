@@ -56,6 +56,14 @@ export function makeSim(cfgIn, opts) {
   const paddleStunUntil = new Array(N).fill(0);   // timeMs until which a struck paddle is knocked out (Penguin Wars stun)
   const paddleStunStart = new Array(N).fill(0);   // when the current knockdown began — keep-down extends the end, capped at start + paddleStunMaxMs
   const paddleStunCount = new Array(N).fill(0);   // # of stuns this episode — drives DIMINISHING RETURNS (each repeat adds less)
+  // CHARGE TELEGRAPH (opt-in; an attacker winding up a charge publishes it here so a DEFENDER bot can read the tell and brace/dodge —
+  // the Penguin Wars mind-game, bot-vs-bot). Per attacker seat: {goalSeat, releaseAtMs, lat, real} or null. The LANE (lat) is public
+  // (the slingshot visibly points there); whether it's a stun-charge or a feint-roll (`real`) is the hidden bit the defender must READ.
+  // NOT in snapshot() → the determinism/byte-identical hash is untouched; bots reach it via chargeAt()/charges(). Nothing in step() reads it.
+  const chargeTel = new Array(N).fill(null);
+  const setCharge = (seat, t) => { if (seat >= 0 && seat < N) chargeTel[seat] = t || null; };
+  // the soonest live charge aimed at `goalSeat` (ignores a stale/leaked telegraph whose release is well past). null = nothing incoming.
+  const chargeAt = (goalSeat) => { let best = null; for (let s = 0; s < N; s++) { const t = chargeTel[s]; if (t && t.goalSeat === goalSeat && timeMs <= t.releaseAtMs + 500 && (best == null || t.releaseAtMs < best.releaseAtMs)) best = t; } return best; };
   const isStunned = (seat) => cfg.paddleStun && timeMs < paddleStunUntil[seat];
   const paddleHalfLen = () => cfg.paddleHalfLenFrac * (cfg.goalWidthFrac * arena.seats[0].edge.length);
   const paddleRange = () => cfg.paddleRangeFrac * (cfg.goalWidthFrac * arena.seats[0].edge.length);
@@ -594,6 +602,7 @@ export function makeSim(cfgIn, opts) {
   const api = { cfg, arena, seed, step, flick, counts, groupCounts, snapshot, byId, timeLeftMs, setPaddleInput, setPaddleTarget, setPaddleSpeedScale, worldToPaddlePos, paddleState, paddleSeg, setFlipper, flipperSeg, nudge,
     groupOf: (s) => groups[s], activeGroups: () => activeGroups.slice(), isClosed: (s) => closedSet.has(s),
     isStunned: (s) => isStunned(s), isTilted: (s) => isTilted(s),   // goalie-down state (a bot capitalizes a stun by scoring through it)
+    setCharge, chargeAt, charges: () => chargeTel.slice(),          // charge telegraph: attacker publishes, defender reads, render shows the tell
     get marbles() { return marbles; }, get timeMs() { return timeMs; }, get winner() { return winner; },
     canFlick(seat) { return winner == null && timeMs >= seatCooldownUntil[seat]; } };
   seed();
