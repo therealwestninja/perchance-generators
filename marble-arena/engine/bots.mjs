@@ -28,13 +28,18 @@ export function makeBot(seat, opts) {
   // flipper defense: flip the side an incoming marble is arriving on, but only once it's CLOSE (so a flip actually bats it).
   function defendFlippers(sim) {
     const s = sim.arena.seats[seat], out = s.edge.goal.outward, ctr = s.goalCenter, tang = s.edge.goal.dir;
-    const base = 0.30 + skill * 0.25;                   // better bots react from further out (longer look-ahead window)
-    const react = profile ? reactWindow(base, profile) : base;   // profile.reactMul is the honest difficulty lever (late vs early)
+    // A flipper BATS with tip velocity only WHILE it snaps rest→active; a flipper held up early is static when the ball arrives and
+    // doesn't bat it. So the flip must COINCIDE with arrival — a TIGHT window near the flip's own travel time, NOT a wide look-ahead.
+    // (reactMul widened the window → higher tiers flipped too EARLY and defended WORSE; the goalie-isolation sweep caught the
+    // inversion.) Here higher skill flips MORE precisely (window shrinks toward the pure travel time), never earlier.
+    const cfg = sim.cfg;
+    const flipTravel = (cfg.flipperActiveDeg - cfg.flipperRestDeg) / Math.max(1, cfg.flipperSpeedDps);   // ~0.05s rest→active
+    const flipWin = flipTravel + 0.04 + (1 - skill) * 0.12;   // easy ≈ 0.17s (sloppy lead), ace ≈ 0.10s (snaps on arrival)
     let wantL = false, wantR = false;
     for (const m of sim.marbles) {
       if (m.state !== 1) continue;
       const vOut = m.vx * out.x + m.vy * out.y; if (vOut <= 0.02) continue;
-      const t = ((ctr.x - m.x) * out.x + (ctr.y - m.y) * out.y) / vOut; if (t < 0 || t > react) continue;
+      const t = ((ctr.x - m.x) * out.x + (ctr.y - m.y) * out.y) / vOut; if (t < 0 || t > flipWin) continue;
       const lat = (m.x + m.vx * t - ctr.x) * tang.x + (m.y + m.vy * t - ctr.y) * tang.y;
       if (lat < 0) wantL = true; else wantR = true;
     }
@@ -54,13 +59,26 @@ export function makeBot(seat, opts) {
     if (wanderN-- <= 0) { wander = (rng() * 2 - 1) * sim.cfg.marbleRadius * 2.5 * wmul; wanderN = 120; }
     const s = sim.arena.seats[seat], out = s.edge.goal.outward, ctr = s.goalCenter, tang = s.edge.goal.dir;
     const win = profile ? reactWindow(1.2, profile) : 1.2;                           // intercept look-ahead; reactMul tunes it by tier
-    let bestLat = null, bestT = Infinity;
+    // TRIAGE (skill ≥ 0.7): the win condition is "empty your stock FIRST", not "block every shot". A conceded slow marble is only
+    // +1 and re-flickable — but a FAST/power shot STUNS the goalie and opens a combo. So a smart goalie blocks the fastest
+    // REACHABLE threat (and won't abandon position lunging after a creeper it can't reach). Lower tiers keep the naive soonest-chase.
+    const triage = !!profile && skill >= 0.7;
+    const myPos = (triage && sim.paddleState) ? sim.paddleState(seat).pos : 0;
+    const reach = sim.cfg.paddleMaxSpeed * (profile ? profile.speedMul : 1);
+    let bestLat = null, bestT = Infinity, bestScore = -Infinity;
     for (const m of sim.marbles) {
       if (m.state !== 1) continue;
       const vOut = m.vx * out.x + m.vy * out.y; if (vOut <= 0.02) continue;          // not heading toward our goal
-      const t = ((ctr.x - m.x) * out.x + (ctr.y - m.y) * out.y) / vOut; if (t < 0 || t > bestT || t > win) continue;
+      const t = ((ctr.x - m.x) * out.x + (ctr.y - m.y) * out.y) / vOut; if (t < 0 || t > win) continue;
       const ix = m.x + m.vx * t, iy = m.y + m.vy * t; const lat = (ix - ctr.x) * tang.x + (iy - ctr.y) * tang.y;
-      bestLat = lat; bestT = t;
+      if (triage) {
+        const canReach = Math.abs(lat - myPos) <= reach * t + sim.cfg.marbleRadius * 2;   // can the paddle get there in time?
+        const score = (canReach ? 1000 : 0) + vOut * 4 - t * 6;                           // reachable ≫ fast ≫ soon
+        if (score > bestScore) { bestScore = score; bestLat = lat; }
+      } else {
+        if (t > bestT) continue;                                                          // legacy: the soonest incoming (byte-identical)
+        bestLat = lat; bestT = t;
+      }
     }
     sim.setPaddleTarget(seat, bestLat == null ? 0 : bestLat + wander);               // hold center when nothing's incoming
   }
