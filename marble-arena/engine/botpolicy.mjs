@@ -36,9 +36,11 @@ function segCross(p, q, a, b) {
 //     · no paddle/flipper (plain goal) → openness 0; aim at goalCenter.
 //   low skill → nearest opponent (mostly) or a random one — bots.mjs's original spread logic, reused.
 //   powerShot (from wantPowerShot) overrides the aim: a full-power stun shot aims AT the defender's body.
-export function pickTarget(sim, seat, rng, profile) {
+export function pickTarget(sim, seat, rng, profile, lastGoal) {
   const r = typeof rng === "function" ? rng : Math.random;   // fail-open: a bot without rng still returns something sane
   const p = profile || {};
+  const TARGET_STICK = 0.6;   // target-hysteresis (lift from Home app steering.senseTarget): the goal we attacked LAST keeps the slot
+                              // unless another beats it by this margin — concentrates pressure on one net instead of head-snapping each flick
   const seats = sim && sim.arena && Array.isArray(sim.arena.seats) ? sim.arena.seats : null;
   if (!seats || !seats.length) return { goalSeat: -1, powerShot: false, aimPoint: { x: 0, y: 0 } };
   const opps = seats.filter((s) => s && s.index !== seat);
@@ -67,7 +69,8 @@ export function pickTarget(sim, seat, rng, profile) {
     let best = null, bestScore = -Infinity;
     for (const s of opps) {
       const pos = paddlePos(s);
-      const score = pos == null ? 0.5 : Math.abs(pos);   // flippers/plain = steady 0.5; paddle = how far off-center the goalie is
+      let score = pos == null ? 0.5 : Math.abs(pos);     // flippers/plain = steady 0.5; paddle = how far off-center the goalie is
+      if (lastGoal != null && s.index === lastGoal) score += TARGET_STICK;   // incumbent keeps the slot unless clearly beaten (no head-snap)
       if (score > bestScore) { bestScore = score; best = s; }
     }
     pick = best || opps[0];
@@ -306,6 +309,21 @@ if (typeof process !== "undefined" && process.argv?.[1]?.replace(/\\/g, "/").end
     let bthrew = false; try { bankAim(null, 0, 1, null, null); bankAim({}, 0, 1, { x: 0, y: 0 }, { x: 0, y: -10 }); } catch (_e) { bthrew = true; }
     ok(!bthrew, "bankAim fail-open on junk args"); }
 
+  // TARGET-HYSTERESIS: the incumbent goal keeps the slot unless another is CLEARLY more open (concentrates pressure, no head-snap).
+  { const mk = (p1, p2) => ({
+      cfg: { paddle: true, flippers: false, paddleStun: true },
+      arena: { N: 3, seats: [
+        { index: 0, goalCenter: { x: 0, y: -10 }, edge: { goal: { dir: { x: 1, y: 0 }, outward: { x: 0, y: -1 } } } },
+        { index: 1, goalCenter: { x: 10, y: 0 }, edge: { goal: { dir: { x: 0, y: 1 }, outward: { x: 1, y: 0 } } } },
+        { index: 2, goalCenter: { x: -10, y: 0 }, edge: { goal: { dir: { x: 0, y: 1 }, outward: { x: -1, y: 0 } } } },
+      ] },
+      marbles: [{ id: 0, owner: 0, x: 0, y: 0, state: 0 }],
+      paddleState: (s) => ({ pos: s === 1 ? p1 : s === 2 ? p2 : 0 }),
+    });
+    ok(pickTarget(mk(0.3, 0.5), 0, mulberry32(1), high).goalSeat === 2, "no incumbent: smart-aim picks the more-open seat 2");
+    ok(pickTarget(mk(0.3, 0.5), 0, mulberry32(1), high, 1).goalSeat === 1, "target-hysteresis: incumbent seat 1 HOLDS vs a within-margin challenger (no head-snap)");
+    ok(pickTarget(mk(0.3, 4.0), 0, mulberry32(1), high, 1).goalSeat === 2, "target-hysteresis: a CLEARLY-more-open goal still steals the slot (not stuck)"); }
+
   if (fails) { console.log("botpolicy.mjs: " + fails + " FAILED"); process.exit(1); }
-  console.log("botpolicy.mjs self-test PASSED — pickTarget(open-mouth smart vs nearest/random), wantPowerShot/wantNudge gated, applyWhiff mistakes, reactWindow lever, bankAim wall-bounce geometry; deterministic + fail-open.");
+  console.log("botpolicy.mjs self-test PASSED — pickTarget(open-mouth smart vs nearest/random) + target-hysteresis, wantPowerShot/wantNudge gated, applyWhiff mistakes, reactWindow lever, bankAim wall-bounce geometry; deterministic + fail-open.");
 }

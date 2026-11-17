@@ -19,7 +19,8 @@ function localCore(o) {
   const seat = o.seat == null ? 0 : o.seat;
   const mine = (o.controlSeats && o.controlSeats.length) ? o.controlSeats : [].concat(seat);   // exclude the whole controlled group from bots
   // difficulty (docs/bot-difficulty.md): a tier name/number or difficultyOf(seat) for mixed rosters; falls back to the legacy botSkill.
-  const bots = o.vsBots === false ? { tick() {} } : makeBots(sim, { humans: mine, seed: o.seed, difficulty: o.difficulty, difficultyOf: o.difficultyOf, skill: o.botSkill == null ? 0.7 : o.botSkill });
+  // `governed` gives each bot a HIDDEN character + on-the-fly strategy governor (invisible to the player; see engine/botgovernor.mjs).
+  const bots = o.vsBots === false ? { tick() {} } : makeBots(sim, { humans: mine, seed: o.seed, difficulty: o.difficulty, difficultyOf: o.difficultyOf, governed: o.governed, characterOf: o.characterOf, skill: o.botSkill == null ? 0.7 : o.botSkill });
   return {
     isNet: false, arena: sim.arena, cfg: sim.cfg, seat,
     marbles: () => sim.marbles, counts: () => sim.counts(), get winner() { return sim.winner; },

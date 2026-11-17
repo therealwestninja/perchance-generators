@@ -10,20 +10,29 @@
 
 import { resolveDifficulty } from "./difficulty.mjs";
 import { pickTarget, applyWhiff, reactWindow, wantNudge, bankAim } from "./botpolicy.mjs";
+import { makeGovernor, applyOverlay, resolveCharacter, CHARACTER_NAMES } from "./botgovernor.mjs";
 
 function mulberry32(a) { return function () { a |= 0; a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
 
 export function makeBot(seat, opts) {
   const o = opts || {};
   const rng = typeof o.rng === "function" ? o.rng : mulberry32(((seat + 1) * 0x9e37 + (o.seed >>> 0)) >>> 0);
-  // a resolved difficulty profile turns the new path ON. null → legacy (byte-identical) behavior.
-  const profile = o.profile || (o.difficulty != null ? resolveDifficulty(o.difficulty) : null);
+  // profile source: an explicit CHARACTER (hidden personality → difficulty tier + stat overrides + governor weights) wins; else a
+  // difficulty/profile. A resolved profile turns the new path ON; null → legacy (byte-identical) behavior.
+  let profile, govWeights = null, character = null;
+  if (o.character != null) { const rc = resolveCharacter(o.character, o.difficulty); profile = rc.profile; govWeights = rc.weights; character = rc.character; }
+  else { profile = o.profile || (o.difficulty != null ? resolveDifficulty(o.difficulty) : null); govWeights = o.weights || null; }
+  // a GOVERNOR (opt-in via a character or weights) switches STRATEGY on the fly, overlaying clamped multipliers on the profile.
+  // null → the static profile path (byte-identical). The governor adds NO rng — its decision is pure (sim-state, last strategy).
+  const governor = (profile && (govWeights || o.governor)) ? makeGovernor({ weights: govWeights || {} }) : null;
   const skill = profile ? profile.skill : (o.skill == null ? 0.72 : o.skill);        // 0..1 — higher = less aim noise, more power
-  const aggression = profile ? profile.aggression : (o.aggression == null ? 0.9 : o.aggression);  // chance to flick when able
+  const legacyAgg = (o.aggression == null ? 0.9 : o.aggression);                      // only used on the legacy (no-profile) path
+  let eff = profile;                                     // EFFECTIVE profile THIS tick (governor overlay applied); = profile when ungoverned
   let speedPushed = false;                               // Ace speedMul is pushed to the sim once (idempotent)
 
   let wander = 0, wanderN = 0;
   let feedPhase = 0, feedUntil = 0;   // VARIED FEED: tempo phase (0 normal / 1 burst / 2 brief hold) + when it expires (ms)
+  let lastGoal = null;                // target-hysteresis: the goal this bot attacked last (keeps pressure on one net, no head-snap)
   // goalie defense (port of Pummel Party's PongPlayer AI, mines/pummel-party-pong.md): steer the paddle to intercept the
   // soonest incoming marble heading into our goal, plus a slow wander so the bot isn't a perfect wall.
   // flipper defense: flip the side an incoming marble is arriving on, but only once it's CLOSE (so a flip actually bats it).
@@ -70,10 +79,10 @@ export function makeBot(seat, opts) {
     }
     if (sim.cfg.flippers && sim.setFlipper) return defendFlippers(sim);
     if (!sim.cfg.paddle || !sim.setPaddleTarget) return;
-    const wmul = profile ? profile.wanderMul : 1;                                    // higher wander = sloppier hold (easier bot)
+    const wmul = eff ? eff.wanderMul : 1;                                            // higher wander = sloppier hold (easier bot)
     if (wanderN-- <= 0) { wander = (rng() * 2 - 1) * sim.cfg.marbleRadius * 2.5 * wmul; wanderN = 120; }
     const s = sim.arena.seats[seat], out = s.edge.goal.outward, ctr = s.goalCenter, tang = s.edge.goal.dir;
-    const win = profile ? reactWindow(1.2, profile) : 1.2;                           // intercept look-ahead; reactMul tunes it by tier
+    const win = eff ? reactWindow(1.2, eff) : 1.2;                                   // intercept look-ahead; reactMul (+ governor overlay) tunes it
     // TRIAGE (skill ≥ 0.7): the win condition is "empty your stock FIRST", not "block every shot". A conceded slow marble is only
     // +1 and re-flickable — but a FAST/power shot STUNS the goalie and opens a combo. So a smart goalie blocks the fastest
     // REACHABLE threat (and won't abandon position lunging after a creeper it can't reach). Lower tiers keep the naive soonest-chase.
@@ -100,11 +109,14 @@ export function makeBot(seat, opts) {
 
   function tick(sim) {
     if (sim.winner != null) return false;
+    // GOVERNOR: on a cadence, pick a strategy from the live match state and overlay its CLAMPED multipliers on the profile → eff.
+    // Ungoverned → eff = profile (byte-identical). The governor adds no rng, so determinism holds per seed.
+    eff = governor ? applyOverlay(profile, (governor.update(sim, seat), governor.overlay())) : profile;
     // Ace speed-edge: push the per-seat paddle-speed multiplier to the sim once (no-op unless the seam exists AND speedMul≠1).
     if (profile && !speedPushed && profile.speedMul !== 1 && sim.setPaddleSpeedScale) { sim.setPaddleSpeedScale(seat, profile.speedMul); speedPushed = true; }
     defend(sim);
-    // NUDGE ability: shove the table to save an imminent own-goal drain (gated by the mechanic being on + the tier's nudge rate).
-    if (profile && sim.nudge && wantNudge(sim, seat, rng, profile)) { const s = sim.arena.seats[seat]; const inw = s ? s.inward : { x: 0, y: 1 }; sim.nudge(seat, inw.x, inw.y); }
+    // NUDGE ability: shove the table to save an imminent own-goal drain (gated by the mechanic being on + the tier's/governor's rate).
+    if (profile && sim.nudge && wantNudge(sim, seat, rng, eff)) { const s = sim.arena.seats[seat]; const inw = s ? s.inward : { x: 0, y: 1 }; sim.nudge(seat, inw.x, inw.y); }
     // STATIONARY / SPARRING (training): the bot defends but never attacks.
     if (profile && (profile.stationary || profile.defendOnly)) return false;
     // VARIED FEED (profile): cluster flicks into BURSTS + brief HOLDS so the incoming tempo is unpredictable — a human can't lock a
@@ -116,10 +128,11 @@ export function makeBot(seat, opts) {
         else if (r < 0.55) { feedPhase = 2; feedUntil = sim.timeMs + 250 + rng() * 450; }   // brief HOLD: a deliberate gap
         else { feedPhase = 0; feedUntil = sim.timeMs + 500 + rng() * 900; }                  // normal cadence
       }
+      if (eff && eff._burst) feedPhase = 1;   // alphaStrike / dump strategies FORCE a sustained burst (governor overlay)
       if (feedPhase === 2) return false;
     }
     if (!sim.canFlick(seat)) return false;
-    if (!(profile && feedPhase === 1) && rng() > aggression) return false;   // a BURST bypasses the per-frame aggression roll
+    if (!(profile && feedPhase === 1) && rng() > (eff ? eff.aggression : legacyAgg)) return false;   // a BURST bypasses the per-frame aggression roll
     const mine = sim.marbles.filter((m) => m.owner === seat && (m.state === 0 || (m.state === 1 && m.settled)));
     if (!mine.length) return false;
     // prefer a stock marble at the launch zone; fall back to any flickable
@@ -127,21 +140,22 @@ export function makeBot(seat, opts) {
 
     // NEW (profile): open-mouth targeting + whiff mistakes + stun power-shots, via botpolicy.
     if (profile) {
-      const tgt = pickTarget(sim, seat, rng, profile);
+      const tgt = pickTarget(sim, seat, rng, eff, lastGoal);   // eff = profile + governor overlay; lastGoal = target-hysteresis incumbent
+      lastGoal = tgt.goalSeat;
       const fallback = (sim.arena.seats[tgt.goalSeat] || sim.arena.seats.find((s) => s.index !== seat) || sim.arena.seats[0]);
       const ap = tgt.aimPoint || fallback.goalCenter;
       // BANK SHOT (skill-gated): occasionally bounce off a side wall so the marble arrives at the goal from a DIFFERENT vector —
       // multi-angle incoming is harder for a human to track. Never on a power-shot (that aims at the goalie body); falls back to the
       // direct aim when no wall bank reaches the goal. A bank needs extra speed to survive the wall restitution.
       let ux, uy, banked = false;
-      if (!tgt.powerShot && rng() < skill * 0.28) {   // skill-gated: higher tiers bank more (deliberate multi-vector attack)
+      if (!tgt.powerShot && rng() < skill * 0.28 * (eff._bankMul == null ? 1 : eff._bankMul)) {   // skill-gated (+ governor bank bias)
         const b = bankAim(sim, seat, tgt.goalSeat, { x: m.x, y: m.y }, ap);
         if (b) { ux = b.ax; uy = b.ay; banked = true; }
       }
       if (ux == null) { const dx = ap.x - m.x, dy = ap.y - m.y, L = Math.hypot(dx, dy) || 1; ux = dx / L; uy = dy / L; }
       const noise = (1 - skill) * 0.5;
       let a = Math.atan2(uy, ux) + (rng() * 2 - 1) * noise;              // constant per-skill aim jitter …
-      a = applyWhiff(a, rng, profile);                                   // … plus the occasional LARGE mistake (humanizing)
+      a = applyWhiff(a, rng, eff);                                       // … plus the occasional LARGE mistake (governor can raise whiff)
       // VARIED SPEED: mix slow lobs / controlled mids / fast rips so arrival TIMING varies too (a constant speed is easy to read).
       let powMul;
       const sr = rng();
@@ -149,6 +163,7 @@ export function makeBot(seat, opts) {
       else if (sr < 0.2) powMul = 0.58;                      // slow lob — arrives late, changes the defender's timing
       else if (sr > 0.78) powMul = 0.95 + rng() * 0.05;      // fast rip — full-power drive
       else powMul = 0.70 + skill * 0.18 + rng() * 0.1;       // controlled mid (skill firms it up)
+      if (eff && eff._powerFull && !banked) powMul = 1.0;    // DUMP strategy: drive every shot flat-out (speed over cunning)
       const power = tgt.powerShot
         ? sim.cfg.maxFlickPower + (sim.cfg.chargeBonusPower || 0)        // CHARGED stun shot: exceeds maxFlickPower to clear paddleStunSpeed (a normal shot no longer stuns)
         : sim.cfg.maxFlickPower * powMul;
@@ -169,19 +184,25 @@ export function makeBot(seat, opts) {
     const power = sim.cfg.maxFlickPower * (0.7 + skill * 0.3 * rng() + 0.2);
     return sim.flick(seat, m.id, Math.cos(a) * power, Math.sin(a) * power);
   }
-  return { seat, tick };
+  // `character`/`strategy` are for the TEST HARNESS (and render) — the player UI never shows them. strategy is "static" when ungoverned.
+  return { seat, tick, get character() { return character; }, get strategy() { return governor ? governor.strategy : "static"; } };
 }
 
-// build a bot for every seat (or every seat except `human`). Difficulty is OPT-IN: pass `difficulty` (one tier for all bots) or
-// `difficultyOf(seat)` (mixed rosters — e.g. one Ace, two Easies). With neither, `skill`/`skillOf` drive the legacy path.
+// build a bot for every seat (or every seat except `human`). Difficulty is OPT-IN: pass `difficulty` (one tier) or `difficultyOf(seat)`
+// (mixed rosters). CHARACTERS (hidden personalities w/ an on-the-fly governor): pass `characterOf(seat)`, or `governed:true` to assign
+// a random character per seat at the chosen difficulty tier (invisible to the player; the harness reads bot.character/.strategy).
 export function makeBots(sim, opts) {
   const o = opts || {}; const human = o.human == null ? -1 : o.human;
   const humans = new Set(o.humans || []); if (human >= 0) humans.add(human);  // exclude a single human seat OR a whole set
+  // deterministic per-seat character pick for `governed` (from the match seed) — hidden from the player, stable for replay.
+  const roster = CHARACTER_NAMES.filter((n) => n !== "baseline");
+  const pickChar = (seat) => roster[Math.abs(((seat + 1) * 2654435761 ^ (o.seed >>> 0)) >>> 0) % roster.length];
   const bots = [];
   for (const s of sim.arena.seats) if (!humans.has(s.index)) {
     const sk = typeof o.skillOf === "function" ? o.skillOf(s.index) : o.skill;
     const diff = typeof o.difficultyOf === "function" ? o.difficultyOf(s.index) : o.difficulty;   // per-seat difficulty (mixed rosters)
-    bots.push(makeBot(s.index, { seed: o.seed, skill: sk, aggression: o.aggression, rng: o.rng, difficulty: diff, profile: o.profile }));
+    const ch = typeof o.characterOf === "function" ? o.characterOf(s.index) : (o.character != null ? o.character : (o.governed ? pickChar(s.index) : null));
+    bots.push(makeBot(s.index, { seed: o.seed, skill: sk, aggression: o.aggression, rng: o.rng, difficulty: diff, profile: o.profile, character: ch, weights: o.weights, governor: o.governor }));
   }
   return { bots, tick(sim2) { let any = false; for (const b of bots) any = b.tick(sim2) || any; return any; } };
 }
@@ -312,6 +333,27 @@ if (typeof process !== "undefined" && process.argv?.[1]?.replace(/\\/g, "/").end
     const fH = capDiff2P("hard", { flippers: true }), fN = capDiff2P("normal", { flippers: true });
     ok(fH > fN, "ladder 2P flipper: hard capDiff (" + fH.toFixed(2) + ") > normal (" + fN.toFixed(2) + ") — no power-shot waste in flipper mode"); }
 
+  // ── GOVERNOR + HIDDEN CHARACTERS (on-the-fly strategy) — PROVE THE WIRE ──
+  { const run = () => {
+      const sim = makeSim({ N: 4, startStock: 5, radius: 10, paddle: true, paddleStun: true, nudge: true, flickCooldownMs: 200, timerMs: 60000 }, { seed: 31 });
+      const ai = makeBots(sim, { seed: 31, difficulty: "hard", governed: true });   // hidden characters at the Hard tier
+      const seen = new Set(); const total = sim.marbles.length; let conserved = true, f = 0;
+      while (sim.winner == null && f < 60 * 90) { ai.tick(sim); sim.step(16.7); for (const b of ai.bots) seen.add(b.strategy); if (sim.marbles.length !== total) { conserved = false; break; } f++; }
+      return { winner: sim.winner, f, conserved, seen, char0: ai.bots[0].character };
+    };
+    const a = run(), b = run();
+    ok(a.conserved && a.winner != null, "governed (hidden characters) match: conserved + terminates");
+    ok(a.char0 && a.char0 !== "baseline" && a.char0 !== null, "a governed bot carries a hidden CHARACTER (" + a.char0 + ") readable by the harness");
+    ok(a.seen.size >= 2, "the governor SWITCHES strategy on the fly (saw: " + [...a.seen].join("/") + ")");
+    ok(a.winner + ":" + a.f === b.winner + ":" + b.f, "governed match is DETERMINISTIC (same seed → same winner + duration)"); }
+  { // explicit characterOf assigns per-seat personalities; mouse vs bunny runs clean
+    const sim = makeSim({ N: 2, startStock: 5, radius: 11, paddle: true, paddleStun: true, nudge: true, flickCooldownMs: 200, timerMs: 60000 }, { seed: 7 });
+    const ai = makeBots(sim, { seed: 7, characterOf: (s) => (s === 0 ? "mouse" : "bunny") });
+    ok(ai.bots[0].character === "mouse" && ai.bots[1].character === "bunny", "characterOf assigns per-seat hidden personalities (mouse vs bunny)");
+    let f = 0, conserved = true; const total = sim.marbles.length;
+    while (sim.winner == null && f < 60 * 90) { ai.tick(sim); sim.step(16.7); if (sim.marbles.length !== total) { conserved = false; break; } f++; }
+    ok(conserved && sim.winner != null, "mouse vs bunny: conserved + terminates"); }
+
   if (fails) { console.log("bots.mjs: " + fails + " FAILED"); process.exit(1); }
-  console.log("bots.mjs self-test PASSED — legacy byte-identical (terminate/deterministic/flipper) + difficulty profiles wired (hard match + goalie reposition, power-shot stun w/ null control, Ace speed seam, stationary/sparring no-flick, profile determinism, mixed roster).");
+  console.log("bots.mjs self-test PASSED — legacy byte-identical + difficulty profiles wired (goalie reposition, power-shot stun w/ null control, Ace speed, training no-flick, determinism, mixed roster, ladder regression) + GOVERNOR/hidden-characters (on-the-fly strategy switch, readable character, deterministic).");
 }

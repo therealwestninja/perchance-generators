@@ -63,6 +63,7 @@
     <option value="ace">bots: Ace</option>
     <option value="stationary">bots: Practice (stationary)</option>
     <option value="sparring">bots: Spar (defend-only)</option>
+    <option value="governed">bots: Governed (hidden chars)</option>
   </select>
   <button id="play" class="on">⏸ Pause</button>
   <button id="step">Step</button>
@@ -149,7 +150,7 @@ function build() {
   if (drv !== "scripted") { cfg.paddleStun = true; cfg.nudge = true; }   // bots: enable the ability mechanics so power-shots/nudge show
   sim = makeSim(cfg, { seed: 7 });
   probe = makeProbe(sim.arena, sim.cfg);
-  bots = (drv === "scripted") ? null : makeBots(sim, { seed: 7, difficulty: drv });   // real difficulty-driven bots (attack+defend)
+  bots = (drv === "scripted") ? null : makeBots(sim, { seed: 7, difficulty: drv === "governed" ? "hard" : drv, governed: drv === "governed" });   // real difficulty-driven bots (attack+defend)
   frame = 0; fixFires = 0;
 }
 
@@ -330,7 +331,8 @@ function draw() {
   if (layers.Props) drawProps(toPx);
   if (layers.Marbles) drawMarbles(toPx);
   stats();
-  $("status").textContent = (playing?"running":"paused")+" · "+$("preset").options[$("preset").selectedIndex].text+" · "+$("drive").options[$("drive").selectedIndex].text+(bots&&sim.winner!=null?" · WON s"+sim.winner:"");
+  const gov = (bots && bots.bots && bots.bots[0] && bots.bots[0].character) ? " · " + bots.bots.slice(0,4).map((b,i)=>"s"+i+" "+b.character+":"+b.strategy).join("  ") : "";
+  $("status").textContent = (playing?"running":"paused")+" · "+$("preset").options[$("preset").selectedIndex].text+" · "+$("drive").options[$("drive").selectedIndex].text+(bots&&sim.winner!=null?" · WON s"+sim.winner:"")+gov;
 }
 function loop() { if (playing) drive(); draw(); requestAnimationFrame(loop); }
 

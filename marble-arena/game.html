@@ -107,20 +107,20 @@ function cfgNow() { return makeConfig(Object.assign({ N: players, startStock: 7,
 function launch(opts) { if (client) client.destroy(); menu.style.display = 'none'; client = makeClient(THREE, opts); client.start(); window.__marble = client; }
 
 // ── local vs bots ──
-$('goLocal').onclick = () => launch({ canvas, hudMount, cfg: cfgNow(), seat: 0, vsBots: true, difficulty: diff, seed: (Date.now() & 0xffff) });
+$('goLocal').onclick = () => launch({ canvas, hudMount, cfg: cfgNow(), seat: 0, vsBots: true, difficulty: diff, governed: ['easy', 'normal', 'hard', 'ace'].includes(diff), seed: (Date.now() & 0xffff) });
 
 // ── HEAD-TO-HEAD PINBALL: a tall 2-player table, your drain + flipper at the bottom, opponent mirrored at the top, pinball furniture ──
-$('goPinball').onclick = () => launch({ canvas, hudMount, cfg: headToHead(), seat: 0, vsBots: true, difficulty: diff, seed: (Date.now() & 0xffff) });
+$('goPinball').onclick = () => launch({ canvas, hudMount, cfg: headToHead(), seat: 0, vsBots: true, difficulty: diff, governed: ['easy', 'normal', 'hard', 'ace'].includes(diff), seed: (Date.now() & 0xffff) });
 
 // ── HEAD-TO-HEAD FLIPPERS: the same tall 2-player table, but the sliding goalie is replaced by two PIVOTING flippers you FLIP
 //    (A/← left, D/→ right, or tap the bottom-left / bottom-right of the screen). A ball through the center gap drains to the goal. ──
-$('goFlippers').onclick = () => launch({ canvas, hudMount, cfg: headToHead({ flippers: true }), seat: 0, vsBots: true, difficulty: diff, seed: (Date.now() & 0xffff) });
+$('goFlippers').onclick = () => launch({ canvas, hudMount, cfg: headToHead({ flippers: true }), seat: 0, vsBots: true, difficulty: diff, governed: ['easy', 'normal', 'hard', 'ace'].includes(diff), seed: (Date.now() & 0xffff) });
 
 // ── 2-player DUAL-GOAL: you control two opposite goals on a square (mirrored movement); the bot player controls the other two ──
-$('goDual').onclick = () => launch({ canvas, hudMount, cfg: makeConfig(Object.assign({ N: 4, startStock: 7, radius: 10, timerMs: 180000, paddle: true, paddleStun: true, seatGroups: [0, 1, 0, 1] }, DOME)), controlSeats: [0, 2], vsBots: true, difficulty: diff, seed: (Date.now() & 0xffff) });
+$('goDual').onclick = () => launch({ canvas, hudMount, cfg: makeConfig(Object.assign({ N: 4, startStock: 7, radius: 10, timerMs: 180000, paddle: true, paddleStun: true, seatGroups: [0, 1, 0, 1] }, DOME)), controlSeats: [0, 2], vsBots: true, difficulty: diff, governed: ['easy', 'normal', 'hard', 'ace'].includes(diff), seed: (Date.now() & 0xffff) });
 
 // ── RANDOM TABLE: a seeded procedural furniture layout (symmetric + in-zone) on the chosen player count — replayability ──
-$('goRandom').onclick = () => { const cfg = randomMatch({ N: players, startStock: 7, radius: 10, timerMs: 180000, paddle: true, paddleStun: true }); launch({ canvas, hudMount, cfg, seat: 0, vsBots: true, difficulty: diff, seed: (cfg.seed & 0xffff) }); };
+$('goRandom').onclick = () => { const cfg = randomMatch({ N: players, startStock: 7, radius: 10, timerMs: 180000, paddle: true, paddleStun: true }); launch({ canvas, hudMount, cfg, seat: 0, vsBots: true, difficulty: diff, governed: ['easy', 'normal', 'hard', 'ace'].includes(diff), seed: (cfg.seed & 0xffff) }); };
 
 // ── host online ──
 $('goHost').onclick = async () => {
