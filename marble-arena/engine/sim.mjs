@@ -305,9 +305,24 @@ export function makeSim(cfgIn, opts) {
     if (oref && oref.drop && !oref._dropped) { oref._dropped = true; bankCheck(oref, m); }   // a drop target falls after one hit (may complete a bank)
     return true;
   }
+  // MOVING / TIMED furniture (Penguin Wars jellybean): an obstacle with `o.move = { axis, amp, periodMs, appearMs }` slides along one
+  // axis about its base and only APPEARS after appearMs. Updated once per step from timeMs, so all marbles see one position. The
+  // motion is orthogonal to the collision type — a bumper/post/etc can move. Determinism-safe (pure function of timeMs, no rng).
+  function moveObstacles() {
+    for (const o of obstacles) {
+      if (!o.move) continue;
+      if (o._bx == null) { o._bx = o.x; o._by = o.y; }                 // remember the base position once
+      const appear = o.move.appearMs || 0;
+      if (timeMs < appear) { o._active = false; continue; }            // not here yet → inert (collideObstacles skips it)
+      o._active = true;
+      const off = (o.move.amp || 0) * Math.sin(((timeMs - appear) / (o.move.periodMs || 4000)) * Math.PI * 2);
+      if (o.move.axis === "y") { o.x = o._bx; o.y = o._by + off; } else { o.x = o._bx + off; o.y = o._by; }
+    }
+  }
   function collideObstacles(m, dt) {
     for (const o of obstacles) {
       if (o._dropped) continue;
+      if (o.move && o._active === false) continue;                     // a timed/moving deflector that hasn't appeared yet is inert
       const type = o.type || "bumper";
       if (type === "gate" || type === "saucer" || type === "magnet") {   // pluggable sensor/trigger furniture (sensors.mjs)
         const res = sensorEffect(o, m, cfg, dt, timeMs);
@@ -399,6 +414,7 @@ export function makeSim(cfgIn, opts) {
 
   // one fixed step of the whole world
   function fixedStep() {
+    if (obstacles.length) moveObstacles();   // slide/appear any timed furniture before the marbles move this step
     // integrate the pivoting flippers: slew each flipper's angle toward its rest/active target, capturing ω for the launch
     if (cfg.flippers) {
       const slew = cfg.flipperSpeedDps * Math.PI / 180;
@@ -831,6 +847,20 @@ if (typeof process !== "undefined" && process.argv?.[1]?.replace(/\\/g, "/").end
   const rsl = fireThru([{ type: "slingshot", a: { x: 3, y: -2 }, b: { x: 3, y: 2 }, kick: 9 }], 10, 40);
   ok(rsl.ev.some((e) => e.type === "slingshot") && rsl.m.vx < 0, "slingshot reflects the marble");
   ok(Math.hypot(rsl.m.vx, rsl.m.vy) > 11, "slingshot kicks the marble away harder");
+  // ── MOVING / TIMED deflector (Penguin Wars jellybean): appears after appearMs, slides on an axis, deflects once present ──
+  { const mkMove = () => makeSim({ N: 4, startStock: 1, radius: 12, k_friction: 0, obstacles: [{ type: "bumper", x: 0, y: 0, r: 1, kick: 6, move: { axis: "x", amp: 3, periodMs: 2000, appearMs: 500 } }] }, { seed: 8 });
+    // BEFORE it appears (< 500ms): a ball through the base position passes — the deflector is inert
+    const sa = mkMove(); const mb = sa.marbles[0]; mb.state = 1; mb.settled = false; mb.x = 0; mb.y = -2; mb.vx = 0; mb.vy = 10;
+    let hitBefore = false; for (let i = 0; i < 20; i++) for (const e of sa.step(16.7)) if (e.type === "bumper") hitBefore = true;
+    ok(!hitBefore && sa.snapshot().obstacles[0]._active === false, "moving deflector is INERT before appearMs (ball passes)");
+    // AFTER it appears (~1000ms): it is active and has SLID off its base x
+    const sb = mkMove(); for (let i = 0; i < 60; i++) sb.step(16.7);
+    const o = sb.snapshot().obstacles[0];
+    ok(o._active === true && Math.abs(o.x) > 0.1, "moving deflector APPEARS + slides off base (x=" + o.x.toFixed(2) + ")");
+    const m2 = sb.marbles[0]; m2.state = 1; m2.settled = false; m2.x = o.x; m2.y = -2; m2.vx = 0; m2.vy = 10;
+    let hitAfter = false; for (let i = 0; i < 20; i++) for (const e of sb.step(16.7)) if (e.type === "bumper") hitAfter = true;
+    ok(hitAfter, "moving deflector DEFLECTS once it has appeared (at its current position)"); }
+  ok(makeSim({ N: 4, startStock: 1, obstacles: [{ type: "bumper", x: 3, y: 0, r: 0.8 }] }, { seed: 1 }).snapshot().obstacles[0].x === 3, "a static obstacle (no move) stays put (byte-identical)");
   // off by default: no obstacles → snapshot.obstacles null (byte-identical)
   ok(makeSim({ N: 4 }, { seed: 1 }).snapshot().obstacles == null, "no obstacles by default (byte-identical)");
 
@@ -1021,5 +1051,5 @@ if (typeof process !== "undefined" && process.argv?.[1]?.replace(/\\/g, "/").end
     ok(count <= 3, "bumper event debounced across overlapping frames (" + count + " in ~200ms, not ~12)"); }
 
   if (fails) { console.log("sim.mjs: " + fails + " FAILED"); process.exit(1); }
-  console.log("sim.mjs self-test PASSED — conservation, capture, win, flick, no-escape, lozenge-containment, determinism, timer, goalie-paddle, closed-seats, win-by-group, rally-accel, stun-on-hit, pinball-bumper, physics pass, pivoting flippers, scoring+banks, nudge/tilt, keep-down (extend+cap), + sensor furniture (gate/saucer/magnet), event debounce.");
+  console.log("sim.mjs self-test PASSED — conservation, capture, win, flick, no-escape, lozenge-containment, determinism, timer, goalie-paddle, closed-seats, win-by-group, rally-accel, stun-on-hit, pinball-bumper, physics pass, pivoting flippers, scoring+banks, nudge/tilt, keep-down (extend+cap), moving/timed deflector, + sensor furniture (gate/saucer/magnet), event debounce.");
 }
