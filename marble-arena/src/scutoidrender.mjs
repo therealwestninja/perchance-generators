@@ -15,6 +15,8 @@
 import { carveCell } from "../engine/scutoidskin.mjs";
 import { makeSkinDamage } from "../engine/skindamage.mjs";
 import { material as resolveMaterial, agedMaterial } from "../engine/skinmaterial.mjs";
+import { buildSkinBacking } from "../engine/skinbacking.mjs";
+import { buildFruitInterior } from "../engine/fruitinterior.mjs";
 
 // deterministic PRNG (match the engine modules) — used for the per-cell crumple jitter.
 function mulberry32(seed) { let a = seed >>> 0; return () => { a |= 0; a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
@@ -58,7 +60,7 @@ export function makeScutoidSkin(scene, THREE, tissue, opts = {}) {
   const matDef = o.material ? resolveMaterial(o.material) : null;
   const matSeed = (o.damage && o.damage !== true && o.damage.seed) ? o.damage.seed : 7;
 
-  let geo, mat, mesh, posAttr;
+  let geo, mat, mesh, posAttr, inGeo, inMat, inMesh;   // inGeo/inMat/inMesh = the interior/backing shell (seam fill + exposed insides)
   try {
     geo = new THREE.BufferGeometry();
     const BA = THREE.Float32BufferAttribute || THREE.BufferAttribute;
@@ -83,6 +85,32 @@ export function makeScutoidSkin(scene, THREE, tissue, opts = {}) {
     if (fin(o.emissiveIntensity) && THREE.Color) { mat.emissive = new THREE.Color(0x120a0c); mat.emissiveIntensity = o.emissiveIntensity; }
     mesh = new THREE.Mesh(geo, mat);
     if (scene && typeof scene.add === "function") scene.add(mesh);
+
+    // INTERIOR / SEAM-FILL SHELL: a solid shell just inside the skin so the grout seams + dent/hole voids read as a filled material
+    // (not black). For an ORGANIC material (flesh) it's the strawberry interior (Voronoi flesh + achene seed ring); for a metal it's
+    // the darker interior colour. Built from the caller's `surface.at(u,v)` — on when `interior` is set or the material is organic.
+    const organic = !!(matDef && matDef.organic) || o.interior === "fruit";
+    const wantInterior = (o.interior || organic) && o.surface && typeof o.surface.at === "function";
+    if (wantInterior) {
+      const depth = fin(o.interiorDepth) ? o.interiorDepth : 0.12;
+      const shell = organic
+        ? buildFruitInterior(o.surface, { nU: o.interiorNU || 48, nV: o.interiorNV || 30, depth, seeds: 80, seedRadius: 0.06, seed: matSeed })
+        : buildSkinBacking(o.surface, { nU: o.interiorNU || 40, nV: o.interiorNV || 12, depth, color: matDef ? matDef.interiorColor : 0x555b63, seed: matSeed });
+      if (shell && Array.isArray(shell.positions) && shell.positions.length >= 9) {
+        inGeo = new THREE.BufferGeometry();
+        inGeo.setAttribute("position", new BA(new Float32Array(shell.positions), 3));
+        if (shell.colors && shell.colors.length === shell.positions.length) inGeo.setAttribute("color", new BA(new Float32Array(shell.colors), 3));
+        if (inGeo.computeVertexNormals) inGeo.computeVertexNormals();
+        const juice = matDef ? matDef.juice : 0.5, iRough = matDef ? matDef.interiorRough : 0.6;
+        const imp = { vertexColors: true, flatShading: true,
+          metalness: organic ? 0 : (matDef ? matDef.metalness : 0.3),
+          roughness: organic ? Math.max(0.12, iRough * (1 - juice * 0.6)) : iRough };   // juice => a wetter (lower-roughness) interior sheen
+        inMat = new THREE.MeshStandardMaterial(imp);
+        if (matDef && o.envMap) inMat.envMap = o.envMap;
+        inMesh = new THREE.Mesh(inGeo, inMat);
+        if (scene && typeof scene.add === "function") scene.add(inMesh);
+      }
+    }
   } catch (_e) { return NOOP; }   // any build hiccup -> fail-open, never throw into the host
 
   // CARVE one cell (the destructive layer): collapse its run in the LIVE GPU Float32Array + re-upload ONLY that range. We carve
@@ -123,14 +151,17 @@ export function makeScutoidSkin(scene, THREE, tissue, opts = {}) {
   function reset() { if (dmg) { dmg.reset(); flagDirty(); } }      // restore the intact skin (e.g. after an explosion, the goalie reforms)
   function update(dtMs) { if (!dmg) return false; const r = dmg.step(dtMs); if (r.dirty) flagDirty(); return r.dirty; }
   // give the (metal) material an env reflection — the single biggest realism lever; metals read as metal only with one.
-  function setEnvMap(tex) { try { if (mat) { mat.envMap = tex || null; mat.needsUpdate = true; } } catch (_e) {} }
+  function setEnvMap(tex) { try { if (mat) { mat.envMap = tex || null; mat.needsUpdate = true; } if (inMat) { inMat.envMap = tex || null; inMat.needsUpdate = true; } } catch (_e) {} }
   // AGE the material over a match (copper patinas + roughens; foil duller + more crushed). Updates colour/roughness in place.
   function setAge(a) { try { if (!matDef || !mat) return; const w = agedMaterial(o.material, a); if (mat.color && mat.color.setHex) mat.color.setHex(w.color); mat.roughness = w.roughness; if (mat.envMapIntensity != null) mat.envMapIntensity = w.envIntensity; mat.needsUpdate = true; } catch (_e) {} }
 
   function dispose() {
     try { if (mesh && mesh.parent && mesh.parent.remove) mesh.parent.remove(mesh); else if (scene && scene.remove) scene.remove(mesh); } catch (_e) {}
+    try { if (inMesh && inMesh.parent && inMesh.parent.remove) inMesh.parent.remove(inMesh); else if (scene && scene.remove && inMesh) scene.remove(inMesh); } catch (_e) {}
     try { geo && geo.dispose && geo.dispose(); } catch (_e) {}
     try { mat && mat.dispose && mat.dispose(); } catch (_e) {}
+    try { inGeo && inGeo.dispose && inGeo.dispose(); } catch (_e) {}
+    try { inMat && inMat.dispose && inMat.dispose(); } catch (_e) {}
   }
 
   return { mesh, carve, carveAt, damageAt, destroyAt, explode, reset, update, setEnvMap, setAge, dentScale: matDef ? matDef.dentScale : 1, get exploding() { return dmg ? dmg.exploding : false; }, dispose };
@@ -227,6 +258,17 @@ if (typeof process !== "undefined" && process.argv?.[1]?.replace(/\\/g, "/").end
     const plain = makeScutoidSkin(mkScene(), FakeTHREE, tissue);
     ok(plain.mesh.material.vertexColors === true && plain.dentScale === 1, "no-material skin: legacy vertex colours + dentScale 1");
     plain.setEnvMap({}); plain.setAge(1);   // no-ops, no throw
+  }
+
+  // (3d) INTERIOR shell: a surface + organic material builds a SECOND mesh (the strawberry interior) beneath the skin; dispose removes both.
+  { const surf = { at: (u, v) => ({ p: [u * 20, 0, v * 4], up: [0, 1, 0] }), uWraps: false };
+    const sc = mkScene(); const h = makeScutoidSkin(sc, FakeTHREE, tissue, { material: "flesh", surface: surf });
+    ok(sc.children.length === 2, "interior (flesh): a second interior-shell mesh is added beneath the skin (got " + sc.children.length + ")");
+    h.dispose(); ok(sc.children.length === 0, "dispose removes BOTH the skin and the interior shell");
+    const sc2 = mkScene(); makeScutoidSkin(sc2, FakeTHREE, tissue, { material: "foil", surface: surf, interior: true });
+    ok(sc2.children.length === 2, "interior (metal seam-fill): a backing shell is added when interior:true");
+    const sc3 = mkScene(); makeScutoidSkin(sc3, FakeTHREE, tissue, { material: "flesh" });   // no surface
+    ok(sc3.children.length === 1, "no surface => no interior shell (skin only)");
   }
 
   // (4) fail-open: no THREE / degenerate tissue / a THREE without Mesh -> a safe no-op handle, never throws.

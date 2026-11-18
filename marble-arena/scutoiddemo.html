@@ -123,7 +123,7 @@ function rebuild() {
     thickness: 0.7,
   });
   const matName = $('mat').value;
-  skin = makeScutoidSkin(scene, THREE, tissue, { material: matName || undefined, roughness: 0.55, metalness: 0.25, emissiveIntensity: matName ? 0 : 0.2, damage: { seed: 7, maxDent: 1 } });
+  skin = makeScutoidSkin(scene, THREE, tissue, { material: matName || undefined, surface: surf, interior: true, interiorDepth: 0.14, roughness: 0.55, metalness: 0.25, emissiveIntensity: matName ? 0 : 0.2, damage: { seed: 7, maxDent: 1 } });
   skin.setAge(+$('age').value);
   total = tissue.cells.filter(c=>c.vCount>0).length; scutoids = tissue.scutoidCount; hits = 0;
 }

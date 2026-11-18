@@ -24,6 +24,8 @@ const SUITES = [
   "engine/scutoidskin.mjs",
   "engine/skindamage.mjs",
   "engine/skinmaterial.mjs",
+  "engine/skinbacking.mjs",
+  "engine/fruitinterior.mjs",
   "engine/ribbon.mjs",
   "engine/botgovernor.mjs",
   "engine/matchpacer.mjs",
