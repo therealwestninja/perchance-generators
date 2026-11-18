@@ -76,8 +76,10 @@ export function headToHead(over) {
     unstickMs: 1600,          // reactive anti-stuck: a ball loitering >1.6s is nudged toward the nearest open goal (sweep-proven)
   }, o));
   // obstacles: an explicit list, the hand-authored symmetric default, or "random" for a seeded procedural table.
-  // symmetry: "mirror" (default) | "flip" (180° rotation) — both fair; "flip" gives same-chirality halves + carries gates.
-  const mode = o.symmetry === "flip" ? "flip" : "mirror";
+  // symmetry: "flip" (DEFAULT, 180° rotation) | "mirror" — both fair + deterministic. Flip is the default because it plays livelier
+  // on this furniture (probe, governed hard ×4 seeds: banks +54% 30→46, captures +15%, center 3.0%→4.6%, invariants hold); flip
+  // gives same-chirality halves + carries one-way gates correctly. Pass symmetry:"mirror" for the chirally-opposite (byte-identical) table.
+  const mode = o.symmetry === "mirror" ? "mirror" : "flip";
   if (o.obstacles === "random") cfg.obstacles = makeObstacles(cfg, { seed: o.seed, total: o.obstacleCount, symmetry: mode });
   else cfg.obstacles = (o.obstacles != null) ? o.obstacles : headToHeadObstacles(R, mode, { gates: !!o.gates });
   cfg.symmetry = mode;
@@ -167,7 +169,7 @@ if (typeof process !== "undefined" && process.argv?.[1]?.replace(/\\/g, "/").end
   // flip symmetry: same prop count, cfg tags the mode, and a flip half is NOT the same as a mirror half for an off-axis prop
   const flipObs = headToHeadObstacles(11, "flip");
   ok(flipObs.length === obs.length, "flip produces the same number of props as mirror");
-  ok(headToHead({ symmetry: "flip" }).symmetry === "flip" && headToHead().symmetry === "mirror", "headToHead surfaces the symmetry mode");
+  ok(headToHead({ symmetry: "flip" }).symmetry === "flip" && headToHead().symmetry === "flip" && headToHead({ symmetry: "mirror" }).symmetry === "mirror", "headToHead DEFAULTS to flip, honors explicit mirror");
   // the saucer is at x=-R*0.40 in the lower half → mirror keeps it at x<0 up top, flip sends it to x>0 up top (genuinely different)
   const upMirrorSaucer = obs.find((o) => o.type === "saucer" && (o.y > 0));
   const upFlipSaucer = flipObs.find((o) => o.type === "saucer" && (o.y > 0));

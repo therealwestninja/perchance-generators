@@ -31,9 +31,9 @@
 <header>
   <b>Marble Arena · Diagnostics</b>
   <select id="preset" title="table variant">
-    <option value="h2h">Head-to-head (flippers)</option>
+    <option value="h2h">Head-to-head (mirror)</option>
     <option value="h2h_gates">Head-to-head + gates</option>
-    <option value="h2h_flip">Head-to-head (flip symmetry)</option>
+    <option value="h2h_flip">Head-to-head (flip — default)</option>
     <option value="h2h_flip_gates">Flip + gates</option>
     <option value="random2">Random 2P (seeded)</option>
     <option value="random4">Random 4P (seeded)</option>
@@ -124,7 +124,7 @@ const hex = (n) => "#" + ((n>>>0)&0xffffff).toString(16).padStart(6,"0");
 let sim, probe, bots = null, playing = true, layers = { Heat:true, Props:true, Marbles:true, Stalls:false, Flags:true, Tells:true };
 let fixFires = 0;   // unstick events seen (gutter is continuous, not evented)
 const presets = {
-  h2h: () => headToHead({ flippers:true }),
+  h2h: () => headToHead({ flippers:true, symmetry:"mirror" }),   // explicit mirror so diag can A/B it against the flip default
   h2h_gates: () => headToHead({ flippers:true, gates:true }),
   h2h_flip: () => headToHead({ flippers:true, symmetry:"flip" }),
   h2h_flip_gates: () => headToHead({ flippers:true, symmetry:"flip", gates:true }),
