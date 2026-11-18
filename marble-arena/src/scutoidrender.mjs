@@ -13,8 +13,9 @@
 //   opts   — { metalness?, roughness?, emissiveIntensity?, flatShading? } material tweaks.
 
 import { carveCell } from "../engine/scutoidskin.mjs";
+import { makeSkinDamage } from "../engine/skindamage.mjs";
 
-const NOOP = { mesh: null, carve: () => false, carveAt: () => -1, dispose() {} };
+const NOOP = { mesh: null, carve: () => false, carveAt: () => -1, damageAt: () => 0, destroyAt: () => 0, explode: () => {}, update: () => false, get exploding() { return false; }, dispose() {} };
 const fin = (v) => typeof v === "number" && isFinite(v);
 
 export function makeScutoidSkin(scene, THREE, tissue, opts = {}) {
@@ -27,11 +28,19 @@ export function makeScutoidSkin(scene, THREE, tissue, opts = {}) {
   // a LIVE copy of the data so carves mutate our buffers, not the caller's (carveCell writes into mesh.positions).
   const data = { positions: tissue.positions.slice(), colors: Array.isArray(tissue.colors) ? tissue.colors.slice() : [], cells: tissue.cells || [] };
 
+  // optional BATTLE-DAMAGE controller (engine/skindamage): crush->hole hits + an explosion. When on, the mesh renders ITS live
+  // Float32Array directly (deformations show with no extra copy). Off by default -> the plain intact skin (byte-identical).
+  const dmg = o.damage ? makeSkinDamage(tissue, (o.damage === true ? {} : o.damage)) : null;
+
   let geo, mat, mesh, posAttr;
   try {
     geo = new THREE.BufferGeometry();
     const BA = THREE.Float32BufferAttribute || THREE.BufferAttribute;
-    posAttr = new BA(new Float32Array(data.positions), 3);
+    // CRITICAL: THREE's Float32BufferAttribute COPIES its array, but the damage controller mutates its OWN Float32Array in place — so
+    // for the damage path we wrap that buffer with a plain BufferAttribute (which references, not copies) so deformations reach the GPU.
+    posAttr = dmg
+      ? new (THREE.BufferAttribute || BA)(dmg.positions, 3)   // reference the live damage buffer
+      : new BA(new Float32Array(data.positions), 3);          // intact copy (carve writes posAttr.array directly)
     geo.setAttribute("position", posAttr);
     if (data.colors.length === data.positions.length) geo.setAttribute("color", new BA(new Float32Array(data.colors), 3));
     if (geo.computeVertexNormals) geo.computeVertexNormals();   // flat faceting: the soup shares no vertices
@@ -74,13 +83,22 @@ export function makeScutoidSkin(scene, THREE, tissue, opts = {}) {
     return (best >= 0 && carve(best)) ? best : -1;
   }
 
+  // ── BATTLE-DAMAGE surface (no-op when `damage` wasn't requested) ──
+  // damageAt/destroyAt raise crush/hole damage near a (u,v) impact (STATIC: written once, zero per-frame cost). explode() begins the
+  // one-shot debris burst. update(dtMs) advances an active explosion and re-uploads only while it runs. All flag the attribute + renormal.
+  function flagDirty() { if (!posAttr) return; posAttr.needsUpdate = true; if (geo && geo.computeVertexNormals) geo.computeVertexNormals(); }
+  function damageAt(u, v, radius, amount) { if (!dmg) return 0; const n = dmg.damageAt(u, v, radius, amount); if (n > 0) flagDirty(); return n; }
+  function destroyAt(u, v, radius) { if (!dmg) return 0; const n = dmg.destroyAt(u, v, radius); if (n > 0) flagDirty(); return n; }
+  function explode(eo) { if (dmg) { dmg.explode(eo); flagDirty(); } }
+  function update(dtMs) { if (!dmg) return false; const r = dmg.step(dtMs); if (r.dirty) flagDirty(); return r.dirty; }
+
   function dispose() {
     try { if (mesh && mesh.parent && mesh.parent.remove) mesh.parent.remove(mesh); else if (scene && scene.remove) scene.remove(mesh); } catch (_e) {}
     try { geo && geo.dispose && geo.dispose(); } catch (_e) {}
     try { mat && mat.dispose && mat.dispose(); } catch (_e) {}
   }
 
-  return { mesh, carve, carveAt, dispose };
+  return { mesh, carve, carveAt, damageAt, destroyAt, explode, update, get exploding() { return dmg ? dmg.exploding : false; }, dispose };
 }
 
 // ── guarded self-test — `node src/scutoidrender.mjs` (fake-THREE build + carve re-upload + dispose + fail-open) ──
@@ -89,12 +107,16 @@ if (typeof process !== "undefined" && process.argv?.[1]?.replace(/\\/g, "/").end
   let fails = 0; const ok = (c, m) => { if (!c) { fails++; console.log("  FAIL: " + m); } };
 
   // minimal stub THREE (records construction; no rendering).
-  class BA { constructor(arr, n) { this.array = arr; this.itemSize = n; this.needsUpdate = false; this.updateRange = { offset: 0, count: -1 }; this._ranges = []; } addUpdateRange(o, c) { this._ranges.push([o, c]); } }
+  // match REAL THREE semantics: Float32BufferAttribute COPIES its array, BufferAttribute REFERENCES it. (The old stub referenced for
+  // both, hiding a bug where the damage path's Float32BufferAttribute copied the live buffer so deformations never reached the GPU.)
+  class F32Attr { constructor(arr, n) { this.array = new Float32Array(arr); this.itemSize = n; this.needsUpdate = false; this.updateRange = { offset: 0, count: -1 }; this._ranges = []; } addUpdateRange(o, c) { this._ranges.push([o, c]); } }
+  class RefAttr { constructor(arr, n) { this.array = arr; this.itemSize = n; this.needsUpdate = false; this.updateRange = { offset: 0, count: -1 }; this._ranges = []; } addUpdateRange(o, c) { this._ranges.push([o, c]); } }
+  const BA = F32Attr;
   class BufGeo { constructor() { this.attrs = {}; this.disposed = false; this.normalsComputed = 0; } setAttribute(n, a) { this.attrs[n] = a; return this; } computeVertexNormals() { this.normalsComputed++; } dispose() { this.disposed = true; } }
   class Color { constructor(h) { this.h = h; } }
   class MeshStd { constructor(p) { this.p = p || {}; this.disposed = false; } dispose() { this.disposed = true; } }
   class Mesh { constructor(g, m) { this.geometry = g; this.material = m; this.parent = null; } }
-  const FakeTHREE = { BufferGeometry: BufGeo, Float32BufferAttribute: BA, BufferAttribute: BA, MeshStandardMaterial: MeshStd, Mesh, Color };
+  const FakeTHREE = { BufferGeometry: BufGeo, Float32BufferAttribute: F32Attr, BufferAttribute: RefAttr, MeshStandardMaterial: MeshStd, Mesh, Color };
   const mkScene = () => ({ children: [], add(o) { this.children.push(o); o.parent = this; }, remove(o) { const i = this.children.indexOf(o); if (i >= 0) { this.children.splice(i, 1); o.parent = null; } } });
 
   const flat = { at: (u, v) => ({ p: [u * 60, 0, v * 6], up: [0, 1, 0] }), uWraps: true };
@@ -133,6 +155,24 @@ if (typeof process !== "undefined" && process.argv?.[1]?.replace(/\\/g, "/").end
     const id = h.carveAt(0.5, 0);
     ok(id >= 0 && tissue.cells[id], "carveAt returns a carved cell id near (u,v)");
     ok(h.carveAt(0.5, 0, 9) === -1, "carveAt on a non-existent layer finds nothing (-1)");
+  }
+
+  // (3b) battle damage: damage:true wires the skindamage controller; the mesh renders its live buffer; damageAt/explode/update work.
+  { const sc = mkScene(); const h = makeScutoidSkin(sc, FakeTHREE, tissue, { damage: true });
+    const pos = h.mesh.geometry.attrs.position;
+    const before = pos.array.slice();
+    const n = h.damageAt(0.5, 0, 0.3, 0.8);
+    ok(n > 0 && pos.needsUpdate === true, "damage: damageAt deforms cells + flags re-upload");
+    let moved = 0; for (let i = 0; i < before.length; i++) if (before[i] !== pos.array[i]) moved++;
+    ok(moved > 0, "damage: the live GPU buffer actually changed");
+    h.explode({ speed: 8 });
+    ok(h.exploding === true, "explode: enters the exploding state");
+    let dirty = false; for (let k = 0; k < 8; k++) dirty = h.update(16.7) || dirty;
+    ok(dirty, "update: re-uploads while the explosion runs");
+    ok(pos.array.every(Number.isFinite), "damage/explode geometry stays finite");
+    // a no-damage skin: the damage methods are safe no-ops.
+    const plain = makeScutoidSkin(mkScene(), FakeTHREE, tissue);
+    ok(plain.damageAt(0, 0, 1, 1) === 0 && plain.update(16) === false && plain.exploding === false, "no-damage skin: damage methods are no-ops");
   }
 
   // (4) fail-open: no THREE / degenerate tissue / a THREE without Mesh -> a safe no-op handle, never throws.
