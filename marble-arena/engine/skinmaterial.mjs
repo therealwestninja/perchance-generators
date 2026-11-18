@@ -75,7 +75,7 @@ export function agedMaterial(name, age) {
     roughness: _01(p.roughness + (_01(t.roughness, p.roughness) - p.roughness) * a, p.roughness),
     crumple: _01(p.crumple + (_01(t.crumple, p.crumple) - p.crumple) * a, p.crumple),
     color: _mixHex(p.color, _hex(t.color, p.color), a),
-    dentScale: p.dentScale + ((+t.dentScale || p.dentScale) - p.dentScale) * a,
+    dentScale: Math.max(0, p.dentScale + ((+t.dentScale || p.dentScale) - p.dentScale) * a),   // clamp >= 0 (match material()'s invariant)
     age: a,
   });
 }
@@ -107,6 +107,9 @@ if (typeof process !== "undefined" && process.argv?.[1]?.replace(/\\/g, "/").end
   ok(agedMaterial(noAgeBase, 1).roughness === noAgeBase.roughness && agedMaterial(noAgeBase, 1).color === noAgeBase.color, "NULL CONTROL: no `aged` block → aging changes nothing");
   // aging clamps age to [0,1].
   ok(agedMaterial("copper", 5).roughness === c1.roughness && agedMaterial("copper", -3).roughness === c0.roughness, "aging clamps age to [0,1]");
+
+  // ★ DEFECT 2 regression: agedMaterial dentScale is clamped >= 0 even when the `aged` target drives it negative (match material()'s invariant).
+  ok(agedMaterial({ color: 0x808080, metalness: 1, roughness: 0.4, crumple: 0.1, dentScale: 1, aged: { dentScale: -5, roughness: 0.4 } }, 1).dentScale >= 0, "aged dentScale clamped >= 0 (no negative leaks to the damage system)");
 
   // fail-open: junk name → the foil default; junk age → 0.
   ok(material("nope").color === material("foil").color && material(null).metalness === 1, "fail-open: junk name → foil");

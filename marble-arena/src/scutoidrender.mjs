@@ -91,27 +91,31 @@ export function makeScutoidSkin(scene, THREE, tissue, opts = {}) {
     // the darker interior colour. Built from the caller's `surface.at(u,v)` — on when `interior` is set or the material is organic.
     const organic = !!(matDef && matDef.organic) || o.interior === "fruit";
     const wantInterior = (o.interior || organic) && o.surface && typeof o.surface.at === "function";
-    if (wantInterior) {
-      const depth = fin(o.interiorDepth) ? o.interiorDepth : 0.12;
-      const shell = organic
-        ? buildFruitInterior(o.surface, { nU: o.interiorNU || 48, nV: o.interiorNV || 30, depth, seeds: 80, seedRadius: 0.06, seed: matSeed })
-        : buildSkinBacking(o.surface, { nU: o.interiorNU || 40, nV: o.interiorNV || 12, depth, color: matDef ? matDef.interiorColor : 0x555b63, seed: matSeed });
-      if (shell && Array.isArray(shell.positions) && shell.positions.length >= 9) {
-        inGeo = new THREE.BufferGeometry();
-        inGeo.setAttribute("position", new BA(new Float32Array(shell.positions), 3));
-        if (shell.colors && shell.colors.length === shell.positions.length) inGeo.setAttribute("color", new BA(new Float32Array(shell.colors), 3));
-        if (inGeo.computeVertexNormals) inGeo.computeVertexNormals();
-        const juice = matDef ? matDef.juice : 0.5, iRough = matDef ? matDef.interiorRough : 0.6;
-        const imp = { vertexColors: true, flatShading: true,
-          metalness: organic ? 0 : (matDef ? matDef.metalness : 0.3),
-          roughness: organic ? Math.max(0.12, iRough * (1 - juice * 0.6)) : iRough };   // juice => a wetter (lower-roughness) interior sheen
-        inMat = new THREE.MeshStandardMaterial(imp);
-        if (matDef && o.envMap) inMat.envMap = o.envMap;
-        inMesh = new THREE.Mesh(inGeo, inMat);
-        if (scene && typeof scene.add === "function") scene.add(inMesh);
+    // ISOLATED: an interior-build failure must NOT tear down the already-added skin mesh — it just skips the interior (its own try/catch).
+    try {
+      if (wantInterior) {
+        const depth = fin(o.interiorDepth) ? o.interiorDepth : 0.12;
+        const margin = fin(o.interiorMargin) ? o.interiorMargin : 0.03;   // match the skin's v-margin so the shell tucks under it (no overhang rim)
+        const shell = organic
+          ? buildFruitInterior(o.surface, { nU: o.interiorNU || 48, nV: o.interiorNV || 30, depth, margin, seeds: 80, seedRadius: 0.06, seed: matSeed })
+          : buildSkinBacking(o.surface, { nU: o.interiorNU || 40, nV: o.interiorNV || 12, depth, margin, color: matDef ? matDef.interiorColor : 0x555b63, seed: matSeed });
+        if (shell && Array.isArray(shell.positions) && shell.positions.length >= 9) {
+          inGeo = new THREE.BufferGeometry();
+          inGeo.setAttribute("position", new BA(new Float32Array(shell.positions), 3));
+          if (shell.colors && shell.colors.length === shell.positions.length) inGeo.setAttribute("color", new BA(new Float32Array(shell.colors), 3));
+          if (inGeo.computeVertexNormals) inGeo.computeVertexNormals();
+          const juice = matDef ? matDef.juice : 0.5, iRough = matDef ? matDef.interiorRough : 0.6;
+          const imp = { vertexColors: true, flatShading: true,
+            metalness: organic ? 0 : (matDef ? matDef.metalness : 0.3),
+            roughness: organic ? Math.max(0.12, iRough * (1 - juice * 0.6)) : iRough };   // juice => a wetter (lower-roughness) interior sheen
+          inMat = new THREE.MeshStandardMaterial(imp);
+          if (matDef && o.envMap) inMat.envMap = o.envMap;
+          inMesh = new THREE.Mesh(inGeo, inMat);
+          if (scene && typeof scene.add === "function") scene.add(inMesh);
+        }
       }
-    }
-  } catch (_e) { return NOOP; }   // any build hiccup -> fail-open, never throw into the host
+    } catch (_e) { if (inMesh && scene && scene.remove) { try { scene.remove(inMesh); } catch (_e2) {} } inMesh = inGeo = inMat = null; }
+  } catch (_e) { return NOOP; }   // any SKIN build hiccup -> fail-open, never throw into the host
 
   // CARVE one cell (the destructive layer): collapse its run in the LIVE GPU Float32Array + re-upload ONLY that range. We carve
   // posAttr.array directly (carveCell accepts a typed array), so the attribute is the single source of truth — no copy to drift.
@@ -147,8 +151,8 @@ export function makeScutoidSkin(scene, THREE, tissue, opts = {}) {
   function flagDirty() { if (!posAttr) return; posAttr.needsUpdate = true; if (geo && geo.computeVertexNormals) geo.computeVertexNormals(); }
   function damageAt(u, v, radius, amount) { if (!dmg) return 0; const n = dmg.damageAt(u, v, radius, amount); if (n > 0) flagDirty(); return n; }
   function destroyAt(u, v, radius) { if (!dmg) return 0; const n = dmg.destroyAt(u, v, radius); if (n > 0) flagDirty(); return n; }
-  function explode(eo) { if (dmg) { dmg.explode(eo); flagDirty(); } }
-  function reset() { if (dmg) { dmg.reset(); flagDirty(); } }      // restore the intact skin (e.g. after an explosion, the goalie reforms)
+  function explode(eo) { if (dmg) { dmg.explode(eo); flagDirty(); if (inMesh) inMesh.visible = false; } }   // the object blows apart -> hide the interior shell (no floating ghost)
+  function reset() { if (dmg) { dmg.reset(); flagDirty(); } if (inMesh) inMesh.visible = true; }    // reform: skin + interior shell back
   function update(dtMs) { if (!dmg) return false; const r = dmg.step(dtMs); if (r.dirty) flagDirty(); return r.dirty; }
   // give the (metal) material an env reflection — the single biggest realism lever; metals read as metal only with one.
   function setEnvMap(tex) { try { if (mat) { mat.envMap = tex || null; mat.needsUpdate = true; } if (inMat) { inMat.envMap = tex || null; inMat.needsUpdate = true; } } catch (_e) {} }
@@ -262,8 +266,11 @@ if (typeof process !== "undefined" && process.argv?.[1]?.replace(/\\/g, "/").end
 
   // (3d) INTERIOR shell: a surface + organic material builds a SECOND mesh (the strawberry interior) beneath the skin; dispose removes both.
   { const surf = { at: (u, v) => ({ p: [u * 20, 0, v * 4], up: [0, 1, 0] }), uWraps: false };
-    const sc = mkScene(); const h = makeScutoidSkin(sc, FakeTHREE, tissue, { material: "flesh", surface: surf });
+    const sc = mkScene(); const h = makeScutoidSkin(sc, FakeTHREE, tissue, { material: "flesh", surface: surf, damage: { seed: 7 } });
     ok(sc.children.length === 2, "interior (flesh): a second interior-shell mesh is added beneath the skin (got " + sc.children.length + ")");
+    const interior = sc.children[1];   // ★ W4 regression: explode hides the interior shell (no floating ghost); reset restores it.
+    h.explode({ speed: 5 }); ok(interior.visible === false, "explode hides the interior shell (no floating ghost)");
+    h.reset(); ok(interior.visible === true, "reset restores the interior shell");
     h.dispose(); ok(sc.children.length === 0, "dispose removes BOTH the skin and the interior shell");
     const sc2 = mkScene(); makeScutoidSkin(sc2, FakeTHREE, tissue, { material: "foil", surface: surf, interior: true });
     ok(sc2.children.length === 2, "interior (metal seam-fill): a backing shell is added when interior:true");

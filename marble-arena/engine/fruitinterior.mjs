@@ -53,11 +53,14 @@ export function buildFruitInterior(surface, opts = {}) {
     if (!surface || typeof surface.at !== "function") return { positions: [], colors: [] };
     const o = (opts && typeof opts === "object") ? opts : {};
 
-    const nU = Math.max(1, Math.round(_pos(o.nU, 48)));
-    const nV = Math.max(1, Math.round(_pos(o.nV, 14)));
-    const depth = _n(o.depth, 0.12);
+    const MAX_U = 512, MAX_V = 128;   // FAIL-SAFE cap (mirrors scutoidskin): a huge nU/nV must not OOM/hang the host
+    const nU = Math.min(MAX_U, Math.max(1, Math.round(_pos(o.nU, 48))));
+    const nV = Math.min(MAX_V, Math.max(1, Math.round(_pos(o.nV, 14))));
+    const depth = Math.max(0, _n(o.depth, 0.12));    // >= 0 so a negative depth can't build the shell OUTSIDE the skin
+    const margin = _clamp(_n(o.margin, 0), 0, 0.49); // inset the v-domain so the shell tucks under the skin's own margin
+    const vLo = -1 + margin, vSpan = 2 - 2 * margin;
     const seed = (_n(o.seed, 7) >>> 0) || 1;
-    const seeds = Math.max(0, Math.round(_n(o.seeds, 40)));
+    const seeds = Math.min(512, Math.max(0, Math.round(_n(o.seeds, 40))));   // cap seeds (seed-proximity is O(verts×seeds); a strawberry needs ~100, not thousands)
     const seedRadius = _pos(o.seedRadius, 0.03);
     const grain = _n(o.grain, 0.12);
     const juice = _clamp(_n(o.juice, 0.06), 0, 1);
@@ -73,7 +76,7 @@ export function buildFruitInterior(surface, opts = {}) {
     for (let iu = 0; iu < GU; iu++) {
       const u = iu / nU;                         // u ALONG ∈ [0,1]
       for (let iv = 0; iv < GV; iv++) {
-        const v = -1 + (2 * iv) / nV;            // v ACROSS ∈ [-1,1]
+        const v = vLo + vSpan * iv / nV;         // v ACROSS ∈ [-1,1], inset by margin
         const idx = iu * GV + iv;
         const r = surface.at(u, v);
         if (!r || !_okVec(r.p) || !_okVec(r.up)) { good[idx] = false; pts[idx] = null; continue; }
@@ -124,7 +127,8 @@ export function buildFruitInterior(surface, opts = {}) {
         const nx = (b[1] - a[1]) * (c[2] - a[2]) - (b[2] - a[2]) * (c[1] - a[1]);
         const ny = (b[2] - a[2]) * (c[0] - a[0]) - (b[0] - a[0]) * (c[2] - a[2]);
         const nz = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
-        const rr = surface.at(iu / nU, -1 + (2 * iv) / nV);
+        if (!(Math.hypot(nx, ny, nz) > 1e-9)) continue;        // DEGENERATE quad (collinear/coincident — pole/dome seam): no winding info, skip it
+        const rr = surface.at(iu / nU, vLo + vSpan * iv / nV);
         const up = (rr && _okVec(rr.up)) ? rr.up : [0, 1, 0];
         if (nx * up[0] + ny * up[1] + nz * up[2] < 0) flip = true;
         break findFlip;
@@ -150,7 +154,7 @@ export function buildFruitInterior(surface, opts = {}) {
         if (!(good[i00] && good[i10] && good[i11] && good[i01])) continue;   // partial: skip a quad with any junk corner
         // per-quad grain: a seeded hash shared by all four corners -> the quad reads as one little flesh cell. grain:0 => no grain.
         const gFac = grain === 0 ? 1 : 1 + (mulberry32((seed ^ Math.imul(iu + 1, 0x9e3779b1) ^ Math.imul(iv + 1, 0x85ebca6b)) >>> 0)() - 0.5) * 2 * grain;
-        const u0 = iu / nU, u1 = (iu + 1) / nU, v0 = -1 + (2 * iv) / nV, v1 = -1 + (2 * (iv + 1)) / nV;
+        const u0 = iu / nU, u1 = (iu + 1) / nU, v0 = vLo + vSpan * iv / nV, v1 = vLo + vSpan * (iv + 1) / nV;
         const c00 = vertColor(u0, v0, gFac), c10 = vertColor(u1, v0, gFac), c11 = vertColor(u1, v1, gFac), c01 = vertColor(u0, v1, gFac);
         emitTri(pts[i00], pts[i10], pts[i11], c00, c10, c11);
         emitTri(pts[i00], pts[i11], pts[i01], c00, c11, c01);
@@ -258,6 +262,20 @@ if (typeof process !== "undefined" && process.argv?.[1]?.replace(/\\/g, "/").end
   }
   ok(cases[0].positions.length === 0 && cases[2].positions.length === 0 && cases[4].positions.length === 0, "fail-open: no-surface / NaN-surface => empty");
   ok(cases[8].positions.length > 0, "fail-open: junk opts still build a valid shell on a good surface");
+
+  // ════ factory-debug regressions: pole-seam winding (DEFECT 1), cell cap (DEFECT 4), depth clamp (DEFECT 3) ════
+  {
+    const Rr = 5, FLAT = { at: (u, v) => ({ p: [u * 40, 0, v * 6], up: [0, 1, 0] }), uWraps: true };
+    const dome = { uWraps: true, at: (u, v) => { const az = -u * 2 * Math.PI, pol = ((v + 1) / 2) * (Math.PI / 2); const cp = Math.cos(pol), sp = Math.sin(pol), ca = Math.cos(az), sa = Math.sin(az); return { p: [Rr * cp * ca, Rr * sp, Rr * cp * sa], up: [cp * ca, sp, cp * sa] }; } };
+    const dm = buildFruitInterior(dome, { nU: 24, nV: 12, depth: 0.2, seeds: 40 });
+    let out = 0, tot = 0; const P = dm.positions;
+    for (let i = 0; i + 9 <= P.length; i += 9) { const ax = P[i], ay = P[i + 1], az = P[i + 2], bx = P[i + 3], by = P[i + 4], bz = P[i + 5], cx = P[i + 6], cy = P[i + 7], cz = P[i + 8]; const ux = bx - ax, uy = by - ay, uz = bz - az, vx = cx - ax, vy = cy - ay, vz = cz - az; const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx; const mx = (ax + bx + cx) / 3, my = (ay + by + cy) / 3, mz = (az + bz + cz) / 3, ml = Math.hypot(mx, my, mz) || 1; if (nx * mx / ml + ny * my / ml + nz * mz / ml > 0) out++; tot++; }
+    ok(tot > 0 && out / tot > 0.8, "★ DEFECT 1 regression: pole-seam dome caps face OUTWARD (" + (100 * out / tot).toFixed(0) + "% > 80%) — degenerate first quad no longer poisons the flip");
+    const t0 = Date.now(); const huge = buildFruitInterior(FLAT, { nU: 100000, nV: 100000, seeds: 50000 }); const dt = Date.now() - t0;
+    ok(huge.positions.length <= 512 * 128 * 2 * 3 * 3 && dt < 4000, "★ DEFECT 4 regression: huge nU/nV/seeds capped (" + (huge.positions.length / 18) + " quads) in " + dt + "ms");
+    const neg = buildFruitInterior(FLAT, { depth: -0.5 }); let my2 = 0, n2 = 0; for (let i = 1; i < neg.positions.length; i += 3) { my2 += neg.positions[i]; n2++; } my2 /= n2;
+    ok(my2 >= -1e-9, "★ DEFECT 3 regression: depth<0 clamped to >=0 (mean y " + my2.toFixed(3) + ")");
+  }
 
   if (fails) { console.log("fruitinterior.mjs self-test — " + fails + " FAIL(s)"); process.exit(1); }
   console.log("fruitinterior.mjs self-test PASSED — organic STRAWBERRY INTERIOR inner shell under the scutoid skin: an nU×nV non-indexed quad grid pushed depth inward along -up (mean y ≈ -depth), caps wound OUTWARD by a tested-and-flipped normal; pale-core→red-rind flesh gradient (core paler than rind), grainy per-quad Voronoi-ish cells (grain:0 smooth vs grain:0.3 varied), and a golden-angle achene seed ring proven vs null controls (seeds:40 darkens vertices, seeds:0 darkens none); deterministic, CSP-safe, fail-open.");

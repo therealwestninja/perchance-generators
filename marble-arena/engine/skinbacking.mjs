@@ -48,9 +48,11 @@ export function buildSkinBacking(surface, opts = {}) {
     if (!surface || typeof surface.at !== "function") return { positions: [], colors: [] };
     const o = (opts && typeof opts === "object") ? opts : {};
 
-    const nU = Math.max(1, Math.round(_n(o.nU, 40)));
-    const nV = Math.max(1, Math.round(_n(o.nV, 10)));
-    const depth = _n(o.depth, 0.1);
+    const MAX_U = 512, MAX_V = 128;   // FAIL-SAFE cap: a huge nU/nV must not OOM/hang the host (mirrors scutoidskin's cap)
+    const nU = Math.min(MAX_U, Math.max(1, Math.round(_n(o.nU, 40))));
+    const nV = Math.min(MAX_V, Math.max(1, Math.round(_n(o.nV, 10))));
+    const depth = Math.max(0, _n(o.depth, 0.1));    // clamp >= 0 so a negative depth can't build the shell on the WRONG side (outside the skin)
+    const margin = _clamp(_n(o.margin, 0), 0, 0.49); // inset the v-domain so the shell tucks under the skin's own margin (no overhang rim)
     const variation = Math.max(0, _n(o.variation, 0.1));
     const seed = (_n(o.seed, 7) >>> 0) || 1;
     const rng = mulberry32(seed);
@@ -81,25 +83,28 @@ export function buildSkinBacking(surface, opts = {}) {
       const ux = p10[0] - p00[0], uy = p10[1] - p00[1], uz = p10[2] - p00[2];
       const wx = p11[0] - p00[0], wy = p11[1] - p00[1], wz = p11[2] - p00[2];
       const nx = uy * wz - uz * wy, ny = uz * wx - ux * wz, nz = ux * wy - uy * wx;
-      const dot = nx * up[0] + ny * up[1] + nz * up[2];        // want the shell to face +up (outward, toward the viewer)
+      const mag = Math.hypot(nx, ny, nz);
+      if (!(mag > 1e-9)) return null;                          // DEGENERATE quad (collinear/coincident — e.g. a pole/dome seam): no winding info, skip it
+      const dot = (nx * up[0] + ny * up[1] + nz * up[2]) / mag; // want the shell to face +up (outward, toward the viewer)
       return dot < 0;                                          // faces away -> flip the whole shell
     };
 
     const pushV = (p, r, g, b) => { positions.push(p[0], p[1], p[2]); colors.push(r, g, b); };
 
     const du = 1 / nU;
-    const dv = 2 / nV;                                         // v ∈ [-1,1]
+    const vLo = -1 + margin, vHi = 1 - margin;                 // v ∈ [-1,1] inset by margin (tuck under the skin)
+    const dv = (vHi - vLo) / nV;
     for (let iu = 0; iu < nU; iu++) {
       const u0 = iu * du, u1 = (iu + 1) * du;
       for (let iv = 0; iv < nV; iv++) {
-        const v0 = -1 + iv * dv, v1 = -1 + (iv + 1) * dv;
+        const v0 = vLo + iv * dv, v1 = vLo + (iv + 1) * dv;
         const s00 = at(u0, v0), s10 = at(u1, v0), s01 = at(u0, v1), s11 = at(u1, v1);
         // one rng draw per quad — keeps the per-quad brightness deterministic and the stream stable even when a quad is skipped.
         const bright = 1 + (rng() * 2 - 1) * variation;        // ±variation around 1; variation 0 => exactly 1 (the null control)
         if (!s00 || !s10 || !s01 || !s11) continue;            // skip a quad with any bad corner (valid partial, never NaN)
 
         const p00 = s00.q, p10 = s10.q, p01 = s01.q, p11 = s11.q;
-        if (flip === null) flip = decideFlip(p00, p10, p11, s00.up);
+        if (flip === null) { const d = decideFlip(p00, p10, p11, s00.up); if (d !== null) flip = d; }   // decide on the first NON-degenerate quad
 
         const r = _clamp(baseR * bright, 0, 1);
         const g = _clamp(baseG * bright, 0, 1);
@@ -220,6 +225,22 @@ if (typeof process !== "undefined" && process.argv?.[1]?.replace(/\\/g, "/").end
   // ════ GATE 8 — nU/nV actually tessellate (quad count scales) ════
   const coarse = buildSkinBacking(flat, { nU: 4, nV: 2 });
   ok(coarse.positions.length === 4 * 2 * 2 * 3 * 3, `nU=4×nV=2 => ${4 * 2 * 2 * 3 * 3} floats (got ${coarse.positions.length})`);
+
+  // ════ GATE 9 — factory-debug regressions: pole-seam winding (DEFECT 1), cell cap (DEFECT 4), depth clamp (DEFECT 3), margin inset ════
+  {
+    const Rr = 5;   // a POLE-SEAM dome: u=azimuth (NEGATIVE handedness => a naive no-flip faces INWARD), v=-1 is the pole (first quad collapses to zero area)
+    const dome = { uWraps: true, at: (u, v) => { const az = -u * 2 * Math.PI, pol = ((v + 1) / 2) * (Math.PI / 2); const cp = Math.cos(pol), sp = Math.sin(pol), ca = Math.cos(az), sa = Math.sin(az); return { p: [Rr * cp * ca, Rr * sp, Rr * cp * sa], up: [cp * ca, sp, cp * sa] }; } };
+    const dm = buildSkinBacking(dome, { nU: 24, nV: 12, depth: 0.2 });
+    let out = 0, tot = 0; const P = dm.positions;
+    for (let i = 0; i + 9 <= P.length; i += 9) { const ax = P[i], ay = P[i + 1], az = P[i + 2], bx = P[i + 3], by = P[i + 4], bz = P[i + 5], cx = P[i + 6], cy = P[i + 7], cz = P[i + 8]; const ux = bx - ax, uy = by - ay, uz = bz - az, vx = cx - ax, vy = cy - ay, vz = cz - az; const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx; const mx = (ax + bx + cx) / 3, my = (ay + by + cy) / 3, mz = (az + bz + cz) / 3, ml = Math.hypot(mx, my, mz) || 1; if (nx * mx / ml + ny * my / ml + nz * mz / ml > 0) out++; tot++; }
+    ok(tot > 0 && out / tot > 0.8, `★ DEFECT 1 regression: pole-seam dome caps face OUTWARD (${(100 * out / tot).toFixed(0)}% > 80%) — the degenerate first quad no longer poisons the winding flip`);
+    const t0 = Date.now(); const huge = buildSkinBacking(flat, { nU: 100000, nV: 100000 }); const dt = Date.now() - t0;
+    ok(huge.positions.length <= 512 * 128 * 2 * 3 * 3 && dt < 3000, `★ DEFECT 4 regression: huge nU/nV capped (${huge.positions.length / 18} quads <= ${512 * 128}) in ${dt}ms`);
+    const neg = buildSkinBacking(flat, { depth: -0.5 }); let my2 = 0, n2 = 0; for (let i = 1; i < neg.positions.length; i += 3) { my2 += neg.positions[i]; n2++; } my2 /= n2;
+    ok(my2 >= -1e-9, `★ DEFECT 3 regression: depth<0 clamped to >=0 (mean y ${my2.toFixed(3)}, not built OUTSIDE the skin)`);
+    const marg = buildSkinBacking(flat, { margin: 0.1 }); let maxZ = 0; for (let i = 2; i < marg.positions.length; i += 3) maxZ = Math.max(maxZ, Math.abs(marg.positions[i]));
+    ok(maxZ < 6 - 1e-6, `★ margin insets the v-domain (max |z| ${maxZ.toFixed(2)} < 6 = the un-inset half-width — the shell tucks under the skin)`);
+  }
 
   if (fails) { console.log("skinbacking.mjs self-test — " + fails + " FAIL(s)"); process.exit(1); }
   console.log("skinbacking.mjs self-test PASSED — a solid INNER SHELL beneath the scutoid skin: an nU×nV quad grid pushed INWARD along -up by `depth`, painted in the material interior colour so grout seams + holes read as FILLED material not black; proven vs null controls — depth offset puts the sheet at mean y ≈ -depth, variation:0 => every vertex the exact same colour (zero across-quad variance) while variation:0.3 => measurable per-quad brightness variance, winding faces OUTWARD (+up) and an opposite-handed surface flips to the same visible facing; deterministic (seeded per-quad brightness), one rgb per vertex, fail-open on junk/NaN/throwing surfaces (empty or valid-partial, never a throw, never NaN).");
