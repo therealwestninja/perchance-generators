@@ -44,6 +44,7 @@
       <option value="split">Split (1 → N fork)</option>
       <option value="climb">Climb (low → high + booster)</option>
       <option value="coaster">Coaster (roller-coaster hill)</option>
+      <option value="chain">Chain (snap-piece track)</option>
       <option value="launcher">Launcher (ramp kick)</option>
       <option value="break">Break (gap — marble flies)</option>
       <option value="ribbon">Ribbon (jagged → smooth)</option>
@@ -80,6 +81,7 @@ import { makeRail, rideAdvance } from './engine/rails.mjs';
 import { rescueRail, railsForArena } from './engine/railgen.mjs';
 import { funnelRail, splitRail } from './engine/railkinds.mjs';
 import { makeRailHeight } from './engine/railheight.mjs';
+import { snapChain, chainToRailSpec } from './engine/snapnodes.mjs';
 import { makeRailRender } from './src/railrender.mjs';
 import { smoothPath, catmullRom } from './engine/ribbon.mjs';
 
@@ -130,6 +132,10 @@ function buildSpec() {
       const peak = 3 + Math.abs(bow) * 7;
       const s = flat(smoothOrRaw([{x:-10,y:-4},{x:-4,y:-5},{x:0,y:-1},{x:4,y:3},{x:10,y:2}]), 'feed', speed, exitSpeed, width);
       s.height = { kind:'hill', peak, at: 0.45, width: 0.8 }; s.fx = [{ at:[0, 0.45], kind:'boost', power: 1.8 }]; return [s]; }
+  if (t === 'chain')    { // a Start→Middle→Finish SNAP-PIECE track (engine/snapnodes): typed sockets mate piece-to-piece into ONE continuous rail
+      const chain = snapChain(['start','curveL','straight','curveR','straight','curveR','finish']);
+      const spec = chainToRailSpec(chain, { width, speed, exitSpeed, kind:'feed', id:'chain' });
+      return [spec]; }
   if (t === 'launcher') { // a short up-ramp that flings the marble out fast
       return [ flat([{x:0,y:8},{x:0,y:2},{x:0,y:-6}], 'feed', speed, Math.max(exitSpeed, 40), width) ]; }
   if (t === 'break')    { // a rail with a GAP — two segments; the marble flies the gap (prototype: two rails)
