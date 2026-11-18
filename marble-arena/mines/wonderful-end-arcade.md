@@ -26,9 +26,16 @@ Shipped **deeper pass** (this doc): **the grid ROOM** — a large faint square g
 the table reads as sitting inside the grid world (not just on a grid tile) · a **frame vignette** (`#vignette` in `game.html`, over the
 canvas / under the HUD) matching Arcadia's dark corners.
 
+## Shipped (pass 5, `620c84e`) — from a user arcade reference photo + a Gemini breakdown (dim room, CRT/neon glow, blacklight carpet)
+- Marble neon **comet trails** (additive line buffer, fade baked into vertex colour).
+- Neon **wall trim**: bright running-light tubes on each wall's top + bottom edges.
+- **Overhead spotlights**: 4 narrow colored beams (blue/pink/purple/orange/lime). NB **bloom amplifies additive geometry** — the
+  first pass flooded the floor; keep spot intensity + cone opacity low so they accent, not wash.
+
 ## Candidate follow-ups (not yet done)
-- Lean the neon palette **deep-blue-dominant** (Arcadia is near-monochrome blue) — but marble-arena's prop colours carry gameplay
-  meaning (seat colours, prop types), so only the *environment* (grid/floor/walls/fog) should go bluer, not the scoring props.
+- Lean the neon palette **deep-blue-dominant** (Arcadia is near-monochrome blue) — ENVIRONMENT only (grid/floor/walls/fog), not the
+  scoring props (their colours carry gameplay meaning: seat colours, prop types).
 - **Blocky / edge-lit** styling on the furniture (voxel-cube vibe) instead of rounded cylinders — an opt-in prop skin.
-- Marble neon **trails** (comet tails) to complete the vector-arcade motion.
-- A grid **skybox** (a big BackSide grid box/sphere) for grid on the far walls too, if the surrounding floor plane isn't enough.
+- **Blacklight-carpet scatter**: the reference photo's floor is black with scattered neon geometric glyphs (triangles, circles,
+  lightning, squiggles) in pink/cyan/orange — add as a decal layer on the SURROUNDING room floor (not the play area, to keep readability).
+- A grid **skybox** (a big BackSide grid box/sphere) for grid on the far walls too; animated **chase** on the wall trim (running lights).
