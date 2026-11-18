@@ -8,6 +8,7 @@
 
 import { domeHeight } from "../engine/geometry.mjs";
 import { resolveRig } from "../engine/lighting.mjs";   // the LIGHT RIG: all lighting constants, overridable via cfg.lighting (default = byte-identical)
+import { resolveEmitters, makeEmitterSim } from "../engine/emitters.mjs";   // decorative particle emitters (cfg.emitters; absent = none = byte-identical)
 import { SEAT_COLORS } from "../engine/config.mjs";
 import { makeJuice3d } from "../vendor/juice3d.mjs";
 import { makeBallField } from "./ballbillboard.mjs";
@@ -289,6 +290,44 @@ export function makeRenderer(THREE, opts) {
       railFx = makeRailRender(root, THREE, { rails: renderRails, floorHeightAt: hAt, neon, lift: RAIL_LIFT, heightFn: railHeightFn });
     } catch (_e) {}
   }
+
+  // ── DECORATIVE PARTICLE EMITTERS (cfg.emitters, RENDER-ONLY): persistent fountains/sparks/smoke/jets placed on the table. One
+  //    additive Points cloud per emitter, positioned at the emitter's world point (sim x→X, floorHeight→Y, sim y→Z); engine/emitters
+  //    (pure, deterministic/seeded) produces LOCAL particle offsets + alpha each frame. Absent cfg.emitters → nothing built = byte-identical.
+  const emitterSpecs = resolveEmitters(cfg);
+  let emitterSim = null; const emitterDraws = [];
+  if (emitterSpecs.length && THREE.Points) {
+    try {
+      emitterSim = makeEmitterSim(emitterSpecs, { seed: (o.seed >>> 0) || 1 });
+      for (const e of emitterSpecs) {
+        const cap = Math.max(16, Math.ceil(e.rate * e.life) + 16);     // max live particles ≈ rate·life (+headroom)
+        const geo = new THREE.BufferGeometry();
+        geo.setAttribute("position", new THREE.BufferAttribute(new Float32Array(cap * 3), 3));
+        geo.setAttribute("color", new THREE.BufferAttribute(new Float32Array(cap * 3), 3));
+        geo.setDrawRange(0, 0);
+        const grp = new THREE.Group(); grp.position.set(e.x, hAt(Math.hypot(e.x, e.y)) + 0.1, e.y); root.add(grp);
+        const pts = new THREE.Points(geo, new THREE.PointsMaterial({ size: e.size, sizeAttenuation: true, vertexColors: true, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false }));
+        pts.frustumCulled = false; grp.add(pts);
+        emitterDraws.push({ geo, cap, col: new THREE.Color(e.color) });
+      }
+    } catch (_e) { emitterSim = null; }
+  }
+  function updateEmitters(dtMs) {
+    if (!emitterSim) return;
+    const recs = emitterSim.step(dtMs);                               // local particle offsets + alpha, deterministic
+    for (let i = 0; i < recs.length; i++) {
+      const d = emitterDraws[i]; if (!d) continue;
+      const rec = recs[i], n = Math.min(rec.count, d.cap);
+      const pos = d.geo.attributes.position.array, cAt = d.geo.attributes.color.array, cr = d.col.r, cg = d.col.g, cb = d.col.b;
+      for (let k = 0; k < n; k++) {
+        pos[k * 3] = rec.positions[k * 3]; pos[k * 3 + 1] = rec.positions[k * 3 + 1]; pos[k * 3 + 2] = rec.positions[k * 3 + 2];
+        const a = rec.alphas[k];                                      // fade via brightness (additive blend): dimmer = fainter
+        cAt[k * 3] = cr * a; cAt[k * 3 + 1] = cg * a; cAt[k * 3 + 2] = cb * a;
+      }
+      d.geo.attributes.position.needsUpdate = true; d.geo.attributes.color.needsUpdate = true; d.geo.setDrawRange(0, n);
+    }
+  }
+
   // the extra world-Y that lifts a RIDING marble onto the raised rail tube (0 when it isn't riding / rails are off / net path). _riders is
   // the per-frame id→{rail,d} map built from snap.riders (local only). Mirrors railrender's lift + height so the ball sits ON the chute.
   let _riders = null;
@@ -737,6 +776,7 @@ export function makeRenderer(THREE, opts) {
     // pinball furniture: spin the spinners (about the HORIZONTAL lane axle), hide dropped targets (instanced → scale to 0)
     for (const sm of spinnerMeshes) sm.mesh.rotation.x += dtMs * 0.004;
     updateRunners(dtMs);   // chase the running-lights along the wall trim
+    updateEmitters(dtMs);  // advance the decorative particle emitters (no-op when cfg.emitters absent)
     // hit-flash: decay + apply the one-scalar glow/pop to the individual furniture (spinner blades, saucer/magnet rings)
     flash.tick(dtMs);
     for (const fm of flashMeshes) { flash.applyEmissive(fm.mesh, fm.key, fm.baseHex, fm.baseMul); const s = flash.scaleOf(fm.key); fm.mesh.scale.setScalar(s); }

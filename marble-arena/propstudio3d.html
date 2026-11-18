@@ -57,6 +57,7 @@
     <h1>Prop Studio 3D</h1>
     <p class="sub">Place furniture on the real domed table, orbit to check it, then PLAY the layout in the actual renderer.</p>
     <div class="row"><button class="play" id="play">▶ PLAY layout</button></div>
+    <div class="row" id="modeSel"><button id="mProps" class="on">Props</button><button id="mRails">Rails</button><button id="mEmit">Emitters</button></div>
 
     <h3>Arena</h3>
     <div class="row"><select id="mode"><option value="pinball">2P pinball (lozenge)</option><option value="ffa4">FFA 4</option><option value="ffa6">FFA 6</option><option value="ffa8">FFA 8</option></select><button id="seed">load table</button></div>
@@ -82,6 +83,18 @@
     <div class="readout" id="readout">place props…</div>
     <div class="row"><button id="copy">copy array</button></div>
     <div class="meta">Shares tools/propmodel with the 2D studio — same catalogue, gate &amp; export. Out-of-ship dev harness.</div>
+
+    <h3 id="hRails">Rails <span id="railPill"></span></h3>
+    <div class="row"><button id="addRail">+ add rail</button><button id="delRail">delete</button></div>
+    <div id="railInsp" class="meta">switch to Rails mode, + add a rail, then drag its end &amp; bend handles</div>
+    <div class="readout" id="railExport" style="max-height:80px">no rails</div>
+    <div class="row"><button id="railCopy">copy cfg.rails</button></div>
+
+    <h3 id="hEmit">Emitters</h3>
+    <div class="palette" id="emitPalette"></div>
+    <div id="emitInsp" class="meta">switch to Emitters mode, pick a kind, click the table to place</div>
+    <div class="readout" id="emitExport" style="max-height:80px">no emitters</div>
+    <div class="row"><button id="emitCopy">copy cfg.emitters</button></div>
   </div>
 </div>
 
@@ -96,6 +109,8 @@ import { makeClient } from './src/client.mjs';
 import { PROP_TYPES, PROP_ORDER, makeProp, validate, expandSymmetry, exportObstacles } from './tools/propmodel.mjs';
 import { resolveRig, defaultRig } from './engine/lighting.mjs';
 import { LIGHT_CONTROLS, getPath, setPath, spotGizmos, exportLighting } from './tools/lightmodel.mjs';
+import { RAIL_KINDS, makeRail, toSpec, railHandles, setBowFromHandle, validate as validateRails, exportRails } from './tools/railmodel.mjs';
+import { EMITTER_KINDS, EMITTER_ORDER, EMITTER_PARAMS, makeEmitter, aimVector, validate as validateEmitters, exportEmitters } from './tools/emittermodel.mjs';
 
 const DOME_H = 1.1;                                   // matches render.mjs (visual dome height)
 const $ = (id) => document.getElementById(id);
@@ -106,6 +121,9 @@ let arena, cfg, R, N, symMode = 'mirror', hAt;
 let props = [], sel = -1, armed = null;
 let renderer, scene, camera, controls, floorMesh, propGroup, ghostGroup, raf = 0;
 let lightOver = {}, rig = null, baseRig = null, editAmbient, editKey, lightGizmoGroup;
+let editMode = 'props';                           // props | rails | emitters (lights is an always-on sidebar section)
+let rails = [], selRail = -1, railGizmoGroup;     // rail AUTHORING objects (railmodel) + their drag gizmos
+let emitters = [], selEmit = -1, armedEmit = null, emitGizmoGroup;
 let dragging = null;                                  // { i } while moving a prop
 let playClient = null;
 const LS = 'marble-propstudio3d-v1';
@@ -133,7 +151,9 @@ function buildScene() {
   editAmbient = new THREE.AmbientLight(0x8095c0, 0.8); scene.add(editAmbient);
   editKey = new THREE.DirectionalLight(0xffffff, 0.8); editKey.position.set(R * 0.6, R * 2, R * 0.8); scene.add(editKey);
   lightGizmoGroup = new THREE.Group(); scene.add(lightGizmoGroup);
-  rebuildStatic(); rebuildProps(); buildLightControls(); applyLights(); resetView();
+  railGizmoGroup = new THREE.Group(); scene.add(railGizmoGroup);
+  emitGizmoGroup = new THREE.Group(); scene.add(emitGizmoGroup);
+  rebuildStatic(); rebuildProps(); buildLightControls(); applyLights(); buildEmitPalette(); rebuildRails(); rebuildEmitters(); resetView();
   window.addEventListener('resize', onResize); onResize();
   if (!raf) animate();
 }
@@ -200,17 +220,43 @@ const ray = new THREE.Raycaster(), ndc = new THREE.Vector2();
 function setNdc(ev) { const r = canvas.getBoundingClientRect(); ndc.x = ((ev.clientX - r.left) / r.width) * 2 - 1; ndc.y = -((ev.clientY - r.top) / r.height) * 2 + 1; ray.setFromCamera(ndc, camera); }
 function pickProp(ev) { setNdc(ev); const hits = ray.intersectObjects(propGroup.children, true); for (const h of hits) { let o = h.object; while (o && o.userData.i == null) o = o.parent; if (o && o.userData.i != null) return o.userData.i; } return -1; }
 function pickFloor(ev) { setNdc(ev); const h = ray.intersectObject(floorMesh, false)[0]; return h ? { x: h.point.x, y: h.point.z } : null; }
+function pickGizmo(ev, group) { setNdc(ev); const hits = ray.intersectObjects(group.children, true); for (const h of hits) { let o = h.object; while (o && !(o.userData && o.userData.gk)) o = o.parent; if (o && o.userData.gk) return o.userData; } return null; }
 
-// ── interaction ──
+// ── interaction — dispatched on editMode (props | rails | emitters); OrbitControls handles the empty-drag orbit ──
 canvas.addEventListener('pointerdown', (ev) => {
+  if (editMode === 'rails') {
+    const g = pickGizmo(ev, railGizmoGroup);
+    if (g) { selRail = g.i; dragging = { kind: 'rail', i: g.i, hk: g.hk }; controls.enabled = false; railInspect(); rebuildRails(); return; }
+    selRail = -1; railInspect(); rebuildRails(); return;
+  }
+  if (editMode === 'emitters') {
+    const g = pickGizmo(ev, emitGizmoGroup);
+    if (g) { selEmit = g.i; dragging = { kind: 'emit', i: g.i }; controls.enabled = false; emitInspect(); rebuildEmitters(); return; }
+    if (armedEmit) { const w = pickFloor(ev); if (w) { emitters.push(makeEmitter(armedEmit, w.x, w.y)); selEmit = emitters.length - 1; save(); emitInspect(); rebuildEmitters(); } return; }
+    selEmit = -1; emitInspect(); rebuildEmitters(); return;
+  }
+  // props mode
   const i = pickProp(ev);
-  if (i >= 0) { sel = i; dragging = { i }; controls.enabled = false; rebuildProps(); return; }
+  if (i >= 0) { sel = i; dragging = { kind: 'prop', i }; controls.enabled = false; rebuildProps(); return; }
   if (armed) { const w = pickFloor(ev); if (w) place(armed, w.x, w.y); return; }
-  sel = -1; rebuildProps();   // click empty = deselect; OrbitControls handles the drag-orbit
+  sel = -1; rebuildProps();
 });
-canvas.addEventListener('pointermove', (ev) => { if (!dragging) return; const w = pickFloor(ev); if (w) moveTo(dragging.i, w.x, w.y); });
+canvas.addEventListener('pointermove', (ev) => {
+  if (!dragging) return; const w = pickFloor(ev); if (!w) return;
+  if (dragging.kind === 'prop') moveTo(dragging.i, w.x, w.y);
+  else if (dragging.kind === 'rail') { const a = rails[dragging.i]; if (!a) return;
+    if (dragging.hk === 'from') rails[dragging.i] = Object.assign({}, a, { from: { x: w.x, y: w.y } });
+    else if (dragging.hk === 'to') rails[dragging.i] = Object.assign({}, a, { to: { x: w.x, y: w.y } });
+    else rails[dragging.i] = setBowFromHandle(a, w.x, w.y);
+    rebuildRails(); }
+  else if (dragging.kind === 'emit') { const e = emitters[dragging.i]; if (!e) return; emitters[dragging.i] = Object.assign({}, e, { x: w.x, y: w.y }); rebuildEmitters(); }
+});
 window.addEventListener('pointerup', () => { if (dragging) { save(); dragging = null; controls.enabled = true; } });
-window.addEventListener('keydown', (ev) => { if (ev.target && /INPUT|SELECT|TEXTAREA/.test(ev.target.tagName)) return; if ((ev.key === 'Delete' || ev.key === 'Backspace') && sel >= 0) del(); });
+window.addEventListener('keydown', (ev) => { if (ev.target && /INPUT|SELECT|TEXTAREA/.test(ev.target.tagName)) return; if (ev.key !== 'Delete' && ev.key !== 'Backspace') return;
+  if (editMode === 'props' && sel >= 0) del();
+  else if (editMode === 'rails' && selRail >= 0) { rails.splice(selRail, 1); selRail = -1; save(); railInspect(); rebuildRails(); }
+  else if (editMode === 'emitters' && selEmit >= 0) { emitters.splice(selEmit, 1); selEmit = -1; save(); emitInspect(); rebuildEmitters(); }
+});
 
 function place(type, x, y) { if (symmetryOn() && N === 2 && y > 0) y = -y; const p = makeProp(type, x, y, R, arena); if (!p) return; props.push(p); sel = props.length - 1; save(); rebuildProps(); }
 function moveTo(i, x, y) { const p = props[i]; if (!p) return; if (symmetryOn() && N === 2 && y > 0) y = -y; if (p.a) { const cx = (p.a.x + p.b.x) / 2, cy = (p.a.y + p.b.y) / 2, dx = x - cx, dy = y - cy; p.a = { x: p.a.x + dx, y: p.a.y + dy }; p.b = { x: p.b.x + dx, y: p.b.y + dy }; } else { p.x = x; p.y = y; } rebuildProps(); }
@@ -270,6 +316,60 @@ function applyLights() {
   for (const k of ['key', 'rim']) { const L = rig[k]; const s = new THREE.Mesh(new THREE.SphereGeometry(0.45, 10, 8), new THREE.MeshBasicMaterial({ color: k === 'key' ? 0xffffff : 0x88aaff, wireframe: true })); s.position.set(L.pos[0], L.pos[1], L.pos[2]); lightGizmoGroup.add(s); }
 }
 
+// ── RAILS: author rescue rails (railmodel) on the arena — a tube from the path + draggable from/to/bend handles. ──
+const handleMesh = (p, color, size) => { const m = new THREE.Mesh(new THREE.SphereGeometry(size || 0.4, 12, 10), new THREE.MeshBasicMaterial({ color })); m.position.copy(to3(p.x, p.y, 0.35)); return m; };
+function rebuildRails() {
+  if (!railGizmoGroup) return; clearGroup(railGizmoGroup);
+  const flags = validateRails(rails, arena);
+  const bad = flags.filter((f) => !f.ok).length;
+  $('railPill').innerHTML = rails.length ? (bad ? `<span class="pill bad">${bad} out of bounds</span>` : `<span class="pill ok">${rails.length} rail${rails.length === 1 ? '' : 's'}</span>`) : '';
+  rails.forEach((a, i) => {
+    const spec = toSpec(a), path = spec.path || [];
+    const ok = flags[i] ? flags[i].ok : true, col = i === selRail ? 0xffffff : (ok ? 0xffd24a : 0xf85149);
+    // the rail tube (a thin line along the path, raised)
+    if (path.length >= 2) { const pts = path.map((p) => to3(p.x, p.y, 0.35)); railGizmoGroup.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), new THREE.LineBasicMaterial({ color: col }))); }
+    const h = railHandles(a);
+    for (const hk of ['from', 'to', 'bend']) { const m = handleMesh(h[hk], hk === 'bend' ? 0x4fc3f7 : col, hk === 'bend' ? 0.32 : 0.42); m.userData = { gk: 'rail', i, hk }; railGizmoGroup.add(m); }
+  });
+  refreshRailExport();
+}
+function refreshRailExport() { const ex = exportRails(rails); $('railExport').textContent = rails.length ? ex.text : 'no rails'; }
+function railInspect() {
+  const ins = $('railInsp');
+  if (selRail < 0 || !rails[selRail]) { ins.className = 'meta'; ins.textContent = editMode === 'rails' ? '+ add a rail, then drag its end & bend handles' : 'switch to Rails mode'; return; }
+  ins.className = ''; const a = rails[selRail]; let h = `<div class="f"><b>Rescue rail</b><span class="l">#${selRail}</span></div>`;
+  for (const p of RAIL_KINDS.rescue.params) { const val = a[p.k]; h += `<div class="f"><span class="l">${p.label}</span><input type="range" data-k="${p.k}" min="${p.min}" max="${p.max}" step="${p.step}" value="${val}"><span class="v" data-v="${p.k}">${(+val).toFixed(2)}</span></div>`; }
+  ins.innerHTML = h;
+  ins.querySelectorAll('input[type=range]').forEach((el) => el.oninput = () => { rails[selRail] = Object.assign({}, rails[selRail], { [el.dataset.k]: +el.value }); ins.querySelector(`[data-v="${el.dataset.k}"]`).textContent = (+el.value).toFixed(2); rebuildRails(); save(); });
+}
+
+// ── EMITTERS: place + aim decorative particle emitters (emittermodel); gizmo = a bulb + an aim arrow. ──
+function buildEmitPalette() { const host = $('emitPalette'); host.textContent = ''; for (const k of EMITTER_ORDER) { const def = EMITTER_KINDS[k]; const b = document.createElement('button'); b.innerHTML = `<span class="sw" style="background:${'#' + (((def.color | 0) >>> 0) & 0xffffff).toString(16).padStart(6, '0')}"></span>${def.label}`; b.onclick = () => { armedEmit = armedEmit === k ? null : k; [...host.children].forEach((c) => c.classList.remove('on')); if (armedEmit) b.classList.add('on'); $('armed').textContent = armedEmit ? 'ARMED emitter: ' + def.label + ' — click the table' : ''; }; host.appendChild(b); } }
+function rebuildEmitters() {
+  if (!emitGizmoGroup) return; clearGroup(emitGizmoGroup);
+  emitters.forEach((e, i) => {
+    const sel = i === selEmit, base = (e.color | 0) & 0xffffff;
+    const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.4, 12, 10), new THREE.MeshBasicMaterial({ color: sel ? 0xffffff : base })); bulb.position.copy(to3(e.x, e.y, 0.3)); bulb.userData = { gk: 'emit', i }; emitGizmoGroup.add(bulb);
+    const d = aimVector(e), p0 = to3(e.x, e.y, 0.3), p1 = new THREE.Vector3(p0.x + d.x * 2.2, p0.y + d.y * 2.2, p0.z + d.z * 2.2);
+    emitGizmoGroup.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints([p0, p1]), new THREE.LineBasicMaterial({ color: base })));
+  });
+  refreshEmitExport();
+}
+function refreshEmitExport() { const ex = exportEmitters(emitters); $('emitExport').textContent = emitters.length ? ex.text : 'no emitters'; }
+function emitInspect() {
+  const ins = $('emitInsp');
+  if (selEmit < 0 || !emitters[selEmit]) { ins.className = 'meta'; ins.textContent = editMode === 'emitters' ? 'pick a kind, click the table to place' : 'switch to Emitters mode'; return; }
+  ins.className = ''; const e = emitters[selEmit]; let h = `<div class="f"><b>${(EMITTER_KINDS[e.kind] || {}).label || e.kind}</b><span class="l">#${selEmit}</span></div>`;
+  for (const p of EMITTER_PARAMS) { const val = e[p.k];
+    if (p.kind === 'color') { h += `<div class="f"><span class="l">${p.label}</span><input type="color" data-k="${p.k}" value="${'#' + (((val | 0) >>> 0) & 0xffffff).toString(16).padStart(6, '0')}" style="width:38px;height:20px;padding:0;border:1px solid var(--line);background:none"></div>`; }
+    else h += `<div class="f"><span class="l">${p.label}</span><input type="range" data-k="${p.k}" min="${p.min}" max="${p.max}" step="${p.step}" value="${val}"><span class="v" data-v="${p.k}">${(+val).toFixed(2)}</span></div>`; }
+  ins.innerHTML = h;
+  const upd = (k, v) => { emitters[selEmit] = Object.assign({}, emitters[selEmit], { [k]: v }); rebuildEmitters(); save(); };
+  ins.querySelectorAll('input[type=range]').forEach((el) => el.oninput = () => { upd(el.dataset.k, +el.value); ins.querySelector(`[data-v="${el.dataset.k}"]`).textContent = (+el.value).toFixed(2); });
+  ins.querySelectorAll('input[type=color]').forEach((el) => el.oninput = () => upd(el.dataset.k, parseInt(el.value.slice(1), 16)));
+}
+function setMode(m) { editMode = m; armed = null; armedEmit = null; selRail = -1; selEmit = -1; for (const b of ['mProps', 'mRails', 'mEmit']) $(b).classList.remove('on'); $({ props: 'mProps', rails: 'mRails', emitters: 'mEmit' }[m]).classList.add('on'); $('armed').textContent = ''; [...$('palette').children].forEach((c) => c.classList.remove('on')); [...$('emitPalette').children].forEach((c) => c.classList.remove('on')); railInspect(); emitInspect(); rebuildProps(); rebuildRails(); rebuildEmitters(); }
+
 // ── camera + loop ──
 function resetView() { const d = N === 2 ? R * 2.7 : R * (2.1 + N * 0.1), hgt = N === 2 ? R * 2.0 : R * (1.5 + N * 0.1); camera.position.set(0, hgt, d); controls.target.set(0, 0, 0); controls.update(); }
 function onResize() { const r = $('view').getBoundingClientRect(); renderer.setSize(r.width, r.height, false); camera.aspect = r.width / r.height; camera.updateProjectionMatrix(); if (playClient && playClient.render && playClient.render.resize) playClient.render.resize(); }
@@ -278,14 +378,14 @@ function animate() { raf = requestAnimationFrame(animate); if (!playClient) { co
 // ── PLAY: launch the real renderer with the current layout so you can test it ──
 function togglePlay() {
   if (playClient) { playClient.destroy(); playClient = null; $('glplay').style.display = 'none'; $('gl3d').style.display = 'block'; $('play').textContent = '▶ PLAY layout'; $('play').classList.remove('on'); return; }
-  const playCfg = Object.assign({}, cfg, { obstacles: fullSet(), lighting: exportLighting(rig, baseRig).partial });
+  const playCfg = Object.assign({}, cfg, { obstacles: fullSet(), lighting: exportLighting(rig, baseRig).partial, rails: exportRails(rails).specs, emitters: exportEmitters(emitters).array });
   $('gl3d').style.display = 'none'; $('glplay').style.display = 'block';
   playClient = makeClient(THREE, { canvas: $('glplay'), hudMount: document.createElement('div'), cfg: playCfg, seat: 0, vsBots: true, difficulty: 'normal', governed: true, seed: (Date.now() & 0xffff), theme: 'neon' });
   playClient.start(); $('play').textContent = '■ STOP (back to edit)'; $('play').classList.add('on');
 }
 
 // ── persistence + seed ──
-function save() { try { localStorage.setItem(LS, JSON.stringify({ modeKey: $('mode').value, symOn: symmetryOn(), symMode, props, lightOver })); } catch (_e) {} }
+function save() { try { localStorage.setItem(LS, JSON.stringify({ modeKey: $('mode').value, symOn: symmetryOn(), symMode, props, lightOver, rails, emitters })); } catch (_e) {} }
 function seed() {
   if ($('mode').value === 'pinball') { const mode = cfg.symmetry === 'mirror' ? 'mirror' : 'flip'; symMode = mode === 'flip' ? 'flip' : 'mirror'; $('symMode').value = symMode; const full = headToHeadObstacles(R, mode); props = symmetryOn() ? full.filter(inFundamental) : full; }
   else { const full = makeObstacles(cfg, { seed: 7 }); props = symmetryOn() ? full.filter(inFundamental) : full; }
@@ -293,7 +393,7 @@ function seed() {
 }
 
 // ── controls ──
-$('mode').onchange = () => { if (playClient) togglePlay(); setArena($('mode').value); props = []; sel = -1; rebuildStatic(); rebuildProps(); buildLightControls(); applyLights(); resetView(); save(); };
+$('mode').onchange = () => { if (playClient) togglePlay(); setArena($('mode').value); props = []; sel = -1; rails = []; emitters = []; selRail = -1; selEmit = -1; rebuildStatic(); rebuildProps(); rebuildRails(); rebuildEmitters(); buildLightControls(); applyLights(); resetView(); save(); };
 $('seed').onclick = seed;
 $('reset').onclick = resetView;
 $('clear').onclick = () => { props = []; sel = -1; save(); rebuildProps(); };
@@ -305,12 +405,19 @@ $('copy').onclick = async () => { try { await navigator.clipboard.writeText(expo
 $('lgizmo').onchange = applyLights;
 $('lcopy').onclick = async () => { try { await navigator.clipboard.writeText(exportLighting(rig, baseRig).text); $('lcopy').textContent = 'copied ✓'; setTimeout(() => $('lcopy').textContent = 'copy cfg.lighting', 1200); } catch (_e) {} };
 $('lreset').onclick = () => { lightOver = {}; rig = resolveRig({ lighting: {} }, { R, neon: true }); buildLightControls(); applyLights(); save(); };
+$('mProps').onclick = () => setMode('props');
+$('mRails').onclick = () => setMode('rails');
+$('mEmit').onclick = () => setMode('emitters');
+$('addRail').onclick = () => { setMode('rails'); const s = arena.seats[0]; const from = s ? { x: s.goalCenter.x * 0.9, y: s.goalCenter.y * 0.9 } : { x: R * 0.6, y: 0 }; rails.push(makeRail(from, { x: 0, y: 0 })); selRail = rails.length - 1; save(); railInspect(); rebuildRails(); };
+$('delRail').onclick = () => { if (selRail >= 0) { rails.splice(selRail, 1); selRail = -1; save(); railInspect(); rebuildRails(); } };
+$('railCopy').onclick = async () => { try { await navigator.clipboard.writeText(exportRails(rails).text); $('railCopy').textContent = 'copied ✓'; setTimeout(() => $('railCopy').textContent = 'copy cfg.rails', 1200); } catch (_e) {} };
+$('emitCopy').onclick = async () => { try { await navigator.clipboard.writeText(exportEmitters(emitters).text); $('emitCopy').textContent = 'copied ✓'; setTimeout(() => $('emitCopy').textContent = 'copy cfg.emitters', 1200); } catch (_e) {} };
 
 // ── boot ──
 (function boot() {
   let saved = null; try { saved = JSON.parse(localStorage.getItem(LS) || 'null'); } catch (_e) {}
   const modeKey = (saved && saved.modeKey) || 'pinball'; if (saved && saved.lightOver && typeof saved.lightOver === 'object') lightOver = saved.lightOver; $('mode').value = modeKey; setArena(modeKey);
-  if (saved) { $('symOn').checked = !!saved.symOn; symMode = saved.symMode || 'mirror'; $('symMode').value = symMode; props = Array.isArray(saved.props) ? saved.props : []; }
+  if (saved) { $('symOn').checked = !!saved.symOn; symMode = saved.symMode || 'mirror'; $('symMode').value = symMode; props = Array.isArray(saved.props) ? saved.props : []; rails = Array.isArray(saved.rails) ? saved.rails : []; emitters = Array.isArray(saved.emitters) ? saved.emitters : []; }
   buildPalette(); buildScene();
 })();
 
@@ -321,6 +428,9 @@ window.__propstudio3d = {
   add: (type, x, y) => { place(type, x, y); return props.length - 1; }, move: (i, x, y) => { moveTo(i, x, y); save(); }, remove: (i) => { sel = i; del(); },
   seed, play: togglePlay, exportText: () => exportObstacles(fullSet()).text,
   light: (path, v) => { setLight(path, v); }, lightExport: () => exportLighting(rig, baseRig).partial, lightReset: () => $('lreset').onclick(),
+  setMode,
+  rail: { add: (from, to) => { rails.push(makeRail(from, to)); selRail = rails.length - 1; rebuildRails(); return selRail; }, bend: (i, px, py) => { rails[i] = setBowFromHandle(rails[i], px, py); rebuildRails(); }, list: () => rails.slice(), export: () => exportRails(rails) },
+  emit: { add: (kind, x, y) => { emitters.push(makeEmitter(kind, x, y)); selEmit = emitters.length - 1; rebuildEmitters(); return selEmit; }, list: () => emitters.slice(), export: () => exportEmitters(emitters) },
   camera: () => ({ pos: camera.position.toArray().map((v) => +v.toFixed(2)) }),
 };
 </script>
