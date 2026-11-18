@@ -66,7 +66,8 @@ export function applySeam(a, b, seam) {
   const len = Math.sqrt(dx * dx + dy * dy);
 
   // Fail-open: a zero-length segment has no direction/normal — pass the endpoints through unchanged (lift still rides along).
-  if (len === 0) return { a: { x: ax, y: ay }, b: { x: bx, y: by }, lift };
+  // Also guard a huge-coordinate overflow (dx = bx-ax → ±Infinity → len non-finite → ux = dx/len = NaN): pass through, no NaN out.
+  if (!(len > 0) || !Number.isFinite(len)) return { a: { x: ax, y: ay }, b: { x: bx, y: by }, lift };
 
   const ux = dx / len, uy = dy / len;        // unit a→b direction
   const nx = -uy, ny = ux;                    // inward normal = left-hand perpendicular (-dy,dx)/len
@@ -137,6 +138,9 @@ if (typeof process !== "undefined" && process.argv?.[1]?.replace(/\\/g, "/").end
   catch (e) { threw = true; }
   ok(!threw, "fail-open: applySeam(null,...)/resolveSeams('junk')/zero-length never throw");
   ok(deepEq(applySeam(A, A, { grow: 1, shiftIn: 1 }), { a: { x: 0, y: 0 }, b: { x: 0, y: 0 }, lift: 0 }), "zero-length segment → unchanged");
+  // REGRESSION (factory-debug): a huge-coord overflow (len → Infinity) must pass endpoints through FINITE, never emit NaN into the geometry
+  const hb = applySeam({ x: 1e308, y: 0 }, { x: -1e308, y: 0 }, { grow: 1, shiftIn: 1 });
+  ok(Number.isFinite(hb.a.x) && Number.isFinite(hb.b.x) && Number.isFinite(hb.a.y) && Number.isFinite(hb.b.y), "huge-coord overflow (len→∞) → finite endpoints (no NaN reaches the wall BoxGeometry)");
 
   // determinism + no mutation
   const cfg = { wallSeams: { grow: 0.3, edges: [{ lift: 0.5 }] } };
