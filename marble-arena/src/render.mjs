@@ -103,7 +103,11 @@ export function makeRenderer(THREE, opts) {
     if (copper.envMapIntensity != null) copper.envMapIntensity = 0.95;
     const plastic = new THREE.MeshStandardMaterial({ color: ownerColor, metalness: 0.0, roughness: 0.42, emissive: new THREE.Color(ownerColor).multiplyScalar(neon ? 0.3 : 0.08) });
     if (plastic.envMapIntensity != null) plastic.envMapIntensity = 0.3;
-    return { copper, plastic };
+    // DARK copper — the dent INTERIOR behind the play-band skin (cfg.wallDent). A dent in the skin recesses to reveal this, so the ball
+    // never clips through to nothing / the plain box. Also the (unworn, unlit) copper above the play band on the tall side walls.
+    const copperDark = new THREE.MeshStandardMaterial({ color: new THREE.Color(0x3a2415), metalness: 1.0, roughness: 0.62 });
+    if (copperDark.envMapIntensity != null) copperDark.envMapIntensity = 0.6;
+    return { copper, plastic, copperDark };
   }
 
   // ── floor: a radial dome mesh clipped to the arena polygon, with a soft radial gradient ──
@@ -114,7 +118,9 @@ export function makeRenderer(THREE, opts) {
   // the match (walldents). Render-only, driven by marble proximity each frame (works local + net). Off by default → no planes, no cost.
   const wallDentPlanes = [];
   const DENT_BAND = 1.0;        // world height of the copper PLAY band (the low strip the ball actually strikes) — dents live here
-  const DENT_DEPTH = 0.1;       // world depth of a fully-saturated dent (walldents returns [0,1]; this scales it)
+  const WALL_FACE_HALF = 0.175; // half the wall box depth (BoxGeometry depth 0.35) — where the wall's visible play face sits, from its centre line
+  const SKIN_PROUD = 0.06;      // how far the dent SKIN floats in front of that face: a thin applied worn-copper play-plate over the dark interior
+  const DENT_DEPTH = 0.045;     // max inward dent — kept < SKIN_PROUD so a fully-saturated dent still stops IN FRONT of the wall face (never clips through)
   let wdClock = 0;              // a cosmetic ms clock for the per-plane hit cooldown
   if (cfg.wallDent && cfg.wallMaterial === "copper") { try { buildWallDentPlanes(); } catch (_e) {} }
   const pockets = buildGoalPockets();
@@ -505,11 +511,13 @@ export function makeRenderer(THREE, opts) {
     if (cfg.wallMaterial === "copper") {
       // COPPER play-face (worn) + PLASTIC backs/tips. Which long face is the PLAY side? world +Z face normal = (-dy,0,dx); the field
       // is inward (toward origin), so +Z is the play face when (-dy,-mx)·… i.e. (dy·mx - dx·my) > 0 at the wall midpoint.
-      const { copper, plastic } = wallMats(color);
+      const { copper, plastic, copperDark } = wallMats(color);
       const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
       const playPlusZ = (dy * mx - dx * my) > 0;
-      // BoxGeometry material-group order: [+X, -X, +Y, -Y, +Z, -Z]  (±X = tips, ±Y = top/bottom, ±Z = the two long faces)
-      const mat = [plastic, plastic, plastic, plastic, playPlusZ ? copper : plastic, playPlusZ ? plastic : copper];
+      // When denting is on, the PLAY face is the dark interior (the skin plane in front of it is the visible worn copper that recesses to
+      // reveal this); otherwise the play face IS the bright worn copper. BoxGeometry group order: [+X, -X, +Y, -Y, +Z, -Z].
+      const playMat = cfg.wallDent ? copperDark : copper;
+      const mat = [plastic, plastic, plastic, plastic, playPlusZ ? playMat : plastic, playPlusZ ? plastic : playMat];
       mesh = new THREE.Mesh(geo, mat);
     } else {
       const mat = new THREE.MeshStandardMaterial({ color, metalness: 0.2, roughness: 0.6, emissive: new THREE.Color(color).multiplyScalar(neon ? 0.75 : 0.12) });
@@ -572,12 +580,13 @@ export function makeRenderer(THREE, opts) {
       const ax = dx / len, az = dy / len;                 // unit ALONG (sim x→world x, sim y→world z)
       let ix = -dy / len, iy = dx / len;                  // a perpendicular; flip it to point INWARD (toward the field / origin)
       if (ix * -((a.x + b.x) / 2) + iy * -((a.y + b.y) / 2) < 0) { ix = -ix; iy = -iy; }
-      const nu = Math.max(4, Math.min(28, Math.round(len * 2.2))), nv = 5, vCount = nu * nv, proud = 0.03;
+      const nu = Math.max(4, Math.min(28, Math.round(len * 2.2))), nv = 5, vCount = nu * nv;
+      const faceOff = WALL_FACE_HALF + SKIN_PROUD;   // the skin sits ON the wall's play face, a touch proud — NOT buried at the centre line
       const base = new Float32Array(vCount * 3), pos = new Float32Array(vCount * 3), uv = new Float32Array(vCount * 2);
       const col = new Float32Array(vCount * 3).fill(1);   // per-vertex tint (white = unworn); darkens with dent depth so wear READS at any angle
       for (let j = 0; j < nv; j++) { const v = (j / (nv - 1)) * DENT_BAND;
         for (let i = 0; i < nu; i++) { const u = (i / (nu - 1)) * len, k = j * nu + i;
-          const wx = a.x + ax * u + ix * proud, wy = yB + v, wz = a.y + az * u + iy * proud;
+          const wx = a.x + ax * u + ix * faceOff, wy = yB + v, wz = a.y + az * u + iy * faceOff;
           base[k * 3] = wx; base[k * 3 + 1] = wy; base[k * 3 + 2] = wz;
           pos[k * 3] = wx; pos[k * 3 + 1] = wy; pos[k * 3 + 2] = wz;
           uv[k * 2] = i / (nu - 1); uv[k * 2 + 1] = j / (nv - 1);
