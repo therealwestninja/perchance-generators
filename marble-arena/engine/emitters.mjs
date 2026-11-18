@@ -58,7 +58,7 @@ function clampEmitter(raw, index) {
     life: clampNum(o.life, d.life, 0.1, 6),
     size: clampNum(o.size, d.size, 0.02, 1.5),
     color: finiteOr(o.color, d.color),
-    gravity: clampNum(o.gravity, d.gravity, 0, 40),
+    gravity: clampNum(o.gravity, d.gravity, -5, 40),   // negative = ANTI-gravity (particles RISE) — the smoke preset is -1; floor matches the editor slider (-5)
   };
 }
 
@@ -210,6 +210,15 @@ if (typeof process !== "undefined" && process.argv?.[1]?.replace(/\\/g, "/").end
   const hi = makeEmitterSim(resolveEmitters({ emitters: [{ gravity: 40, speed: 4, spread: 0.3 }] }), { seed: 3 });
   const lo = makeEmitterSim(resolveEmitters({ emitters: [{ gravity: 0, speed: 4, spread: 0.3 }] }), { seed: 3 });
   ok(meanY(hi) < meanY(lo), "high-gravity mean Y is lower than the zero-gravity control (gravity pulls -Y)");
+
+  // REGRESSION (factory-debug): NEGATIVE gravity (anti-gravity) must be HONORED, not silently zeroed. The editor's gravity slider
+  // goes to -5 and the SMOKE preset is -1 (smoke should RISE); the old [0,40] clamp forced all of it to 0 — a preview-vs-real lie.
+  const rg = resolveEmitters({ emitters: [{ gravity: -1 }, { gravity: -10 }] });
+  ok(rg[0].gravity === -1, "negative gravity -1 is HONORED (smoke rises; was silently zeroed by the old [0,40] clamp)");
+  ok(rg[1].gravity === -5, "gravity below the -5 floor clamps to -5 (matches the editor slider min)");
+  // causal null-control: a RISING emitter (negative gravity) ends HIGHER than a zero-gravity one (the fix actually reaches the sim)
+  const rise = makeEmitterSim(resolveEmitters({ emitters: [{ gravity: -4, speed: 4, spread: 0.3 }] }), { seed: 3 });
+  ok(meanY(rise) > meanY(makeEmitterSim(resolveEmitters({ emitters: [{ gravity: 0, speed: 4, spread: 0.3 }] }), { seed: 3 })), "anti-gravity emitter's mean Y is HIGHER than the zero-gravity control (it rises)");
 
   // FAIL-OPEN: a sim from junk never throws on step and emits no NaN
   let threw = false, nanSeen = false;

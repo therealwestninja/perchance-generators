@@ -54,8 +54,8 @@ export function makeEmitter(kind, x, y) {
   delete e.label;                                                  // label is palette-only metadata, not part of the spec
   e.id = "em" + (++_seq);                                          // unique string id (deterministic monotonic seed)
   e.kind = k;
-  e.x = typeof x === "number" ? x : 0;
-  e.y = typeof y === "number" ? y : 0;
+  e.x = Number.isFinite(x) ? x : 0;                                // finite-guard (not just typeof) so a NaN/Infinity coord can't leak into the spec/export
+  e.y = Number.isFinite(y) ? y : 0;
   if (e.aim === undefined) e.aim = 0;                              // aim 0 if a preset somehow omitted it
   return e;
 }
@@ -65,8 +65,8 @@ export function makeEmitter(kind, x, y) {
 //    already unit for any finite tilt/aim; we normalize anyway so junk inputs can't leak a non-unit result.) Fail-open to
 //    straight up (0,1,0) on a null/junk emitter. ──
 export function aimVector(emitter) {
-  const tilt = emitter && typeof emitter.tilt === "number" ? emitter.tilt : 0;
-  const aim = emitter && typeof emitter.aim === "number" ? emitter.aim : 0;
+  const tilt = emitter && Number.isFinite(emitter.tilt) ? emitter.tilt : 0;   // finite-guard: a NaN tilt must not leak a (NaN,NaN,NaN) aim vector
+  const aim = emitter && Number.isFinite(emitter.aim) ? emitter.aim : 0;
   const st = Math.sin(tilt);
   let x = st * Math.cos(aim), y = Math.cos(tilt), z = st * Math.sin(aim);
   const L = Math.hypot(x, y, z) || 1;                              // guard a zero-length (can't happen for finite input, but safe)
@@ -150,6 +150,12 @@ if (typeof process !== "undefined" && process.argv?.[1]?.replace(/\\/g, "/").end
   let threw = false;
   try { makeEmitter(null); aimVector(null); validate(null, arena); exportEmitters(null); } catch (_e) { threw = true; }
   ok(!threw, "fail-open: null inputs never throw");
+
+  // REGRESSION (factory-debug): the finite-guards — a NaN/Infinity coord or tilt/aim must not leak a non-finite value.
+  const fe = makeEmitter("jet", NaN, Infinity);
+  ok(fe.x === 0 && fe.y === 0, "makeEmitter finite-guards a NaN/Infinity coord → (0,0) (was admitted by a bare typeof check)");
+  const av = aimVector({ tilt: NaN, aim: NaN });
+  ok(Number.isFinite(av.x) && Number.isFinite(av.y) && Number.isFinite(av.z), "aimVector(NaN tilt/aim) stays finite (was (NaN,NaN,NaN))");
 
   if (fails) { console.log("emittermodel.mjs: " + fails + " FAILED"); process.exit(1); }
   console.log("emittermodel.mjs self-test PASSED — emitter presets (4 kinds), EMITTER_PARAMS inspector schema, makeEmitter factory (fail-open to fountain), aimVector unit aim gizmo, in-bounds validation (mirrors propmodel interiorDist), paste-ready export (color kept as hex int); fail-open.");

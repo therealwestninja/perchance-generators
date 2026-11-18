@@ -314,7 +314,7 @@ export function makeRenderer(THREE, opts) {
   }
   function updateEmitters(dtMs) {
     if (!emitterSim) return;
-    const recs = emitterSim.step(dtMs);                               // local particle offsets + alpha, deterministic
+    const recs = emitterSim.step(dtMs > 64 ? 64 : dtMs);              // local particle offsets + alpha, deterministic; clamp a tab-resume dt spike so it can't spawn a one-frame burst
     for (let i = 0; i < recs.length; i++) {
       const d = emitterDraws[i]; if (!d) continue;
       const rec = recs[i], n = Math.min(rec.count, d.cap);
