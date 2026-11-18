@@ -58,6 +58,7 @@
     <p class="sub">Place furniture on the real domed table, orbit to check it, then PLAY the layout in the actual renderer.</p>
     <div class="row"><button class="play" id="play">▶ PLAY layout</button></div>
     <div class="row" id="modeSel"><button id="mProps" class="on">Props</button><button id="mRails">Rails</button><button id="mEmit">Emitters</button></div>
+    <div class="row"><button id="mSurf">Surfaces</button><button id="mSeam">Seams</button></div>
 
     <h3>Arena</h3>
     <div class="row"><select id="mode"><option value="pinball">2P pinball (lozenge)</option><option value="ffa4">FFA 4</option><option value="ffa6">FFA 6</option><option value="ffa8">FFA 8</option></select><button id="seed">load table</button></div>
@@ -95,6 +96,16 @@
     <div id="emitInsp" class="meta">switch to Emitters mode, pick a kind, click the table to place</div>
     <div class="readout" id="emitExport" style="max-height:80px">no emitters</div>
     <div class="row"><button id="emitCopy">copy cfg.emitters</button></div>
+
+    <h3 id="hSurf">Surfaces</h3>
+    <div id="surfCtl" class="meta">switch to Surfaces mode to pick materials (PLAY shows them)</div>
+    <div class="readout" id="surfExport" style="max-height:80px">default surfaces</div>
+    <div class="row"><button id="surfCopy">copy cfg.surfaces</button><button id="surfReset">reset</button></div>
+
+    <h3 id="hSeam">Seams <span id="seamSel" class="meta"></span></h3>
+    <div id="seamCtl" class="meta">switch to Seams mode, click an edge handle, nudge it closed</div>
+    <div class="readout" id="seamExport" style="max-height:70px">no seam nudges</div>
+    <div class="row"><button id="seamCopy">copy cfg.wallSeams</button><button id="seamReset">reset</button></div>
   </div>
 </div>
 
@@ -111,6 +122,8 @@ import { resolveRig, defaultRig } from './engine/lighting.mjs';
 import { LIGHT_CONTROLS, getPath, setPath, spotGizmos, exportLighting } from './tools/lightmodel.mjs';
 import { RAIL_KINDS, makeRail, toSpec, railHandles, setBowFromHandle, validate as validateRails, exportRails } from './tools/railmodel.mjs';
 import { EMITTER_KINDS, EMITTER_ORDER, EMITTER_PARAMS, makeEmitter, aimVector, validate as validateEmitters, exportEmitters } from './tools/emittermodel.mjs';
+import { MATERIAL_OPTIONS, SURFACE_CONTROLS, defaultState as surfDefault, getPath as surfGet, setPath as surfSet, exportConfig as surfExport } from './tools/surfacemodel.mjs';
+import { SEAM_PARAMS, GLOBAL_PARAM, defaultState as seamDefault, edgeSeam, setEdge, setGlobal, seamHandles, exportSeams } from './tools/seammodel.mjs';
 
 const DOME_H = 1.1;                                   // matches render.mjs (visual dome height)
 const $ = (id) => document.getElementById(id);
@@ -124,6 +137,7 @@ let lightOver = {}, rig = null, baseRig = null, editAmbient, editKey, lightGizmo
 let editMode = 'props';                           // props | rails | emitters (lights is an always-on sidebar section)
 let rails = [], selRail = -1, railGizmoGroup;     // rail AUTHORING objects (railmodel) + their drag gizmos
 let emitters = [], selEmit = -1, armedEmit = null, emitGizmoGroup;
+let surfState = surfDefault(), seamState = seamDefault(), selEdge = -1, seamGizmoGroup;   // material picker + wall-seam nudge state
 let dragging = null;                                  // { i } while moving a prop
 let playClient = null;
 const LS = 'marble-propstudio3d-v1';
@@ -153,7 +167,8 @@ function buildScene() {
   lightGizmoGroup = new THREE.Group(); scene.add(lightGizmoGroup);
   railGizmoGroup = new THREE.Group(); scene.add(railGizmoGroup);
   emitGizmoGroup = new THREE.Group(); scene.add(emitGizmoGroup);
-  rebuildStatic(); rebuildProps(); buildLightControls(); applyLights(); buildEmitPalette(); rebuildRails(); rebuildEmitters(); resetView();
+  seamGizmoGroup = new THREE.Group(); scene.add(seamGizmoGroup);
+  rebuildStatic(); rebuildProps(); buildLightControls(); applyLights(); buildEmitPalette(); rebuildRails(); rebuildEmitters(); buildSurfaceControls(); rebuildSeamGizmos(); seamInspect(); resetView();
   window.addEventListener('resize', onResize); onResize();
   if (!raf) animate();
 }
@@ -224,6 +239,8 @@ function pickGizmo(ev, group) { setNdc(ev); const hits = ray.intersectObjects(gr
 
 // ── interaction — dispatched on editMode (props | rails | emitters); OrbitControls handles the empty-drag orbit ──
 canvas.addEventListener('pointerdown', (ev) => {
+  if (editMode === 'surfaces') return;   // material picking is panel-only; let OrbitControls orbit
+  if (editMode === 'seams') { const g = pickGizmo(ev, seamGizmoGroup); if (g) { selEdge = g.i; seamInspect(); rebuildSeamGizmos(); } return; }
   if (editMode === 'rails') {
     const g = pickGizmo(ev, railGizmoGroup);
     if (g) { selRail = g.i; dragging = { kind: 'rail', i: g.i, hk: g.hk }; controls.enabled = false; railInspect(); rebuildRails(); return; }
@@ -368,7 +385,49 @@ function emitInspect() {
   ins.querySelectorAll('input[type=range]').forEach((el) => el.oninput = () => { upd(el.dataset.k, +el.value); ins.querySelector(`[data-v="${el.dataset.k}"]`).textContent = (+el.value).toFixed(2); });
   ins.querySelectorAll('input[type=color]').forEach((el) => el.oninput = () => upd(el.dataset.k, parseInt(el.value.slice(1), 16)));
 }
-function setMode(m) { editMode = m; armed = null; armedEmit = null; selRail = -1; selEmit = -1; for (const b of ['mProps', 'mRails', 'mEmit']) $(b).classList.remove('on'); $({ props: 'mProps', rails: 'mRails', emitters: 'mEmit' }[m]).classList.add('on'); $('armed').textContent = ''; [...$('palette').children].forEach((c) => c.classList.remove('on')); [...$('emitPalette').children].forEach((c) => c.classList.remove('on')); railInspect(); emitInspect(); rebuildProps(); rebuildRails(); rebuildEmitters(); }
+// ── SURFACES: schema-driven material/bump picker (surfacemodel) → cfg.surfaces + existing wall/goalie knobs ──
+function surfPathFor(gid, k) { return (gid === 'wall' || gid === 'floor' || gid === 'props') ? ('surfaces.' + gid + '.' + k) : k; }
+function buildSurfaceControls() {
+  const host = $('surfCtl'); host.innerHTML = '';
+  for (const grp of SURFACE_CONTROLS) {
+    const hd = document.createElement('div'); hd.style.cssText = 'margin:7px 0 2px;color:var(--accent);font-size:10px;text-transform:uppercase;letter-spacing:.06em'; hd.textContent = grp.label; host.appendChild(hd);
+    for (const p of grp.params) {
+      const path = surfPathFor(grp.id, p.k), val = surfGet(surfState, path), row = document.createElement('div'); row.className = 'f'; row.innerHTML = `<span class="l">${p.label || p.k}</span>`;
+      if (p.kind === 'material' || p.kind === 'wallmat') { const sel = document.createElement('select'); sel.style.cssText = 'flex:1;font-size:11px'; for (const o of (p.kind === 'wallmat' ? ['plain', 'copper'] : MATERIAL_OPTIONS)) { const op = document.createElement('option'); op.value = o; op.textContent = o; if (o === val) op.selected = true; sel.appendChild(op); } sel.onchange = () => { surfState = surfSet(surfState, path, sel.value); refreshSurf(); save(); }; row.appendChild(sel); }
+      else if (p.kind === 'bool') { const inp = document.createElement('input'); inp.type = 'checkbox'; inp.checked = !!val; inp.onchange = () => { surfState = surfSet(surfState, path, inp.checked); refreshSurf(); save(); }; row.appendChild(inp); }
+      else { const inp = document.createElement('input'); inp.type = 'range'; inp.min = p.min; inp.max = p.max; inp.step = p.step; inp.value = val; const v = document.createElement('span'); v.className = 'v'; v.textContent = (+val).toFixed(2); inp.oninput = () => { surfState = surfSet(surfState, path, +inp.value); v.textContent = (+inp.value).toFixed(2); refreshSurf(); save(); }; row.appendChild(inp); row.appendChild(v); }
+      host.appendChild(row);
+    }
+  }
+  refreshSurf();
+}
+function refreshSurf() { const ex = surfExport(surfState); $('surfExport').textContent = (ex.partial && Object.keys(ex.partial).length) ? ex.text : 'default surfaces (no override)'; }
+
+// ── SEAMS: a global grow + per-edge nudge; clickable edge handles in the 3D view ──
+function rebuildSeamGizmos() {
+  if (!seamGizmoGroup) return; clearGroup(seamGizmoGroup);
+  if (editMode === 'seams') for (const h of seamHandles(arena)) { const s = new THREE.Mesh(new THREE.SphereGeometry(0.5, 12, 10), new THREE.MeshBasicMaterial({ color: h.i === selEdge ? 0xffffff : 0x4fc3f7 })); s.position.copy(to3(h.mid.x, h.mid.y, 0.6)); s.userData = { gk: 'seam', i: h.i }; seamGizmoGroup.add(s); }
+  refreshSeam();
+}
+function refreshSeam() { const ex = exportSeams(seamState); $('seamExport').textContent = (ex.partial && Object.keys(ex.partial).length) ? ex.text : 'no seam nudges'; }
+function seamInspect() {
+  const host = $('seamCtl'); $('seamSel').textContent = selEdge >= 0 ? ('edge ' + selEdge) : '';
+  if (editMode !== 'seams') { host.className = 'meta'; host.textContent = 'switch to Seams mode, click an edge handle'; return; }
+  host.className = ''; host.innerHTML = '';
+  const g = document.createElement('div'); g.className = 'f'; g.innerHTML = `<span class="l">${GLOBAL_PARAM.label}</span>`; const gi = document.createElement('input'); gi.type = 'range'; gi.min = GLOBAL_PARAM.min; gi.max = GLOBAL_PARAM.max; gi.step = GLOBAL_PARAM.step; gi.value = seamState.grow; const gv = document.createElement('span'); gv.className = 'v'; gv.textContent = (+seamState.grow).toFixed(2); gi.oninput = () => { seamState = setGlobal(seamState, +gi.value); gv.textContent = (+gi.value).toFixed(2); refreshSeam(); save(); }; g.appendChild(gi); g.appendChild(gv); host.appendChild(g);
+  if (selEdge < 0) { const m = document.createElement('div'); m.className = 'meta'; m.textContent = 'click an edge handle to nudge it'; host.appendChild(m); return; }
+  const es = edgeSeam(seamState, selEdge);
+  for (const p of SEAM_PARAMS) { const row = document.createElement('div'); row.className = 'f'; row.innerHTML = `<span class="l">${p.label}</span>`; const inp = document.createElement('input'); inp.type = 'range'; inp.min = p.min; inp.max = p.max; inp.step = p.step; inp.value = es[p.k]; const v = document.createElement('span'); v.className = 'v'; v.textContent = (+es[p.k]).toFixed(2); inp.oninput = () => { seamState = setEdge(seamState, selEdge, p.k, +inp.value); v.textContent = (+inp.value).toFixed(2); refreshSeam(); save(); }; row.appendChild(inp); row.appendChild(v); host.appendChild(row); }
+}
+
+function setMode(m) {
+  editMode = m; armed = null; armedEmit = null; selRail = -1; selEmit = -1; selEdge = -1;
+  const map = { props: 'mProps', rails: 'mRails', emitters: 'mEmit', surfaces: 'mSurf', seams: 'mSeam' };
+  for (const b of Object.values(map)) $(b).classList.remove('on'); if (map[m]) $(map[m]).classList.add('on');
+  $('armed').textContent = ''; [...$('palette').children].forEach((c) => c.classList.remove('on')); [...$('emitPalette').children].forEach((c) => c.classList.remove('on'));
+  railInspect(); emitInspect(); seamInspect();
+  rebuildProps(); rebuildRails(); rebuildEmitters(); rebuildSeamGizmos();
+}
 
 // ── camera + loop ──
 function resetView() { const d = N === 2 ? R * 2.7 : R * (2.1 + N * 0.1), hgt = N === 2 ? R * 2.0 : R * (1.5 + N * 0.1); camera.position.set(0, hgt, d); controls.target.set(0, 0, 0); controls.update(); }
@@ -378,14 +437,14 @@ function animate() { raf = requestAnimationFrame(animate); if (!playClient) { co
 // ── PLAY: launch the real renderer with the current layout so you can test it ──
 function togglePlay() {
   if (playClient) { playClient.destroy(); playClient = null; $('glplay').style.display = 'none'; $('gl3d').style.display = 'block'; $('play').textContent = '▶ PLAY layout'; $('play').classList.remove('on'); return; }
-  const playCfg = Object.assign({}, cfg, { obstacles: fullSet(), lighting: exportLighting(rig, baseRig).partial, rails: exportRails(rails).specs, emitters: exportEmitters(emitters).array });
+  const playCfg = Object.assign({}, cfg, { obstacles: fullSet(), lighting: exportLighting(rig, baseRig).partial, rails: exportRails(rails).specs, emitters: exportEmitters(emitters).array }, surfExport(surfState).partial, { wallSeams: exportSeams(seamState).partial });
   $('gl3d').style.display = 'none'; $('glplay').style.display = 'block';
   playClient = makeClient(THREE, { canvas: $('glplay'), hudMount: document.createElement('div'), cfg: playCfg, seat: 0, vsBots: true, difficulty: 'normal', governed: true, seed: (Date.now() & 0xffff), theme: 'neon' });
   playClient.start(); $('play').textContent = '■ STOP (back to edit)'; $('play').classList.add('on');
 }
 
 // ── persistence + seed ──
-function save() { try { localStorage.setItem(LS, JSON.stringify({ modeKey: $('mode').value, symOn: symmetryOn(), symMode, props, lightOver, rails, emitters })); } catch (_e) {} }
+function save() { try { localStorage.setItem(LS, JSON.stringify({ modeKey: $('mode').value, symOn: symmetryOn(), symMode, props, lightOver, rails, emitters, surfState, seamState })); } catch (_e) {} }
 function seed() {
   if ($('mode').value === 'pinball') { const mode = cfg.symmetry === 'mirror' ? 'mirror' : 'flip'; symMode = mode === 'flip' ? 'flip' : 'mirror'; $('symMode').value = symMode; const full = headToHeadObstacles(R, mode); props = symmetryOn() ? full.filter(inFundamental) : full; }
   else { const full = makeObstacles(cfg, { seed: 7 }); props = symmetryOn() ? full.filter(inFundamental) : full; }
@@ -406,6 +465,12 @@ $('lgizmo').onchange = applyLights;
 $('lcopy').onclick = async () => { try { await navigator.clipboard.writeText(exportLighting(rig, baseRig).text); $('lcopy').textContent = 'copied ✓'; setTimeout(() => $('lcopy').textContent = 'copy cfg.lighting', 1200); } catch (_e) {} };
 $('lreset').onclick = () => { lightOver = {}; rig = resolveRig({ lighting: {} }, { R, neon: true }); buildLightControls(); applyLights(); save(); };
 $('mProps').onclick = () => setMode('props');
+$('mSurf').onclick = () => setMode('surfaces');
+$('mSeam').onclick = () => setMode('seams');
+$('surfCopy').onclick = async () => { try { await navigator.clipboard.writeText(surfExport(surfState).text); $('surfCopy').textContent = 'copied ✓'; setTimeout(() => $('surfCopy').textContent = 'copy cfg.surfaces', 1200); } catch (_e) {} };
+$('surfReset').onclick = () => { surfState = surfDefault(); buildSurfaceControls(); save(); };
+$('seamCopy').onclick = async () => { try { await navigator.clipboard.writeText(exportSeams(seamState).text); $('seamCopy').textContent = 'copied ✓'; setTimeout(() => $('seamCopy').textContent = 'copy cfg.wallSeams', 1200); } catch (_e) {} };
+$('seamReset').onclick = () => { seamState = seamDefault(); selEdge = -1; seamInspect(); rebuildSeamGizmos(); save(); };
 $('mRails').onclick = () => setMode('rails');
 $('mEmit').onclick = () => setMode('emitters');
 $('addRail').onclick = () => { setMode('rails'); const s = arena.seats[0]; const from = s ? { x: s.goalCenter.x * 0.9, y: s.goalCenter.y * 0.9 } : { x: R * 0.6, y: 0 }; rails.push(makeRail(from, { x: 0, y: 0 })); selRail = rails.length - 1; save(); railInspect(); rebuildRails(); };
@@ -417,7 +482,7 @@ $('emitCopy').onclick = async () => { try { await navigator.clipboard.writeText(
 (function boot() {
   let saved = null; try { saved = JSON.parse(localStorage.getItem(LS) || 'null'); } catch (_e) {}
   const modeKey = (saved && saved.modeKey) || 'pinball'; if (saved && saved.lightOver && typeof saved.lightOver === 'object') lightOver = saved.lightOver; $('mode').value = modeKey; setArena(modeKey);
-  if (saved) { $('symOn').checked = !!saved.symOn; symMode = saved.symMode || 'mirror'; $('symMode').value = symMode; props = Array.isArray(saved.props) ? saved.props : []; rails = Array.isArray(saved.rails) ? saved.rails : []; emitters = Array.isArray(saved.emitters) ? saved.emitters : []; }
+  if (saved) { $('symOn').checked = !!saved.symOn; symMode = saved.symMode || 'mirror'; $('symMode').value = symMode; props = Array.isArray(saved.props) ? saved.props : []; rails = Array.isArray(saved.rails) ? saved.rails : []; emitters = Array.isArray(saved.emitters) ? saved.emitters : []; if (saved.surfState && typeof saved.surfState === 'object') surfState = saved.surfState; if (saved.seamState && typeof saved.seamState === 'object') seamState = saved.seamState; }
   buildPalette(); buildScene();
 })();
 
