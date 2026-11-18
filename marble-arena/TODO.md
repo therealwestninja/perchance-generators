@@ -149,5 +149,5 @@ Mine docs in `mines/`: `pinball-model-geometry-2.md` (cracked FarSight `.rez`!),
 
 ## Polish backlog (Phase 4)
 - Pinball furniture as data-driven colliders (bumpers/targets/spinners/rails) — sim collider list is ready for new types.
-- Brighten/texture the dome floor (it reads a bit dark); marble shine/trails; SFX (thock/click); win celebration.
+- ~~Brighten/texture the dome floor~~ + ~~win celebration~~ **DONE commit `9ddb121`** — a vintage-arcade NEON theme (`theme:"neon"`, default in game.html): black field + glowing blue polar grid + high-emissive neon props/walls + UnrealBloom (addons from esm.sh, fail-open) + a win firework. Mined from The Wonderful End of the World's "videogame" skycube. Default theme unchanged (diag/headless). Remaining: marble shine/TRAILS; SFX already exists (`src/sfx.mjs`); a neon toggle in the menu if desired.
 - Bot tuning (current: nearest-opponent spread targeting; snappy ~3–60s matches depending on skill).
