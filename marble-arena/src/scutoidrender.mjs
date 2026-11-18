@@ -14,8 +14,30 @@
 
 import { carveCell } from "../engine/scutoidskin.mjs";
 import { makeSkinDamage } from "../engine/skindamage.mjs";
+import { material as resolveMaterial, agedMaterial } from "../engine/skinmaterial.mjs";
 
-const NOOP = { mesh: null, carve: () => false, carveAt: () => -1, damageAt: () => 0, destroyAt: () => 0, explode: () => {}, reset: () => {}, update: () => false, get exploding() { return false; }, dispose() {} };
+// deterministic PRNG (match the engine modules) — used for the per-cell crumple jitter.
+function mulberry32(seed) { let a = seed >>> 0; return () => { a |= 0; a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
+
+// CRUMPLE the normals PER CELL: give each cell's whole run one seeded random tilt (scaled by `amt`), so the skin reads as creased
+// faceted foil under an env reflection (coherent per-cell facets, not per-vertex noise). Operates on the geometry's normal attribute.
+function crumpleNormals(geo, cells, amt, seed) {
+  try {
+    const na = geo.getAttribute && geo.getAttribute("normal"); if (!na || !na.array) return;
+    const n = na.array, rng = mulberry32((seed >>> 0) || 1);
+    for (const c of (cells || [])) {
+      if (!c || c.vCount <= 0) continue;
+      const jx = (rng() - 0.5) * 2 * amt, jy = (rng() - 0.5) * 2 * amt, jz = (rng() - 0.5) * 2 * amt;
+      for (let i = c.vStart; i < c.vStart + c.vCount; i++) {
+        let x = n[i * 3] + jx, y = n[i * 3 + 1] + jy, z = n[i * 3 + 2] + jz;
+        const l = Math.hypot(x, y, z) || 1; n[i * 3] = x / l; n[i * 3 + 1] = y / l; n[i * 3 + 2] = z / l;
+      }
+    }
+    na.needsUpdate = true;
+  } catch (_e) { /* fail-open: crumple is cosmetic */ }
+}
+
+const NOOP = { mesh: null, carve: () => false, carveAt: () => -1, damageAt: () => 0, destroyAt: () => 0, explode: () => {}, reset: () => {}, update: () => false, setEnvMap: () => {}, setAge: () => {}, dentScale: 1, get exploding() { return false; }, dispose() {} };
 const fin = (v) => typeof v === "number" && isFinite(v);
 
 export function makeScutoidSkin(scene, THREE, tissue, opts = {}) {
@@ -31,6 +53,10 @@ export function makeScutoidSkin(scene, THREE, tissue, opts = {}) {
   // optional BATTLE-DAMAGE controller (engine/skindamage): crush->hole hits + an explosion. When on, the mesh renders ITS live
   // Float32Array directly (deformations show with no extra copy). Off by default -> the plain intact skin (byte-identical).
   const dmg = o.damage ? makeSkinDamage(tissue, (o.damage === true ? {} : o.damage)) : null;
+  // optional MATERIAL preset (foil/copper/steel/…): drives PBR + an env reflection + a per-cell crumple + the dent scale. Absent =
+  // the legacy fleshy vertex-coloured skin (byte-identical). `dentScale` lets a soft material (foil) crush more per hit than steel.
+  const matDef = o.material ? resolveMaterial(o.material) : null;
+  const matSeed = (o.damage && o.damage !== true && o.damage.seed) ? o.damage.seed : 7;
 
   let geo, mat, mesh, posAttr;
   try {
@@ -44,12 +70,16 @@ export function makeScutoidSkin(scene, THREE, tissue, opts = {}) {
     geo.setAttribute("position", posAttr);
     if (data.colors.length === data.positions.length) geo.setAttribute("color", new BA(new Float32Array(data.colors), 3));
     if (geo.computeVertexNormals) geo.computeVertexNormals();   // flat faceting: the soup shares no vertices
-    mat = new THREE.MeshStandardMaterial({
-      vertexColors: true,
-      metalness: fin(o.metalness) ? o.metalness : 0.15,
-      roughness: fin(o.roughness) ? o.roughness : 0.72,
+    if (matDef && matDef.crumple > 0) crumpleNormals(geo, data.cells, matDef.crumple, matSeed ^ 0x1b56c4);   // the tin-foil crinkle
+    const mp = {
+      vertexColors: matDef ? matDef.vertexColors : true,
+      metalness: matDef ? matDef.metalness : (fin(o.metalness) ? o.metalness : 0.15),
+      roughness: matDef ? matDef.roughness : (fin(o.roughness) ? o.roughness : 0.72),
       flatShading: o.flatShading !== false,
-    });
+    };
+    if (matDef && THREE.Color) mp.color = new THREE.Color(matDef.color);
+    mat = new THREE.MeshStandardMaterial(mp);
+    if (matDef) { if (o.envMap) mat.envMap = o.envMap; if (mat.envMapIntensity != null) mat.envMapIntensity = matDef.envIntensity; }
     if (fin(o.emissiveIntensity) && THREE.Color) { mat.emissive = new THREE.Color(0x120a0c); mat.emissiveIntensity = o.emissiveIntensity; }
     mesh = new THREE.Mesh(geo, mat);
     if (scene && typeof scene.add === "function") scene.add(mesh);
@@ -92,6 +122,10 @@ export function makeScutoidSkin(scene, THREE, tissue, opts = {}) {
   function explode(eo) { if (dmg) { dmg.explode(eo); flagDirty(); } }
   function reset() { if (dmg) { dmg.reset(); flagDirty(); } }      // restore the intact skin (e.g. after an explosion, the goalie reforms)
   function update(dtMs) { if (!dmg) return false; const r = dmg.step(dtMs); if (r.dirty) flagDirty(); return r.dirty; }
+  // give the (metal) material an env reflection — the single biggest realism lever; metals read as metal only with one.
+  function setEnvMap(tex) { try { if (mat) { mat.envMap = tex || null; mat.needsUpdate = true; } } catch (_e) {} }
+  // AGE the material over a match (copper patinas + roughens; foil duller + more crushed). Updates colour/roughness in place.
+  function setAge(a) { try { if (!matDef || !mat) return; const w = agedMaterial(o.material, a); if (mat.color && mat.color.setHex) mat.color.setHex(w.color); mat.roughness = w.roughness; if (mat.envMapIntensity != null) mat.envMapIntensity = w.envIntensity; mat.needsUpdate = true; } catch (_e) {} }
 
   function dispose() {
     try { if (mesh && mesh.parent && mesh.parent.remove) mesh.parent.remove(mesh); else if (scene && scene.remove) scene.remove(mesh); } catch (_e) {}
@@ -99,7 +133,7 @@ export function makeScutoidSkin(scene, THREE, tissue, opts = {}) {
     try { mat && mat.dispose && mat.dispose(); } catch (_e) {}
   }
 
-  return { mesh, carve, carveAt, damageAt, destroyAt, explode, reset, update, get exploding() { return dmg ? dmg.exploding : false; }, dispose };
+  return { mesh, carve, carveAt, damageAt, destroyAt, explode, reset, update, setEnvMap, setAge, dentScale: matDef ? matDef.dentScale : 1, get exploding() { return dmg ? dmg.exploding : false; }, dispose };
 }
 
 // ── guarded self-test — `node src/scutoidrender.mjs` (fake-THREE build + carve re-upload + dispose + fail-open) ──
@@ -113,9 +147,9 @@ if (typeof process !== "undefined" && process.argv?.[1]?.replace(/\\/g, "/").end
   class F32Attr { constructor(arr, n) { this.array = new Float32Array(arr); this.itemSize = n; this.needsUpdate = false; this.updateRange = { offset: 0, count: -1 }; this._ranges = []; } addUpdateRange(o, c) { this._ranges.push([o, c]); } }
   class RefAttr { constructor(arr, n) { this.array = arr; this.itemSize = n; this.needsUpdate = false; this.updateRange = { offset: 0, count: -1 }; this._ranges = []; } addUpdateRange(o, c) { this._ranges.push([o, c]); } }
   const BA = F32Attr;
-  class BufGeo { constructor() { this.attrs = {}; this.disposed = false; this.normalsComputed = 0; } setAttribute(n, a) { this.attrs[n] = a; return this; } computeVertexNormals() { this.normalsComputed++; } dispose() { this.disposed = true; } }
-  class Color { constructor(h) { this.h = h; } }
-  class MeshStd { constructor(p) { this.p = p || {}; this.disposed = false; } dispose() { this.disposed = true; } }
+  class BufGeo { constructor() { this.attrs = {}; this.disposed = false; this.normalsComputed = 0; } setAttribute(n, a) { this.attrs[n] = a; return this; } getAttribute(n) { return this.attrs[n]; } computeVertexNormals() { this.normalsComputed++; const pl = this.attrs.position ? this.attrs.position.array.length : 0; const arr = new Float32Array(pl); for (let i = 1; i < pl; i += 3) arr[i] = 1; this.attrs.normal = new RefAttr(arr, 3); } dispose() { this.disposed = true; } }
+  class Color { constructor(h) { this.h = (h || 0) >>> 0; } setHex(h) { this.h = h >>> 0; return this; } }
+  class MeshStd { constructor(p) { this.p = p || {}; Object.assign(this, this.p); this.envMapIntensity = 1; this.needsUpdate = false; this.disposed = false; } dispose() { this.disposed = true; } }
   class Mesh { constructor(g, m) { this.geometry = g; this.material = m; this.parent = null; } }
   const FakeTHREE = { BufferGeometry: BufGeo, Float32BufferAttribute: F32Attr, BufferAttribute: RefAttr, MeshStandardMaterial: MeshStd, Mesh, Color };
   const mkScene = () => ({ children: [], add(o) { this.children.push(o); o.parent = this; }, remove(o) { const i = this.children.indexOf(o); if (i >= 0) { this.children.splice(i, 1); o.parent = null; } } });
@@ -174,6 +208,25 @@ if (typeof process !== "undefined" && process.argv?.[1]?.replace(/\\/g, "/").end
     // a no-damage skin: the damage methods are safe no-ops.
     const plain = makeScutoidSkin(mkScene(), FakeTHREE, tissue);
     ok(plain.damageAt(0, 0, 1, 1) === 0 && plain.update(16) === false && plain.exploding === false, "no-damage skin: damage methods are no-ops");
+  }
+
+  // (3c) MATERIAL: a preset drives PBR + crumple + dentScale; vertexColors off for a metal; setEnvMap/setAge apply; no-material skin unaffected.
+  { const sc = mkScene(); const h = makeScutoidSkin(sc, FakeTHREE, tissue, { material: "foil", damage: { seed: 7 } });
+    const m = h.mesh.material;
+    ok(m.metalness === 1 && m.roughness > 0.2 && m.vertexColors === false && m.color, "material foil: metal PBR, no vertex colours, a base colour");
+    ok(h.dentScale > 1, `material foil: soft dentScale on the handle (${h.dentScale})`);
+    // crumple tilted some normals off straight-up (per-cell jitter).
+    const nrm = h.mesh.geometry.getAttribute("normal").array; let tilted = 0; for (let i = 1; i < nrm.length; i += 3) if (Math.abs(nrm[i] - 1) > 1e-6) tilted++;
+    ok(tilted > 0, "material foil: crumple tilted cell normals off straight-up (the crinkle)");
+    const envTex = { isTexture: true }; h.setEnvMap(envTex); ok(m.envMap === envTex, "setEnvMap: assigns the reflection map");
+    const rBefore = m.roughness, cBefore = m.color.h; h.setAge(1); ok(m.roughness >= rBefore, "setAge(1): foil roughness does not drop (ages duller)"); ok(m.color.h !== cBefore || m.roughness !== rBefore, "setAge(1): the material actually changed");
+    // steel dents LESS than foil (per-material dentScale).
+    const steel = makeScutoidSkin(mkScene(), FakeTHREE, tissue, { material: "steel", damage: { seed: 7 } });
+    ok(steel.dentScale < h.dentScale, `steel resists dents more than foil (${steel.dentScale} < ${h.dentScale})`);
+    // a no-material skin keeps the legacy fleshy vertex-coloured look + is a safe no-op for the material methods.
+    const plain = makeScutoidSkin(mkScene(), FakeTHREE, tissue);
+    ok(plain.mesh.material.vertexColors === true && plain.dentScale === 1, "no-material skin: legacy vertex colours + dentScale 1");
+    plain.setEnvMap({}); plain.setAge(1);   // no-ops, no throw
   }
 
   // (4) fail-open: no THREE / degenerate tissue / a THREE without Mesh -> a safe no-op handle, never throws.

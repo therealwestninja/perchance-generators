@@ -41,6 +41,18 @@
       <option value="strip">Flat panel</option>
     </select>
 
+    <h3>Material</h3>
+    <select id="mat">
+      <option value="foil">Tin foil (crumpled metal)</option>
+      <option value="copper">Copper (patinas + dents)</option>
+      <option value="steel">Steel (tough)</option>
+      <option value="gold">Gold</option>
+      <option value="plastic">Plastic (toy)</option>
+      <option value="flesh">Flesh (strawberry)</option>
+      <option value="">None (dermal cells)</option>
+    </select>
+    <label>age <input id="age" type="range" min="0" max="1" step="0.05" value="0"><span class="v" id="agev">0.00</span></label>
+
     <h3>Skin</h3>
     <label>cell size <input id="cell" type="range" min="0.2" max="2" step="0.05" value="0.45"><span class="v" id="cellv">0.45</span></label>
     <label>grout <input id="grout" type="range" min="0" max="0.4" step="0.02" value="0.1"><span class="v" id="groutv">0.10</span></label>
@@ -58,6 +70,7 @@
 
 <script type="module">
 import * as THREE from 'https://esm.sh/three@0.180.0';
+import { RoomEnvironment } from 'https://esm.sh/three@0.180.0/examples/jsm/environments/RoomEnvironment.js';
 import { buildScutoidTissue } from './engine/scutoidskin.mjs';
 import { makeScutoidSkin } from './src/scutoidrender.mjs';
 const norm = (a) => { const l = Math.hypot(a[0], a[1], a[2]) || 1; return [a[0]/l, a[1]/l, a[2]/l]; };
@@ -67,6 +80,8 @@ const canvas = $('c');
 const renderer = new THREE.WebGLRenderer({ canvas, antialias:true });
 renderer.setPixelRatio(Math.min(2, devicePixelRatio||1));
 const scene = new THREE.Scene(); scene.background = new THREE.Color(0x02030a);
+// ENV REFLECTIONS (IBL): metals read as metal only with something to reflect. A PMREM of RoomEnvironment = a soft neutral studio env.
+try { const pmrem = new THREE.PMREMGenerator(renderer); scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture; } catch (e) { console.error('env setup failed', e && e.message); }
 const camera = new THREE.PerspectiveCamera(46, 1, 0.1, 400);
 scene.add(new THREE.AmbientLight(0x3a4a6e, 0.8));
 const key = new THREE.DirectionalLight(0xffffff, 1.0); key.position.set(8, 20, 10); scene.add(key);
@@ -107,7 +122,9 @@ function rebuild() {
     shear: +$('shear').value,
     thickness: 0.7,
   });
-  skin = makeScutoidSkin(scene, THREE, tissue, { roughness: 0.55, metalness: 0.25, emissiveIntensity: 0.2, damage: { seed: 7, maxDent: 1 } });
+  const matName = $('mat').value;
+  skin = makeScutoidSkin(scene, THREE, tissue, { material: matName || undefined, roughness: 0.55, metalness: 0.25, emissiveIntensity: matName ? 0 : 0.2, damage: { seed: 7, maxDent: 1 } });
+  skin.setAge(+$('age').value);
   total = tissue.cells.filter(c=>c.vCount>0).length; scutoids = tissue.scutoidCount; hits = 0;
 }
 let fpsAvg = 60;
@@ -130,6 +147,8 @@ function placeCam(){ camera.position.set(Math.sin(az)*Math.cos(el)*dist, Math.si
 
 for (const id of ['cell','grout','layers','shear']) $(id).oninput = () => { $(id+'v').textContent = (id==='layers')?(+$(id).value|0):(+$(id).value).toFixed(2); rebuild(); };
 $('shape').onchange = rebuild;
+$('mat').onchange = rebuild;
+$('age').oninput = () => { $('agev').textContent = (+$('age').value).toFixed(2); if (skin) skin.setAge(+$('age').value); };
 $('rebuild').onclick = rebuild;
 $('reset').onclick = rebuild;
 $('auto').onclick = () => $('auto').classList.toggle('on');

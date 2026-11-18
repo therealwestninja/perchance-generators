@@ -23,6 +23,7 @@ const SUITES = [
   "engine/snapnodes.mjs",
   "engine/scutoidskin.mjs",
   "engine/skindamage.mjs",
+  "engine/skinmaterial.mjs",
   "engine/ribbon.mjs",
   "engine/botgovernor.mjs",
   "engine/matchpacer.mjs",
