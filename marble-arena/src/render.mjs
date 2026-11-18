@@ -244,23 +244,41 @@ export function makeRenderer(THREE, opts) {
   // lead-in point (so the tube begins beyond the rim, out of frame) and drape a HEIGHT profile that crests high above all table geometry at
   // the mouth and glides down to the floor at the center, where the marble is dropped into play. Render-only — the sim path is untouched.
   let railFx = null;
+  const RAIL_LIFT = 0.4;                                            // the baseline raise railrender adds above the floor (passed as `lift`)
+  const railHeightById = new Map();                                // rail id → { leadLen, Laug } so a RIDING marble can be lifted onto the tube
+  let railHeightFn = null;                                          // the same height profile railrender draws the tube with (reused for the rider lift)
   if (Array.isArray(cfg.rails) && cfg.rails.length) {
     try {
       const peak = Math.max(2.6, R * 0.22);                         // crest height (world units) — clears the (tall) side walls + furniture
       const leadLen = Math.max(R * 0.5, 3);                         // how far past the rim the chute mouth sits (off-frame)
+      // height along the (augmented) SIM-PLANE arc length d∈[0,L]: peak at the mouth (d=0) → 0 at the center drop (d=L), a smooth glide down.
+      railHeightFn = (spec, d, L) => (L > 0 ? peak * Math.pow(1 - Math.min(1, Math.max(0, d / L)), 1.3) : 0);
+      const pathLen = (pts) => { let L = 0; for (let i = 1; i < pts.length; i++) L += Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y); return L; };
       const renderRails = cfg.rails.map((s) => {
         const path = Array.isArray(s.path) ? s.path : null;
         if (!path || path.length < 2) return s;
+        const origLen = pathLen(path);
         const E = path[0], P1 = path[1];
         const dx = E.x - P1.x, dy = E.y - P1.y, L = Math.hypot(dx, dy);
-        if (!(L > 1e-6) || !isFinite(E.x) || !isFinite(E.y)) return s;   // degenerate → draw as-is (fail-open)
+        if (!(L > 1e-6) || !isFinite(E.x) || !isFinite(E.y)) {        // degenerate → draw as-is (fail-open); rider sits on the un-raised path
+          if (s.id != null) railHeightById.set(s.id, { leadLen: 0, Laug: origLen });
+          return s;
+        }
         const lead = { x: E.x + (dx / L) * leadLen, y: E.y + (dy / L) * leadLen };   // continue the entry tangent OUTWARD, beyond the rim
+        if (s.id != null) railHeightById.set(s.id, { leadLen, Laug: leadLen + origLen });   // a rider's sim arc-length d maps to augmented d = leadLen + d
         return Object.assign({}, s, { path: [lead, ...path] });
       });
-      // height along the (augmented) arc length d∈[0,L]: peak at the mouth (d=0) → 0 at the center drop (d=L), a smooth glide down.
-      const heightFn = (spec, d, L) => (L > 0 ? peak * Math.pow(1 - Math.min(1, Math.max(0, d / L)), 1.3) : 0);
-      railFx = makeRailRender(root, THREE, { rails: renderRails, floorHeightAt: hAt, neon, lift: 0.4, heightFn });
+      railFx = makeRailRender(root, THREE, { rails: renderRails, floorHeightAt: hAt, neon, lift: RAIL_LIFT, heightFn: railHeightFn });
     } catch (_e) {}
+  }
+  // the extra world-Y that lifts a RIDING marble onto the raised rail tube (0 when it isn't riding / rails are off / net path). _riders is
+  // the per-frame id→{rail,d} map built from snap.riders (local only). Mirrors railrender's lift + height so the ball sits ON the chute.
+  let _riders = null;
+  function riderOffset(id) {
+    if (!_riders || !railHeightFn) return 0;
+    const info = _riders.get(id); if (!info) return 0;
+    const hb = railHeightById.get(info.rail); if (!hb) return 0;
+    return RAIL_LIFT + railHeightFn(null, hb.leadLen + (info.d || 0), hb.Laug);
   }
   function mkInst(geo, mat, count) { const m = new THREE.InstancedMesh(geo, mat, count); m.instanceMatrix.setUsage(THREE.StaticDrawUsage); m.frustumCulled = false; root.add(m); instancedTypes.push(m); return m; }
   function compose(x, y, z, sx, sy, sz, ry, rx) { _op.set(x, y, z); _oe.set(rx || 0, ry || 0, 0); _oq.setFromEuler(_oe); _os.set(sx, sy, sz); _om.compose(_op, _oq, _os); return _om; }
@@ -385,7 +403,7 @@ export function makeRenderer(THREE, opts) {
     for (const m of snap.marbles) {
       if (m.state !== 1) continue;                 // only live (moving) marbles trail
       seenIds.add(m.id);
-      const r = Math.hypot(m.x, m.y), yTop = hAt(r) + cfg.marbleRadius;
+      const r = Math.hypot(m.x, m.y), yTop = hAt(r) + cfg.marbleRadius + riderOffset(m.id);   // a rider's trail follows it up the tube
       let h = trailHist.get(m.id); if (!h) { h = []; trailHist.set(m.id, h); }
       h.push(m.x, yTop, m.y, m.owner); if (h.length > TRAIL * 4) h.splice(0, h.length - TRAIL * 4);
     }
@@ -564,13 +582,15 @@ export function makeRenderer(THREE, opts) {
     // marbles
     let n = 0;
     const seen = new Set();
+    _riders = (snap.riders && snap.riders.length) ? new Map(snap.riders.map((rr) => [rr.id, rr])) : null;   // this frame's rail riders (lift onto the tube)
     for (const m of snap.marbles) {
       const r = Math.hypot(m.x, m.y);
       const inst = n++;
       idToInstance.set(m.id, inst); seen.add(m.id);
       const fx = juice.targetFx ? juice.targetFx("m" + m.id) : null;
       const lift = (m.state === 2 ? 0.3 : 0);  // captured marbles hop a touch
-      const yFloor = hAt(r), yTop = yFloor + cfg.marbleRadius + lift;
+      const ride = riderOffset(m.id);          // a RIDING marble is lifted onto the raised rail tube (0 otherwise)
+      const yFloor = hAt(r) + ride, yTop = yFloor + cfg.marbleRadius + lift;
       const flash = (fx && fx.flash && fx.flash.amt > 0) ? fx.flash.amt : 0;
       if (field) {
         const sc = fx && fx.scale ? Math.max(fx.scale.x, fx.scale.y) : 1;      // billboards are uniform-scaled

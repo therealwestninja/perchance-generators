@@ -678,6 +678,9 @@ export function makeSim(cfgIn, opts) {
     isStunned: (s) => isStunned(s), isTilted: (s) => isTilted(s),   // goalie-down state (a bot capitalizes a stun by scoring through it)
     setCharge, chargeAt, charges: () => chargeTel.slice(),          // charge telegraph: attacker publishes, defender reads, render shows the tell
     rails: () => railSpecs.slice(), ridersOn: () => marbles.filter((m) => m._railId != null).length,   // rail specs (render draws them) + a live rider count (tests)
+    // RENDER-ONLY: which marbles are currently riding which rail, and HOW FAR along (arc length d) — so the renderer can lift a rider
+    // onto the raised rail tube. NOT part of snapshot() → the determinism hash is untouched (the local client attaches it beside timeLeftMs).
+    riders: () => { const out = []; for (const m of marbles) if (m._railId != null) out.push({ id: m.id, rail: m._railId, d: m._railD || 0 }); return out; },
     get marbles() { return marbles; }, get timeMs() { return timeMs; }, get winner() { return winner; },
     canFlick(seat) { return winner == null && timeMs >= seatCooldownUntil[seat]; } };
   seed();

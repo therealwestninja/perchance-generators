@@ -26,7 +26,7 @@ function localCore(o) {
     isNet: false, arena: sim.arena, cfg: sim.cfg, seat,
     marbles: () => sim.marbles, counts: () => sim.counts(), get winner() { return sim.winner; },
     canFlick: (s) => sim.canFlick(s), flick: (s, id, ix, iy) => sim.flick(s, id, ix, iy),
-    snapshot: () => { const s = sim.snapshot(); s.timeLeftMs = sim.timeLeftMs(); return s; },
+    snapshot: () => { const s = sim.snapshot(); s.timeLeftMs = sim.timeLeftMs(); s.riders = sim.riders(); return s; },   // riders: render lifts them onto the raised rail tube (local only; net path rides at floor)
     advance: (dt) => { bots.tick(sim); return sim.step(dt); },   // local = authoritative step here
     paddleEnabled: !!sim.cfg.paddle, paddleSeg: (s) => sim.paddleSeg(s), worldToPaddle: (s, x, y) => sim.worldToPaddlePos(s, x, y), setPaddleTarget: (s, p) => sim.setPaddleTarget(s, p),
     setFlipper: (s, side, active) => sim.setFlipper(s, side, active),
