@@ -40,7 +40,10 @@
       <option value="straight">Straight feed lane</option>
       <option value="scurve">S-curve (habitrail)</option>
       <option value="zigzag">Zig-zag</option>
-      <option value="funnel">Funnel (converging pair)</option>
+      <option value="funnel">Funnel (capture cone → drop)</option>
+      <option value="split">Split (1 → N fork)</option>
+      <option value="climb">Climb (low → high + booster)</option>
+      <option value="coaster">Coaster (roller-coaster hill)</option>
       <option value="launcher">Launcher (ramp kick)</option>
       <option value="break">Break (gap — marble flies)</option>
       <option value="ribbon">Ribbon (jagged → smooth)</option>
@@ -67,7 +70,7 @@
     <div class="row"><button id="lFair" class="tog on" title="centripetal Catmull-Rom + Chaikin fairing (engine/ribbon.mjs) — OFF shows the raw uniform-CR wave">Smoothing</button></div>
 
     <div class="readout" id="readout"></div>
-    <div class="legend">Drag the canvas to orbit · scroll to zoom. The marble rides the rail by arc-length (engine/rails.mjs rideAdvance); the wireform is engine/railrender.mjs; specs come from engine/railgen.mjs or inline authoring. Impossible-for-pinball types (funnel / launcher / break) are prototyped here before wiring into the sim.</div>
+    <div class="legend">Drag the canvas to orbit · scroll to zoom. The marble rides the rail by arc-length (engine/rails.mjs rideAdvance); the wireform is engine/railrender.mjs; specs come from engine/railgen.mjs or inline authoring. Funnel &amp; split are the REAL procedural generators (engine/railkinds — the sim catches/routes marbles over them). Climb &amp; coaster carry a height profile (engine/railheight): the tube arcs UP and the marble rides the hill. bow shapes the climb/hill height.</div>
   </div>
 </div>
 
@@ -75,6 +78,8 @@
 import * as THREE from 'https://esm.sh/three@0.180.0';
 import { makeRail, rideAdvance } from './engine/rails.mjs';
 import { rescueRail, railsForArena } from './engine/railgen.mjs';
+import { funnelRail, splitRail } from './engine/railkinds.mjs';
+import { makeRailHeight } from './engine/railheight.mjs';
 import { makeRailRender } from './src/railrender.mjs';
 import { smoothPath, catmullRom } from './engine/ribbon.mjs';
 
@@ -113,10 +118,18 @@ function buildSpec() {
   if (t === 'scurve')   return [ flat(sampleBezier({x:-9,y:-5},{x:-2,y:-5+bow*18},{x:2,y:5-bow*18},{x:9,y:5}, samples), 'feed', speed, exitSpeed, width) ];
   if (t === 'zigzag')   { const p=[]; for(let i=0;i<=6;i++){ p.push({x:-9+i*3, y:(i%2?1:-1)*bow*6}); } return [ flat(smoothOrRaw(p),'feed',speed,exitSpeed,width) ]; }
   if (t === 'ribbon')   { const ctrl=[{x:-9,y:-6},{x:-5,y:-6.5},{x:-4,y:-2},{x:0,y:-3},{x:2,y:3},{x:6,y:2},{x:9,y:6}]; return [ flat(smoothOrRaw(ctrl),'feed',speed,exitSpeed,width) ]; }
-  if (t === 'funnel')   { // two converging rails → a drop point (a capture cone, impossible on a real table)
-      const L = rescueRail({ from:{x:-9,y:-7}, to:{x:0,y:0}, bow:-Math.abs(bow), width, speed, exitSpeed, samples, id:'funL' });
-      const R = rescueRail({ from:{x:9,y:-7},  to:{x:0,y:0}, bow: Math.abs(bow), width, speed, exitSpeed, samples, id:'funR' });
-      return [L, R]; }
+  if (t === 'funnel')   // a real capture-cone funnel (engine/railkinds.funnelRail): wide mouth → metered drop (the sim catches a marble mid-table over it)
+      return [ funnelRail({ mouth:{x:-9,y:-7}, mouthWidth: 10, drop:{x:0,y:0}, width, speed, exitSpeed, samples, id:'funnel' }) ];
+  if (t === 'split')    // a 1→N fork (engine/railkinds.splitRail): entry rail + N feed exit rails (the sim routes riders across the exits)
+      return splitRail({ from:{x:0,y:-8}, to:{x:0,y:-1}, exits:[{x:-7,y:6},{x:0,y:8},{x:7,y:6}], width, speed, exitSpeed, samples, id:'split', pick:'balance' });
+  if (t === 'climb')    { // a straight rail that CLIMBS low→high (engine/railheight), with a launch BOOSTER at the top so it crests (user's roller-coaster note)
+      const h = 2 + Math.abs(bow) * 6;
+      const s = flat([{x:-9,y:-3},{x:0,y:0},{x:9,y:3}], 'feed', speed, Math.max(exitSpeed, 34), width);
+      s.height = { kind:'climb', to: h }; s.fx = [{ kind:'launch', power: 2.2 }]; return [s]; }
+  if (t === 'coaster')  { // a roller-coaster: a raised-cosine HILL crested mid-rail (up, over, down) + a boost on the climb
+      const peak = 3 + Math.abs(bow) * 7;
+      const s = flat(smoothOrRaw([{x:-10,y:-4},{x:-4,y:-5},{x:0,y:-1},{x:4,y:3},{x:10,y:2}]), 'feed', speed, exitSpeed, width);
+      s.height = { kind:'hill', peak, at: 0.45, width: 0.8 }; s.fx = [{ at:[0, 0.45], kind:'boost', power: 1.8 }]; return [s]; }
   if (t === 'launcher') { // a short up-ramp that flings the marble out fast
       return [ flat([{x:0,y:8},{x:0,y:2},{x:0,y:-6}], 'feed', speed, Math.max(exitSpeed, 40), width) ]; }
   if (t === 'break')    { // a rail with a GAP — two segments; the marble flies the gap (prototype: two rails)
@@ -129,13 +142,17 @@ function buildSpec() {
   return [];
 }
 
-let specs = [], rails = [];
+let specs = [], rails = [], heights = [];
 function rebuild() {
   if (railFx) { railFx.dispose(); railFx = null; }
   if (zoneFx) { scene.remove(zoneFx); zoneFx = null; }
   specs = buildSpec();
-  rails = specs.map(makeRail).filter(r => r.length > 0);
-  railFx = makeRailRender(scene, THREE, { rails: specs, floorHeightAt, neon: $('lNeon').classList.contains('on'), lift: LIFT });
+  const built = specs.map((s) => ({ spec: s, rail: makeRail(s) })).filter((b) => b.rail.length > 0);
+  rails = built.map((b) => b.rail);
+  heights = built.map((b) => makeRailHeight(b.spec.height, b.rail.length));     // per-rail HEIGHT accessor (engine/railheight) — flat when no spec.height
+  const hBySpec = new Map(built.map((b, i) => [b.spec, heights[i]]));           // object-identity key → no id-collision across rails
+  railFx = makeRailRender(scene, THREE, { rails: specs, floorHeightAt, neon: $('lNeon').classList.contains('on'), lift: LIFT,
+    heightFn: (spec, d) => { const h = hBySpec.get(spec); return h ? h.at(d) : 0; } });   // climb/coaster rails arc UP; the rest stay flat
   if ($('lZone').classList.contains('on')) drawZones();
   resetRide();
 }
@@ -163,8 +180,9 @@ function tickMarble(dt){
     if (flying.t>0.7){ railIdx=(railIdx+1)%rails.length; d=0; flying=null; } }
   else { const r=rails[railIdx]; const rr=rideAdvance(d,r,dt); d=rr.d; px=rr.x; py=rr.y;
     if (rr.done){ if ($('loop').classList.contains('on')){ flying={ x:rr.x, y:rr.y, vx:rr.dir.x*r.exitSpeed*0.12, vy:rr.dir.y*r.exitSpeed*0.12, t:0 }; } else { d=0; } } }
-  marble.position.set(px, LIFT+0.1, py);
-  hist.unshift([px,LIFT+0.1,py]); if (hist.length>TR) hist.pop();
+  const zc = (!flying && heights[railIdx]) ? heights[railIdx].at(d) : 0;      // follow the rail's HEIGHT (climb/coaster) — the marble rides up the hill with the tube
+  marble.position.set(px, LIFT+0.1+zc, py);
+  hist.unshift([px,LIFT+0.1+zc,py]); if (hist.length>TR) hist.pop();
   for (let i=0;i<TR;i++){ const h=hist[Math.min(i,hist.length-1)]||[px,LIFT,py]; trailPos[i*3]=h[0]; trailPos[i*3+1]=h[1]; trailPos[i*3+2]=h[2]; }
   trailGeo.attributes.position.needsUpdate=true;
 }

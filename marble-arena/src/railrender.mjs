@@ -46,10 +46,15 @@ export function makeRailRender(scene, THREE, opts) {
   const geoms = [];     // geometries to dispose
   const mats = [];      // materials to dispose
 
-  // world point for a sim point {x,y}: (x, floorHeightAt(hypot(x,y))+lift, y)
-  function worldPt(p) {
+  // optional per-arc-length HEIGHT: a z-offset added to world Y so a rail can CLIMB / crest a hill (a roller-coaster wireform).
+  // INJECTED as a function `heightFn(spec, d, L) → zOffset` (railrender stays free of the railheight import, like the THREE injection).
+  // Absent / non-function ⇒ no offset ⇒ the mapping is byte-identical to before.
+  const heightFn = typeof o.heightFn === "function" ? o.heightFn : null;
+
+  // world point for a sim point {x,y}: (x, floorHeightAt(hypot(x,y))+lift+zoff, y)
+  function worldPt(p, zoff) {
     const r = Math.hypot(p.x, p.y);
-    const y = num(floorHeightAt(r), 0) + lift;
+    const y = num(floorHeightAt(r), 0) + lift + (num(zoff, 0));
     return new THREE.Vector3(p.x, y, p.y);
   }
 
@@ -62,7 +67,14 @@ export function makeRailRender(scene, THREE, opts) {
     const path = spec.path.filter(finitePt);
     if (path.length < 2) return;                                              // degenerate: non-finite points
 
-    const world = path.map(worldPt);
+    // per-point z offset from the injected height field (arc length along THIS polyline → zOffset). No heightFn ⇒ all zeros.
+    let zoff = null;
+    if (heightFn) {
+      let L = 0; const ds = [0];
+      for (let i = 1; i < path.length; i++) { L += Math.hypot(path[i].x - path[i - 1].x, path[i].y - path[i - 1].y); ds.push(L); }
+      if (L > 0) { zoff = ds.map((d) => { let z; try { z = heightFn(spec, d, L); } catch (_e) { z = 0; } return num(z, 0); }); }
+    }
+    const world = path.map((p, i) => worldPt(p, zoff ? zoff[i] : 0));
     if (world.some((v) => !isFinite(v.x) || !isFinite(v.y) || !isFinite(v.z))) return;
 
     // STEEL wireform tube — the body of the rail. Skipped (whole rail) if this THREE can't build tubes (headless stub).
@@ -225,6 +237,24 @@ if (typeof process !== "undefined" && process.argv?.[1]?.replace(/\\/g, "/").end
     ok(sc.children.every((o) => !(o.geometry && o.geometry.kind === "tube")), "no tube built when TubeGeometry is absent (headless stub)");
   }
 
+  // ── (6) heightFn RAISES the tube: a climb-style z-offset lifts later path points' world Y above the no-height baseline; a
+  //    throwing / NaN heightFn fails open to the baseline (byte-identical). ──
+  { const spec = { id: "climb", path: [{ x: 0, y: 0 }, { x: 3, y: 0 }, { x: 6, y: 0 }], width: 1, speed: 10 };
+    const r0 = Math.hypot(0, 0), rEnd = Math.hypot(6, 0);
+    const scBase = mkScene(); makeRailRender(scBase, FakeTHREE, { rails: [spec], floorHeightAt: FLOOR, lift: LIFT });
+    const yBaseEnd = scBase.children.find((o) => o.geometry && o.geometry.kind === "tube").geometry.curve.points[2].y;
+    const scH = mkScene(); makeRailRender(scH, FakeTHREE, { rails: [spec], floorHeightAt: FLOOR, lift: LIFT, heightFn: (sp, d, L) => 5 * (d / L) });   // linear climb to +5
+    const ptsH = scH.children.find((o) => o.geometry && o.geometry.kind === "tube").geometry.curve.points;
+    ok(near(ptsH[0].y, FLOOR(r0) + LIFT), "heightFn: entry (d=0) unraised");
+    ok(near(ptsH[2].y, yBaseEnd + 5), "heightFn: the climb raises the exit point by +5 above the no-height baseline (" + ptsH[2].y.toFixed(2) + " vs " + yBaseEnd.toFixed(2) + ")");
+    ok(ptsH[1].y > ptsH[0].y && ptsH[2].y > ptsH[1].y, "heightFn: world Y increases monotonically along the climb");
+    let threw = false; const scBad = mkScene();
+    try { makeRailRender(scBad, FakeTHREE, { rails: [spec], floorHeightAt: FLOOR, lift: LIFT, heightFn: () => { throw new Error("boom"); } }); } catch (_e) { threw = true; }
+    ok(!threw, "heightFn: a throwing height field never throws into the host");
+    const ptsBad = scBad.children.find((o) => o.geometry && o.geometry.kind === "tube").geometry.curve.points;
+    ok(near(ptsBad[2].y, yBaseEnd), "heightFn: a throwing/NaN height fails open to the baseline (byte-identical)");
+  }
+
   if (fails) { console.log("railrender.mjs: " + fails + " FAILED"); process.exit(1); }
-  console.log("railrender.mjs self-test PASSED — 2 rails add steel-tube meshes, neon adds a bright additive glow edge (MORE than non-neon), world map (x,y)→(x, floorHeightAt(r)+lift, y) exact, degenerate/NaN rails SKIPPED, fail-open on missing scene/floorHeightAt/THREE and on a TubeGeometry-less headless stub; dispose() empties the scene.");
+  console.log("railrender.mjs self-test PASSED — 2 rails add steel-tube meshes, neon adds a bright additive glow edge (MORE than non-neon), world map (x,y)→(x, floorHeightAt(r)+lift, y) exact, injected heightFn RAISES the tube (climb) + fails open to baseline, degenerate/NaN rails SKIPPED, fail-open on missing scene/floorHeightAt/THREE and on a TubeGeometry-less headless stub; dispose() empties the scene.");
 }

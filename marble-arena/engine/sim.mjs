@@ -65,6 +65,15 @@ export function makeSim(cfgIn, opts) {
   const railBySeat = new Map();                 // seat index → its rescue rail (id "rescue{index}") for the escape-catch
   for (const r of railObjs) { const mm = /^rescue(\d+)$/.exec(r.id || ""); if (mm) railBySeat.set(+mm[1], r); }
   cfg.rails = railSpecs;                         // resolve the flag → the concrete specs (the renderer reads cfg.rails)
+  // FEED/FUNNEL rails are caught MID-TABLE (a marble rolling over their capture zone), not at the OOB backstop; SPLIT rails route a
+  // rider to one of N exits at the fork. Empty when there are none → byte-identical. (railkinds.mjs funnelRail/splitRail emit these.)
+  const feedRails = [];                          // { rail, meterMs } for kind feed|funnel
+  const splitMap = new Map();                    // split-entry id → { exits:[ids], pick }
+  const railMeterUntil = new Map();              // rail id → timeMs it may next catch (funnel drip metering)
+  const splitCounter = new Map();                // split id → round-robin index (deterministic "balance"/"lane" pick, no rng)
+  for (let i = 0; i < railObjs.length; i++) { const sp = railSpecs[i], r = railObjs[i], k = sp && sp.kind;
+    if (k === "feed" || k === "funnel") feedRails.push({ rail: r, meterMs: (sp && +sp.meterMs) || 0 });
+    if (k === "split" && sp && Array.isArray(sp.exits)) splitMap.set(r.id, { exits: sp.exits.filter((e) => railById.has(e) && e !== r.id), pick: sp.pick || "balance" }); }   // drop a self-referencing exit (would route a rider back to itself forever — soft-lock)
 
   // ── goalie paddles (opt-in, cfg.paddle). Per seat: pos (signed units along the edge from goal center), vel, input axis ──
   const paddlePos = new Array(N).fill(0), paddleVel = new Array(N).fill(0), paddleInput = new Array(N).fill(0);
@@ -486,7 +495,17 @@ export function makeSim(cfgIn, opts) {
           const sm = fx ? fx.speedMulAt(m._railD || 0) : 1;
           const rr = rideAdvance(m._railD || 0, rail, h * sm);
           m.x = rr.x; m.y = rr.y; m.vx = 0; m.vy = 0; m.spin = 0; m.settled = false; m._railD = rr.d;
-          if (rr.done) { const lm = fx ? fx.launchMul : 1; m.vx = rr.dir.x * rail.exitSpeed * lm; m.vy = rr.dir.y * rail.exitSpeed * lm; m._railId = null; events.push({ type: "railExit", id: m.id, seat: m.owner, x: m.x, y: m.y }); }
+          if (rr.done) {
+            const split = splitMap.get(m._railId);
+            if (split && split.exits.length) {                                 // SPLIT: route the rider onto one of N exit rails at the fork (no launch)
+              let k; if (split.pick === "random") k = (rng() * split.exits.length) | 0;   // "random" draws the sim rng (deterministic per seed)
+              else { k = (splitCounter.get(m._railId) || 0) % split.exits.length; splitCounter.set(m._railId, k + 1); }   // "balance"/"lane" → round-robin, no rng
+              m._railId = split.exits[k]; m._railD = 0; m.settled = false;
+              events.push({ type: "railEnter", id: m.id, seat: m.owner, x: m.x, y: m.y });
+            } else {
+              const lm = fx ? fx.launchMul : 1; m.vx = rr.dir.x * rail.exitSpeed * lm; m.vy = rr.dir.y * rail.exitSpeed * lm; m._railId = null; m._railCoolUntil = timeMs + 400; events.push({ type: "railExit", id: m.id, seat: m.owner, x: m.x, y: m.y });
+            }
+          }
           continue;
         }
         m._railId = null;   // stale id → drop the ride, fall through to normal physics
@@ -497,6 +516,20 @@ export function makeSim(cfgIn, opts) {
         m.x = (m._heldX != null ? m._heldX : m.x) + (m._ejectVx / es) * push;   // place at the saucer rim so it doesn't re-trigger
         m.y = (m._heldY != null ? m._heldY : m.y) + (m._ejectVy / es) * push;
         m.vx = m._ejectVx || 0; m.vy = m._ejectVy || 0; m._heldUntil = 0;
+      }
+      // FEED-CATCH: a marble rolling over a mid-table feed/funnel rail's capture zone is picked up + ridden (metered drip, cooldown-gated so
+      // a just-dropped marble isn't instantly re-caught). Empty feedRails → inert (byte-identical). Checked before physics so a caught marble rides next step.
+      if (feedRails.length && m._railId == null && !m._heldUntil && timeMs >= (m._railCoolUntil || 0)) {
+        for (const fr of feedRails) {
+          if (timeMs < (railMeterUntil.get(fr.rail.id) || 0)) continue;       // this rail is still metering its last drop
+          if (!fr.rail.captureZone(m.x, m.y)) continue;
+          const cl = fr.rail.closest(m.x, m.y), p0 = fr.rail.sample(cl.d);
+          m._railId = fr.rail.id; m._railD = cl.d; m.x = p0.x; m.y = p0.y; m.vx = 0; m.vy = 0; m.spin = 0; m.settled = false;
+          railMeterUntil.set(fr.rail.id, timeMs + fr.meterMs);
+          events.push({ type: "railEnter", id: m.id, seat: m.owner, x: m.x, y: m.y });
+          break;
+        }
+        if (m._railId != null) continue;   // caught → ride from next step
       }
       let cap = moveAndWalls(m, h);
       // containment backstop: a marble that slipped a corner and left the arena is captured by the goal it escaped through
@@ -1150,6 +1183,37 @@ if (typeof process !== "undefined" && process.argv?.[1]?.replace(/\\/g, "/").end
     ok(boosted.steps < plain.steps, "railfx BOOST: a boost zone rides the rail FASTER (" + boosted.steps + " < " + plain.steps + " steps)");
     ok(launched.exitV > plain.exitV * 2, "railfx LAUNCH: a launch zone exits HARDER (" + launched.exitV.toFixed(1) + " vs " + plain.exitV.toFixed(1) + ")"); }
 
+  // FEED/FUNNEL (mid-table catch) — PROVE THE WIRE: a marble sitting over a funnel rail's capture zone is CAUGHT + ridden + dropped.
+  //   Null control: a PLAIN rail (no feed/funnel kind) is NOT in feedRails, so the same marble is never caught (rode == 0).
+  { const mk = (kind) => { const s = makeSim({ N: 4, startStock: 3, radius: 14, rails: [{ id: "fd", kind, path: [{ x: 6, y: 0 }, { x: 0, y: 0 }], width: 2.2, speed: 9, exitSpeed: 6, meterMs: 0 }] }, { seed: 7 });
+      const m = s.marbles.find((x) => x.owner === 0); m.state = 1; m.settled = false; m.x = 5; m.y = 0; m.vx = 0; m.vy = 0; m._railId = null;
+      let enter = false, exit = false, rode = 0; for (let i = 0; i < 400; i++) { for (const e of s.step(16.7)) if (e.id === m.id) { if (e.type === "railEnter") enter = true; if (e.type === "railExit") exit = true; } rode = Math.max(rode, s.ridersOn()); if (exit) break; } return { enter, exit, rode }; };
+    const fn = mk("funnel");
+    ok(fn.enter, "FEED-CATCH: a marble over a funnel's capture zone fires railEnter (caught MID-TABLE, not at the OOB backstop)");
+    ok(fn.rode > 0, "FEED-CATCH: it RODE the funnel (ridersOn > 0 mid-ride)");
+    ok(fn.exit, "FEED-CATCH: it fires railExit (dropped at the funnel's end)");
+    const pl = mk(null);
+    ok(!pl.enter && pl.rode === 0, "NULL CONTROL: a PLAIN rail (no feed/funnel kind) does NOT catch a marble rolling over it"); }
+
+  // SPLIT routing — PROVE THE WIRE: a rider reaching the fork is ROUTED onto an exit rail (not launched at the fork); "balance" pick
+  //   sends successive riders to DIFFERENT exits. Exits end at {0,±5}, the fork is {0,0}; a routed marble drops at an exit end.
+  { const s = makeSim({ N: 4, startStock: 4, radius: 14, rails: [
+      { id: "sp", kind: "split", path: [{ x: 8, y: 0 }, { x: 0, y: 0 }], width: 1.6, speed: 10, exitSpeed: 6, exits: ["sp_e0", "sp_e1"], pick: "balance" },
+      { id: "sp_e0", kind: "feed", path: [{ x: 0, y: 0 }, { x: 0, y: 5 }], width: 1.6, speed: 10, exitSpeed: 6, meterMs: 0 },
+      { id: "sp_e1", kind: "feed", path: [{ x: 0, y: 0 }, { x: 0, y: -5 }], width: 1.6, speed: 10, exitSpeed: 6, meterMs: 0 } ] }, { seed: 11 });
+    const ride = (m) => { m.state = 1; m.settled = false; m.x = 8; m.y = 0; m.vx = 0; m.vy = 0; m._railId = "sp"; m._railD = 0;
+      let routed = false, dropY = null; for (let i = 0; i < 600; i++) { for (const e of s.step(16.7)) if (e.id === m.id) { if (e.type === "railEnter") routed = true; if (e.type === "railExit") dropY = s.byId(m.id).y; } if (dropY != null) break; } return { routed, dropY }; };
+    const a = ride(s.marbles.find((x) => x.owner === 0)), b = ride(s.marbles.find((x) => x.owner === 1));
+    ok(a.routed, "SPLIT: a rider reaching the fork fires railEnter (ROUTED onto an exit, not launched at the fork)");
+    ok(a.dropY != null && Math.abs(Math.abs(a.dropY) - 5) < 2, "SPLIT: it rode the exit to its END (y≈±5, not the fork y=0) — dropY=" + (a.dropY == null ? "?" : a.dropY.toFixed(1)));
+    ok(a.dropY != null && b.dropY != null && Math.sign(a.dropY) !== Math.sign(b.dropY), "SPLIT balance: successive riders go to DIFFERENT exits (" + (a.dropY || 0).toFixed(1) + " vs " + (b.dropY || 0).toFixed(1) + ")"); }
+
+  // SPLIT self-loop guard — a split whose only exit is ITSELF must drop the self-exit and LAUNCH at the fork, never ride forever (soft-lock).
+  { const s = makeSim({ N: 4, startStock: 3, radius: 14, rails: [{ id: "lp", kind: "split", path: [{ x: 8, y: 0 }, { x: 0, y: 0 }], width: 1.6, speed: 10, exitSpeed: 6, exits: ["lp"], pick: "balance" }] }, { seed: 13 });
+    const m = s.marbles.find((x) => x.owner === 0); m.state = 1; m.settled = false; m.x = 8; m.y = 0; m.vx = 0; m.vy = 0; m._railId = "lp"; m._railD = 0;
+    let exited = false; for (let i = 0; i < 300 && !exited; i++) for (const e of s.step(16.7)) if (e.id === m.id && e.type === "railExit") exited = true;
+    ok(exited, "SPLIT self-loop guard: a self-referencing exit is dropped → the rider LAUNCHES at the fork (no infinite self-ride)"); }
+
   if (fails) { console.log("sim.mjs: " + fails + " FAILED"); process.exit(1); }
-  console.log("sim.mjs self-test PASSED — conservation, capture, win, flick, no-escape, lozenge-containment, determinism, timer, goalie-paddle, closed-seats, win-by-group, rally-accel, stun-on-hit, pinball-bumper, physics pass, pivoting flippers, scoring+banks, nudge/tilt, keep-down (extend+cap), moving/timed deflector, + sensor furniture (gate/saucer/magnet), RESCUE RAILS (catch-ride-drop w/ null control), event debounce.");
+  console.log("sim.mjs self-test PASSED — conservation, capture, win, flick, no-escape, lozenge-containment, determinism, timer, goalie-paddle, closed-seats, win-by-group, rally-accel, stun-on-hit, pinball-bumper, physics pass, pivoting flippers, scoring+banks, nudge/tilt, keep-down (extend+cap), moving/timed deflector, + sensor furniture (gate/saucer/magnet), RESCUE RAILS (catch-ride-drop w/ null control), FEED-CATCH (funnel mid-table catch w/ null control), SPLIT routing (balanced fork), event debounce.");
 }

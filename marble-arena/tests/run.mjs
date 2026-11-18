@@ -18,6 +18,8 @@ const SUITES = [
   "engine/rails.mjs",
   "engine/railgen.mjs",
   "engine/railfx.mjs",
+  "engine/railheight.mjs",
+  "engine/railkinds.mjs",
   "engine/ribbon.mjs",
   "engine/botgovernor.mjs",
   "engine/matchpacer.mjs",
