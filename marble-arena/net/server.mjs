@@ -55,6 +55,12 @@ export function installServer(ctx) {
       else if (e.type === "win") { pubsub.publish(m.topic, encodeMatchOver(e.seat)); m.over = true; if (m.handle != null) { unschedule(m.handle); m.handle = null; } }
     }
     const snap = m.sim.snapshot();
+    // RIDERS: tag the marbles on a rail with their rail INDEX (into the shared cfg.rails) + arc-length, so each client can lift them
+    // onto the raised rail tube. Index, not the string id, keeps the frame compact; both sides share the resolved cfg.rails order.
+    const rails = (m.cfg && Array.isArray(m.cfg.rails)) ? m.cfg.rails : [];
+    if (rails.length && typeof m.sim.riders === "function") {
+      snap.riders = m.sim.riders().map((rd) => { let ri = 0xffff; for (let i = 0; i < rails.length; i++) if (rails[i].id === rd.rail) { ri = i; break; } return { id: rd.id, railIdx: ri, d: rd.d }; });
+    }
     pubsub.publish(m.topic, encodeMarbleState(snap));
     if (snap.paddles) pubsub.publish(m.topic, encodePaddles(snap.paddles));
     if (!m._cTick || now() - m._cTick > 400) { pubsub.publish(m.topic, encodeCounts(m.sim.counts())); m._cTick = now(); }

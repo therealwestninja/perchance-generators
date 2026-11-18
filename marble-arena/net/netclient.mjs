@@ -23,6 +23,7 @@ export function makeNetClient(sock, opts) {
 
   // interpolation buffer: two most recent marble states + the local time each arrived
   let cur = null, prev = null, curAt = 0, prevAt = 0;
+  let riders = [];                               // marbles on a rail this frame (id, railIdx, d) — mapped to the render shape in snapshot()
   const interval = () => 1000 / cfg.broadcastHz;
 
   function onControl(obj) {
@@ -35,13 +36,14 @@ export function makeNetClient(sock, opts) {
     } else if (obj.t === "LEFT") { if (obj.roster) roster = obj.roster; events.push({ type: "left", seat: obj.seat }); if (typeof o.onRoster === "function") { try { o.onRoster(roster); } catch (_e) {} } }
     else if (obj.t === "SNAPSHOT") { if (obj.cfg) { cfg = makeConfig(obj.cfg); arena = buildArena(cfg); } if (obj.snapshot) ingestState(obj.snapshot.marbles); }
   }
-  function ingestState(marbles) {
+  function ingestState(marbles, rs) {
     prev = cur; prevAt = curAt; cur = marbles; curAt = now();
+    riders = Array.isArray(rs) ? rs : [];   // latest rail riders (id, railIdx, d) — the renderer lifts these onto the raised tube
     if (!prev) prev = cur, prevAt = curAt;
   }
   function onBinary(buf) {
     const f = decodeFrame(buf); if (!f) return;
-    if (f.type === "marble_state") ingestState(f.marbles);
+    if (f.type === "marble_state") ingestState(f.marbles, f.riders);
     else if (f.type === "capture") events.push({ type: "capture", id: f.id, from: f.from, to: f.to, x: xyOf(f.id).x, y: xyOf(f.id).y });
     else if (f.type === "counts") counts = f.counts.slice();
     else if (f.type === "paddles") paddles = f.paddles.slice();
@@ -73,7 +75,15 @@ export function makeNetClient(sock, opts) {
     const pm = new Map(prev.map((m) => [m.id, m]));
     return cur.map((m) => { const p = pm.get(m.id); if (!p) return { ...m }; return { id: m.id, owner: m.owner, state: m.state, vx: m.vx, vy: m.vy, x: p.x + (m.x - p.x) * a, y: p.y + (m.y - p.y) * a }; });
   }
-  function snapshot() { const ms = interpMarbles(); return { t: now(), winner, N: arena.N, counts: counts.slice(), marbles: ms, timeLeftMs: null, paddles: paddles ? paddles.slice() : null }; }
+  function snapshot() {
+    const ms = interpMarbles();
+    // map each rider's rail INDEX back to its string id via the shared cfg.rails, giving render.mjs the SAME {id, rail, d} shape as the
+    // local path (so it lifts a rider onto the raised tube). Unknown index / rails-off → dropped (rides at floor, graceful).
+    const rd = (riders.length && cfg && Array.isArray(cfg.rails))
+      ? riders.map((r) => { const rr = cfg.rails[r.railIdx]; return rr ? { id: r.id, rail: rr.id, d: r.d } : null; }).filter(Boolean)
+      : [];
+    return { t: now(), winner, N: arena.N, counts: counts.slice(), marbles: ms, timeLeftMs: null, paddles: paddles ? paddles.slice() : null, riders: rd };
+  }
   // goalie: project a world point onto a seat's edge → tangential paddle position; the current paddle segment (for input grab)
   function worldToPaddlePos(seat, x, y) { const g = arena.seats[seat].edge.goal; return (x - g.center.x) * g.dir.x + (y - g.center.y) * g.dir.y; }
   function paddleSeg(seat) {

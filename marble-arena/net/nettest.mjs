@@ -32,6 +32,21 @@ const run = async () => {
   ok(total === 20, "4×5 = 20 marbles on the server");
   ok(A.marbles.length === 20 && B.marbles.length === 20, "both clients received full marble state");
 
+  // ── RIDER LIFT over the wire (prove-the-wire): force a server marble onto rescue0; the client must receive it in snapshot().riders
+  //    with the rail's STRING id resolved from the shared cfg.rails, so render.mjs lifts it onto the raised tube ONLINE too (not just local). ──
+  {
+    const rm = match.sim.marbles.find((m) => m.owner === 2) || match.sim.marbles[0];
+    rm._railId = "rescue0"; rm._railD = 3;
+    emu.advance(1000 / cfg.broadcastHz);                 // one broadcast carries the riders block
+    const brd = B.snapshot().riders;
+    ok(Array.isArray(brd) && brd.length >= 1, "★ rider state crossed the wire — client B received riders (" + (brd && brd.length) + ")");
+    const mine = brd && brd.find((r) => r.id === rm.id);
+    ok(mine && mine.rail === "rescue0" && Number.isFinite(mine.d), "★ rider carries the RESOLVED rail id + arc-length d (rail=" + (mine && mine.rail) + " d=" + (mine && Number(mine.d).toFixed(2)) + ")");
+    const free = match.sim.marbles.find((m) => m._railId == null);
+    ok(free && !brd.some((r) => r.id === free.id), "★ null control: a non-riding marble is NOT in riders");
+    rm._railId = null; rm._railD = 0;                    // release so it doesn't perturb the match-play assertions below
+  }
+
   // state sync: both clients' raw latest state is identical to each other (same broadcast)
   const sameState = () => { const a = A.marbles, b = B.marbles; if (a.length !== b.length) return false; for (let i = 0; i < a.length; i++) { if (a[i].id !== b[i].id || a[i].x !== b[i].x || a[i].y !== b[i].y || a[i].owner !== b[i].owner) return false; } return true; };
   ok(sameState(), "clients A and B see byte-identical authoritative state");
@@ -91,6 +106,6 @@ const run = async () => {
   ok(A.counts().reduce((a, b) => a + b, 0) === total, "client-side counts sum to the conserved marble total");
 
   if (fails) { console.log("nettest.mjs: " + fails + " FAILED"); process.exit(1); }
-  console.log("nettest.mjs PASSED — emulator+authoritative server+2 net clients: state sync, cheat rejection, capture/win propagation + agreement, conserved counts.");
+  console.log("nettest.mjs PASSED — emulator+authoritative server+2 net clients: state sync, cheat rejection, capture/win propagation + agreement, conserved counts, RAIL-RIDER lift crosses the wire (resolved rail id + arc-length, null control).");
 };
 run();

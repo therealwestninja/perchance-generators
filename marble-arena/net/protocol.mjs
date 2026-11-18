@@ -51,7 +51,11 @@ export function encodePaddles(paddles) {
 }
 export function encodeMarbleState(snap) {
   const ms = snap.marbles; const n = ms.length;
-  const b = new Uint8Array(2 + 2 + n * (2 + 4 + 4 + 4 + 4 + 1 + 1)); const d = new DataView(b.buffer);
+  // RIDERS block (marbles currently on a rail): [id:u16, railIdx:u16, d:f32] each, so the client can LIFT them onto the raised rail
+  // tube. Appended after the marbles; a leading u16 count (0 = none) keeps it compact (riders are few) and backward/junk-safe to skip.
+  const riders = Array.isArray(snap.riders) ? snap.riders : [];
+  const rn = riders.length;
+  const b = new Uint8Array(2 + 2 + n * (2 + 4 + 4 + 4 + 4 + 1 + 1) + 2 + rn * (2 + 2 + 4)); const d = new DataView(b.buffer);
   d.setUint8(0, BUILD); d.setUint8(1, T.MARBLE_STATE); d.setUint16(2, n);
   let o = 4;
   for (const m of ms) {
@@ -60,6 +64,8 @@ export function encodeMarbleState(snap) {
     d.setFloat32(o, m.vx); o += 4; d.setFloat32(o, m.vy); o += 4;
     d.setUint8(o, m.owner & 0xff); o += 1; d.setUint8(o, m.state & 0xff); o += 1;
   }
+  d.setUint16(o, rn); o += 2;
+  for (const r of riders) { d.setUint16(o, (r.id | 0) & 0xffff); o += 2; d.setUint16(o, (r.railIdx | 0) & 0xffff); o += 2; d.setFloat32(o, +r.d || 0); o += 4; }
   return b;
 }
 export function encodeCapture(id, from, to) {
@@ -95,7 +101,10 @@ export function decodeFrame(buf) {
       case T.MARBLE_STATE: {
         const n = d.getUint16(2); const marbles = []; let o = 4;
         for (let i = 0; i < n; i++) { marbles.push({ id: d.getUint16(o), x: d.getFloat32(o + 2), y: d.getFloat32(o + 6), vx: d.getFloat32(o + 10), vy: d.getFloat32(o + 14), owner: d.getUint8(o + 18), state: d.getUint8(o + 19) }); o += 20; }
-        return { type: "marble_state", marbles };
+        // RIDERS block (optional, junk-safe): read only if the bytes are there, so a short/legacy frame just yields no riders.
+        const riders = [];
+        if (o + 2 <= u.length) { const rn = d.getUint16(o); o += 2; for (let i = 0; i < rn && o + 8 <= u.length; i++) { riders.push({ id: d.getUint16(o), railIdx: d.getUint16(o + 2), d: d.getFloat32(o + 4) }); o += 8; } }
+        return { type: "marble_state", marbles, riders };
       }
       case T.CAPTURE: return { type: "capture", id: d.getUint16(2), from: d.getUint8(4), to: d.getUint8(5) };
       case T.COUNTS: { const n = d.getUint8(2); const counts = []; let o = 3; for (let i = 0; i < n; i++) { const s = d.getUint8(o); counts[s] = d.getUint16(o + 1); o += 3; } return { type: "counts", counts }; }
@@ -120,6 +129,13 @@ if (typeof process !== "undefined" && process.argv?.[1]?.replace(/\\/g, "/").end
   ok(dec.type === "marble_state" && dec.marbles.length === 2, "MARBLE_STATE count");
   ok(dec.marbles[0].id === 1 && near(dec.marbles[0].x, 1.5) && near(dec.marbles[0].y, -2.25) && dec.marbles[0].state === 1 && dec.marbles[0].owner === 0, "marble 0 fields");
   ok(dec.marbles[1].id === 65535 && dec.marbles[1].owner === 7 && dec.marbles[1].state === 2, "marble 1 (max id/owner)");
+  ok(Array.isArray(dec.riders) && dec.riders.length === 0, "no-riders state → empty riders array");
+  // RIDERS block round-trips (id, rail index, arc-length d) — the rail-tube lift data
+  const rsnap = { marbles: snap.marbles, riders: [ { id: 1, railIdx: 0, d: 4.5 }, { id: 65535, railIdx: 3, d: 11.75 } ] };
+  const rdec = decodeFrame(encodeMarbleState(rsnap));
+  ok(rdec.marbles.length === 2 && rdec.riders.length === 2, "★ riders: marbles + riders both decode");
+  ok(rdec.riders[0].id === 1 && rdec.riders[0].railIdx === 0 && near(rdec.riders[0].d, 4.5), "★ rider 0 (id/railIdx/d) round-trips");
+  ok(rdec.riders[1].id === 65535 && rdec.riders[1].railIdx === 3 && near(rdec.riders[1].d, 11.75), "★ rider 1 round-trips");
   // CAPTURE / COUNTS / MATCH_OVER
   const cap = decodeFrame(encodeCapture(42, 0, 3)); ok(cap.type === "capture" && cap.id === 42 && cap.from === 0 && cap.to === 3, "CAPTURE round-trips");
   const cnt = decodeFrame(encodeCounts([7, 3, 0, 9])); ok(cnt.type === "counts" && cnt.counts[0] === 7 && cnt.counts[2] === 0 && cnt.counts[3] === 9, "COUNTS round-trips");
