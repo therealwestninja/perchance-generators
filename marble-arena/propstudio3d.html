@@ -73,6 +73,11 @@
     <div id="insp" class="meta">select a prop to edit…</div>
     <div class="row"><button id="del">delete selected</button></div>
 
+    <h3>Lights <label class="tg" style="display:inline-flex;margin:0;font-size:10px"><input type="checkbox" id="lgizmo" checked> gizmos</label></h3>
+    <div id="lightCtl" class="meta">tune the rig; PLAY shows it on the real table</div>
+    <div class="readout" id="lightExport" style="max-height:90px">default lights (no override)</div>
+    <div class="row"><button id="lcopy">copy cfg.lighting</button><button id="lreset">reset lights</button></div>
+
     <h3>Export <span class="meta" id="count"></span></h3>
     <div class="readout" id="readout">place props…</div>
     <div class="row"><button id="copy">copy array</button></div>
@@ -89,6 +94,8 @@ import { headToHead, headToHeadObstacles } from './engine/presets.mjs';
 import { makeObstacles } from './engine/procgen.mjs';
 import { makeClient } from './src/client.mjs';
 import { PROP_TYPES, PROP_ORDER, makeProp, validate, expandSymmetry, exportObstacles } from './tools/propmodel.mjs';
+import { resolveRig, defaultRig } from './engine/lighting.mjs';
+import { LIGHT_CONTROLS, getPath, setPath, spotGizmos, exportLighting } from './tools/lightmodel.mjs';
 
 const DOME_H = 1.1;                                   // matches render.mjs (visual dome height)
 const $ = (id) => document.getElementById(id);
@@ -98,6 +105,7 @@ const canvas = $('gl3d');
 let arena, cfg, R, N, symMode = 'mirror', hAt;
 let props = [], sel = -1, armed = null;
 let renderer, scene, camera, controls, floorMesh, propGroup, ghostGroup, raf = 0;
+let lightOver = {}, rig = null, baseRig = null, editAmbient, editKey, lightGizmoGroup;
 let dragging = null;                                  // { i } while moving a prop
 let playClient = null;
 const LS = 'marble-propstudio3d-v1';
@@ -107,6 +115,7 @@ function setArena(modeKey) {
   if (modeKey === 'pinball') cfg = headToHead();
   else cfg = makeConfig({ N: { ffa4: 4, ffa6: 6, ffa8: 8 }[modeKey], radius: 10, paddle: true });
   arena = buildArena(cfg); R = arena.radius; N = arena.N; hAt = (r) => domeHeight(arena, r) * DOME_H;
+  baseRig = defaultRig({ R, neon: true }); rig = resolveRig({ lighting: lightOver }, { R, neon: true });
   $('symMode').parentElement.style.display = N === 2 ? '' : 'none';
 }
 // three-space position of a sim point on the floor: (simX, floorHeight, simY)
@@ -121,9 +130,10 @@ function buildScene() {
   scene = new THREE.Scene(); scene.background = new THREE.Color(0x05070e);
   camera = new THREE.PerspectiveCamera(46, 1, 0.1, 400);
   controls = new OrbitControls(camera, canvas); controls.enableDamping = true; controls.dampingFactor = 0.08;
-  scene.add(new THREE.AmbientLight(0x8095c0, 0.8));
-  const key = new THREE.DirectionalLight(0xffffff, 0.8); key.position.set(R * 0.6, R * 2, R * 0.8); scene.add(key);
-  rebuildStatic(); rebuildProps(); resetView();
+  editAmbient = new THREE.AmbientLight(0x8095c0, 0.8); scene.add(editAmbient);
+  editKey = new THREE.DirectionalLight(0xffffff, 0.8); editKey.position.set(R * 0.6, R * 2, R * 0.8); scene.add(editKey);
+  lightGizmoGroup = new THREE.Group(); scene.add(lightGizmoGroup);
+  rebuildStatic(); rebuildProps(); buildLightControls(); applyLights(); resetView();
   window.addEventListener('resize', onResize); onResize();
   if (!raf) animate();
 }
@@ -229,6 +239,37 @@ function updatePanel(flags) {
 }
 function buildPalette() { const host = $('palette'); host.textContent = ''; for (const t of PROP_ORDER) { const def = PROP_TYPES[t]; const b = document.createElement('button'); b.innerHTML = `<span class="sw" style="background:${def.color}"></span>${def.label}`; b.onclick = () => { armed = armed === t ? null : t; [...host.children].forEach((c) => c.classList.remove('on')); if (armed) b.classList.add('on'); $('armed').textContent = armed ? 'ARMED: ' + def.label + ' — click the table' : ''; }; host.appendChild(b); } }
 
+// ── LIGHTS: schema-driven rig tuning (tools/lightmodel LIGHT_CONTROLS) → live edit-view lights + gizmos + cfg.lighting export ──
+const hex6 = (n) => '#' + (((n | 0) >>> 0) & 0xffffff).toString(16).padStart(6, '0');
+function buildLightControls() {
+  const host = $('lightCtl'); host.innerHTML = '';
+  for (const grp of LIGHT_CONTROLS) {
+    const hd = document.createElement('div'); hd.style.cssText = 'margin:7px 0 2px;color:var(--accent);font-size:10px;text-transform:uppercase;letter-spacing:.06em'; hd.textContent = grp.label; host.appendChild(hd);
+    for (const p of grp.params) {
+      const row = document.createElement('div'); row.className = 'f'; const val = getPath(rig, p.path);
+      if (p.kind === 'color') { row.innerHTML = `<span class="l">${p.label}</span>`; const inp = document.createElement('input'); inp.type = 'color'; inp.value = hex6(val); inp.style.cssText = 'width:38px;height:20px;padding:0;border:1px solid var(--line);background:none;cursor:pointer'; inp.oninput = () => setLight(p.path, parseInt(inp.value.slice(1), 16)); row.appendChild(inp); }
+      else { row.innerHTML = `<span class="l">${p.label}</span>`; const inp = document.createElement('input'); inp.type = 'range'; inp.min = p.min; inp.max = p.max; inp.step = p.step; inp.value = val; const dp = p.step < 0.01 ? 4 : 2; const v = document.createElement('span'); v.className = 'v'; v.textContent = (+val).toFixed(dp); inp.oninput = () => { setLight(p.path, +inp.value); v.textContent = (+inp.value).toFixed(dp); }; row.appendChild(inp); row.appendChild(v); }
+      host.appendChild(row);
+    }
+  }
+  refreshLightExport();
+}
+function setLight(path, value) { rig = setPath(rig, path, value); lightOver = exportLighting(rig, baseRig).partial; applyLights(); refreshLightExport(); save(); }
+function refreshLightExport() { const ex = exportLighting(rig, baseRig); $('lightExport').textContent = (ex.partial && Object.keys(ex.partial).length) ? ('lighting: ' + ex.text) : 'default lights (no override)'; }
+function applyLights() {
+  if (!editAmbient || !rig) return;
+  editAmbient.color.setHex(rig.ambient.color); editAmbient.intensity = Math.max(0.15, rig.ambient.intensity);   // floor so the edit view never goes pitch-black
+  editKey.color.setHex(rig.key.color); editKey.intensity = Math.max(0.3, rig.key.intensity); editKey.position.set(rig.key.pos[0], rig.key.pos[1], rig.key.pos[2]);
+  clearGroup(lightGizmoGroup);
+  if (!$('lgizmo').checked) return;
+  for (const gz of spotGizmos(rig, { R, hAt })) {                                   // overhead spots: a colored bulb + an aim line to its floor pool
+    const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.32, 10, 8), new THREE.MeshBasicMaterial({ color: gz.color })); bulb.position.set(gz.pos[0], gz.pos[1], gz.pos[2]); lightGizmoGroup.add(bulb);
+    const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(gz.pos[0], gz.pos[1], gz.pos[2]), new THREE.Vector3(gz.target[0], gz.target[1], gz.target[2])]), new THREE.LineBasicMaterial({ color: gz.color, transparent: true, opacity: 0.45 })); lightGizmoGroup.add(line);
+    const pool = new THREE.Mesh(new THREE.RingGeometry(R * 0.08, R * 0.1, 20), new THREE.MeshBasicMaterial({ color: gz.color, transparent: true, opacity: 0.4, side: THREE.DoubleSide })); pool.rotation.x = -Math.PI / 2; pool.position.set(gz.target[0], gz.target[1] + 0.05, gz.target[2]); lightGizmoGroup.add(pool);
+  }
+  for (const k of ['key', 'rim']) { const L = rig[k]; const s = new THREE.Mesh(new THREE.SphereGeometry(0.45, 10, 8), new THREE.MeshBasicMaterial({ color: k === 'key' ? 0xffffff : 0x88aaff, wireframe: true })); s.position.set(L.pos[0], L.pos[1], L.pos[2]); lightGizmoGroup.add(s); }
+}
+
 // ── camera + loop ──
 function resetView() { const d = N === 2 ? R * 2.7 : R * (2.1 + N * 0.1), hgt = N === 2 ? R * 2.0 : R * (1.5 + N * 0.1); camera.position.set(0, hgt, d); controls.target.set(0, 0, 0); controls.update(); }
 function onResize() { const r = $('view').getBoundingClientRect(); renderer.setSize(r.width, r.height, false); camera.aspect = r.width / r.height; camera.updateProjectionMatrix(); if (playClient && playClient.render && playClient.render.resize) playClient.render.resize(); }
@@ -237,14 +278,14 @@ function animate() { raf = requestAnimationFrame(animate); if (!playClient) { co
 // ── PLAY: launch the real renderer with the current layout so you can test it ──
 function togglePlay() {
   if (playClient) { playClient.destroy(); playClient = null; $('glplay').style.display = 'none'; $('gl3d').style.display = 'block'; $('play').textContent = '▶ PLAY layout'; $('play').classList.remove('on'); return; }
-  const playCfg = Object.assign({}, cfg, { obstacles: fullSet() });
+  const playCfg = Object.assign({}, cfg, { obstacles: fullSet(), lighting: exportLighting(rig, baseRig).partial });
   $('gl3d').style.display = 'none'; $('glplay').style.display = 'block';
   playClient = makeClient(THREE, { canvas: $('glplay'), hudMount: document.createElement('div'), cfg: playCfg, seat: 0, vsBots: true, difficulty: 'normal', governed: true, seed: (Date.now() & 0xffff), theme: 'neon' });
   playClient.start(); $('play').textContent = '■ STOP (back to edit)'; $('play').classList.add('on');
 }
 
 // ── persistence + seed ──
-function save() { try { localStorage.setItem(LS, JSON.stringify({ modeKey: $('mode').value, symOn: symmetryOn(), symMode, props })); } catch (_e) {} }
+function save() { try { localStorage.setItem(LS, JSON.stringify({ modeKey: $('mode').value, symOn: symmetryOn(), symMode, props, lightOver })); } catch (_e) {} }
 function seed() {
   if ($('mode').value === 'pinball') { const mode = cfg.symmetry === 'mirror' ? 'mirror' : 'flip'; symMode = mode === 'flip' ? 'flip' : 'mirror'; $('symMode').value = symMode; const full = headToHeadObstacles(R, mode); props = symmetryOn() ? full.filter(inFundamental) : full; }
   else { const full = makeObstacles(cfg, { seed: 7 }); props = symmetryOn() ? full.filter(inFundamental) : full; }
@@ -252,7 +293,7 @@ function seed() {
 }
 
 // ── controls ──
-$('mode').onchange = () => { if (playClient) togglePlay(); setArena($('mode').value); props = []; sel = -1; rebuildStatic(); rebuildProps(); resetView(); save(); };
+$('mode').onchange = () => { if (playClient) togglePlay(); setArena($('mode').value); props = []; sel = -1; rebuildStatic(); rebuildProps(); buildLightControls(); applyLights(); resetView(); save(); };
 $('seed').onclick = seed;
 $('reset').onclick = resetView;
 $('clear').onclick = () => { props = []; sel = -1; save(); rebuildProps(); };
@@ -261,11 +302,14 @@ $('symMode').onchange = () => { symMode = $('symMode').value; rebuildProps(); sa
 $('del').onclick = del;
 $('play').onclick = togglePlay;
 $('copy').onclick = async () => { try { await navigator.clipboard.writeText(exportObstacles(fullSet()).text); $('copy').textContent = 'copied ✓'; setTimeout(() => $('copy').textContent = 'copy array', 1200); } catch (_e) {} };
+$('lgizmo').onchange = applyLights;
+$('lcopy').onclick = async () => { try { await navigator.clipboard.writeText(exportLighting(rig, baseRig).text); $('lcopy').textContent = 'copied ✓'; setTimeout(() => $('lcopy').textContent = 'copy cfg.lighting', 1200); } catch (_e) {} };
+$('lreset').onclick = () => { lightOver = {}; rig = resolveRig({ lighting: {} }, { R, neon: true }); buildLightControls(); applyLights(); save(); };
 
 // ── boot ──
 (function boot() {
   let saved = null; try { saved = JSON.parse(localStorage.getItem(LS) || 'null'); } catch (_e) {}
-  const modeKey = (saved && saved.modeKey) || 'pinball'; $('mode').value = modeKey; setArena(modeKey);
+  const modeKey = (saved && saved.modeKey) || 'pinball'; if (saved && saved.lightOver && typeof saved.lightOver === 'object') lightOver = saved.lightOver; $('mode').value = modeKey; setArena(modeKey);
   if (saved) { $('symOn').checked = !!saved.symOn; symMode = saved.symMode || 'mirror'; $('symMode').value = symMode; props = Array.isArray(saved.props) ? saved.props : []; }
   buildPalette(); buildScene();
 })();
@@ -276,6 +320,7 @@ window.__propstudio3d = {
   list: () => props.slice(), full: () => fullSet(), flags: () => validate(fullSet(), arena),
   add: (type, x, y) => { place(type, x, y); return props.length - 1; }, move: (i, x, y) => { moveTo(i, x, y); save(); }, remove: (i) => { sel = i; del(); },
   seed, play: togglePlay, exportText: () => exportObstacles(fullSet()).text,
+  light: (path, v) => { setLight(path, v); }, lightExport: () => exportLighting(rig, baseRig).partial, lightReset: () => $('lreset').onclick(),
   camera: () => ({ pos: camera.position.toArray().map((v) => +v.toFixed(2)) }),
 };
 </script>

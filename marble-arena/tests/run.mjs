@@ -28,6 +28,7 @@ const SUITES = [
   "engine/fruitinterior.mjs",
   "engine/copperwear.mjs",
   "engine/walldents.mjs",
+  "engine/lighting.mjs",
   "engine/ribbon.mjs",
   "engine/botgovernor.mjs",
   "engine/matchpacer.mjs",
@@ -59,6 +60,7 @@ const SUITES = [
   "net/netsecurity.mjs",
   "tools/bradley.mjs",
   "tools/propmodel.mjs",
+  "tools/lightmodel.mjs",
   "tests/health.mjs",
 ];
 

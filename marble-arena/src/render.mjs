@@ -7,6 +7,7 @@
 // rotate so the local seat's goal faces the camera (bottom of screen) — the sim is seat-agnostic (SPEC §3).
 
 import { domeHeight } from "../engine/geometry.mjs";
+import { resolveRig } from "../engine/lighting.mjs";   // the LIGHT RIG: all lighting constants, overridable via cfg.lighting (default = byte-identical)
 import { SEAT_COLORS } from "../engine/config.mjs";
 import { makeJuice3d } from "../vendor/juice3d.mjs";
 import { makeBallField } from "./ballbillboard.mjs";
@@ -49,10 +50,13 @@ export function makeRenderer(THREE, opts) {
   // neon props, optional bloom + a win firework) — mined from The Wonderful End of the World's "videogame" skycube (black field,
   // thin blue grid). Default (undefined) keeps the original dark-navy lit look, so diag/headless/other callers are unchanged.
   const neon = o.theme === "neon";
-  const GRID = 0x3a6cff;                                    // the neon grid blue
-  const BG = neon ? 0x000000 : 0x0a0e18;
-  const emMul = neon ? 2.1 : 1;                             // emissive boost so props glow on black (and feed bloom)
-  const NEON_PAL = [0x3a6cff, 0xff3ea5, 0xb14cff, 0xff8a2b, 0x8bff3a];   // the arcade palette: blue · pink · purple · orange · lime
+  // LIGHT RIG: every lighting constant, resolved from cfg.lighting over the defaults. With no override the rig reproduces these
+  // exact values → byte-identical render; the 3D editor (propstudio3d) can override any of them. See engine/lighting.mjs.
+  const RIG = resolveRig(cfg, { R, neon });
+  const GRID = RIG.grid;                                    // the neon grid blue
+  const BG = RIG.bg;
+  const emMul = RIG.emMul;                                  // emissive boost so props glow on black (and feed bloom)
+  const NEON_PAL = RIG.neonPalette;                         // the arcade palette: blue · pink · purple · orange · lime
   const trimSegs = [];                                     // neon wall-trim edges {a,b,yt,yb,color} — fed to the running-lights chase
 
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: !minFx, alpha: false });
@@ -60,7 +64,7 @@ export function makeRenderer(THREE, opts) {
   renderer.shadowMap.enabled = false;
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(BG);
-  if (THREE.Fog) scene.fog = new THREE.Fog(BG, R * (neon ? 3.0 : 2.4), R * (neon ? 6.8 : 5.2));
+  if (THREE.Fog) scene.fog = new THREE.Fog(BG, RIG.fog.near, RIG.fog.far);
 
   // camera — gentle perspective, tilted 3/4 top-down, auto-framed to the arena
   const camera = new THREE.PerspectiveCamera(46, 1, 0.1, 400);
@@ -78,9 +82,9 @@ export function makeRenderer(THREE, opts) {
   root.rotation.y = -(Math.PI / 2 - myAngle);   // bring the seat's outward direction to world −Z (screen bottom/front)
 
   // lights
-  scene.add(new THREE.AmbientLight(neon ? 0x1a2744 : 0x6677aa, neon ? 0.45 : 0.7));
-  const key = new THREE.DirectionalLight(0xffffff, neon ? 0.55 : 0.95); key.position.set(R * 0.6, R * 2.0, R * 0.8); scene.add(key);
-  const rim = new THREE.DirectionalLight(0x88aaff, neon ? 0.3 : 0.4); rim.position.set(-R, R, -R); scene.add(rim);
+  scene.add(new THREE.AmbientLight(RIG.ambient.color, RIG.ambient.intensity));
+  const key = new THREE.DirectionalLight(RIG.key.color, RIG.key.intensity); key.position.set(RIG.key.pos[0], RIG.key.pos[1], RIG.key.pos[2]); scene.add(key);
+  const rim = new THREE.DirectionalLight(RIG.rim.color, RIG.rim.intensity); rim.position.set(RIG.rim.pos[0], RIG.rim.pos[1], RIG.rim.pos[2]); scene.add(rim);
 
   // ── MATERIAL REALISM (opt-in): a baked copper patina-WEAR play-face texture (copperwear) + copper/plastic wall materials; the env
   //    reflections for the metals are captured after the scene is built (below). `wantMat` gates the env capture cost. ──
@@ -140,7 +144,7 @@ export function makeRenderer(THREE, opts) {
 
   // ── RUNNING LIGHTS (neon): bright additive dots that CHASE along the wall-trim edges (top + bottom), per segment, looping — the
   // animated marquee/trim of an arcade cabinet. A single Points cloud; positions re-lerped each frame from trimSegs. ──
-  const R_PER = 2; let runT = 0, runners = null, runPos = null;
+  const R_PER = RIG.trim.perSeg; let runT = 0, runners = null, runPos = null;
   function buildRunners() {
     const total = trimSegs.length * 2 * R_PER; if (!total) return;
     runPos = new Float32Array(total * 3); const runCol = new Float32Array(total * 3);
@@ -149,12 +153,12 @@ export function makeRenderer(THREE, opts) {
     const g = new THREE.BufferGeometry();
     g.setAttribute("position", new THREE.BufferAttribute(runPos, 3));
     g.setAttribute("color", new THREE.BufferAttribute(runCol, 3));
-    runners = new THREE.Points(g, new THREE.PointsMaterial({ size: 0.42, sizeAttenuation: true, vertexColors: true, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false }));
+    runners = new THREE.Points(g, new THREE.PointsMaterial({ size: RIG.trim.size, sizeAttenuation: true, vertexColors: true, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false }));
     runners.frustumCulled = false; root.add(runners);
   }
   function updateRunners(dtMs) {
     if (!runners) return;
-    runT = (runT + dtMs * 0.0011) % 1;   // chase phase
+    runT = (runT + dtMs * RIG.trim.chaseSpeed) % 1;   // chase phase
     let k = 0;
     for (const s of trimSegs) for (let e = 0; e < 2; e++) { const y = e === 0 ? s.yt : s.yb;
       for (let r = 0; r < R_PER; r++) { const f = (runT + r / R_PER) % 1;
@@ -166,15 +170,15 @@ export function makeRenderer(THREE, opts) {
   // ── overhead NARROW SPOTLIGHTS (neon): a ring of colored beams from above, each a real SpotLight (a colored pool on the dark
   // floor) + a faint additive cone for the visible shaft. Blue/pink/purple/orange/lime — the dim-room arcade ceiling. ──
   function buildSpots() {
-    const n = 4, topY = R * 2.6, floorY = hAt(0), hgt = topY - floorY, ang = 0.085;
+    const S = RIG.spots, n = S.count, topY = R * S.topYFrac, floorY = hAt(0), hgt = topY - floorY, ang = S.angle;
     const rBase = Math.tan(ang) * hgt;
     for (let i = 0; i < n; i++) {
-      const a = (i / n) * Math.PI * 2 + 0.5, col = NEON_PAL[i % NEON_PAL.length];
-      const cx = Math.cos(a) * R * 0.66, cz = Math.sin(a) * R * 0.66;
-      const sp = new THREE.SpotLight(col, 0.45, R * 4.5, ang, 0.8, 1.6);   // a gentle colored pool, kept dim so bloom doesn't flood it
+      const a = (i / n) * Math.PI * 2 + S.angleOffset, col = NEON_PAL[i % NEON_PAL.length];
+      const cx = Math.cos(a) * R * S.ringFrac, cz = Math.sin(a) * R * S.ringFrac;
+      const sp = new THREE.SpotLight(col, S.intensity, R * S.distFrac, ang, S.penumbra, S.decay);   // a gentle colored pool, kept dim so bloom doesn't flood it
       sp.position.set(cx, topY, cz); sp.target.position.set(cx, floorY, cz); root.add(sp.target); root.add(sp);
       const cone = new THREE.Mesh(new THREE.ConeGeometry(rBase, hgt, 16, 1, true),
-        new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.012, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide }));
+        new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: S.coneOpacity, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide }));
       cone.position.set(cx, (topY + floorY) / 2, cz); root.add(cone);   // ConeGeometry apex is +Y (at the light), base −Y (on the floor) → a faint downward shaft
     }
   }
@@ -659,7 +663,7 @@ export function makeRenderer(THREE, opts) {
       const { EffectComposer, RenderPass, UnrealBloomPass } = o.postfx;
       composer = new EffectComposer(renderer);
       composer.addPass(new RenderPass(scene, camera));
-      composer.addPass(new UnrealBloomPass(new THREE.Vector2(1, 1), 1.05, 0.6, 0.62));   // strength, radius, threshold — bloom the bright neon vividly, keep black black
+      composer.addPass(new UnrealBloomPass(new THREE.Vector2(1, 1), RIG.bloom.strength, RIG.bloom.radius, RIG.bloom.threshold));   // strength, radius, threshold — bloom the bright neon vividly, keep black black
     } catch (_e) { composer = null; }   // fail-open: any addon hiccup → plain render
   }
 
