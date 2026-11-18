@@ -1,0 +1,191 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Marble Arena — Rail Studio</title>
+<style>
+  :root { --bg:#05070e; --panel:#0e1526; --ink:#dfe7f5; --dim:#8da0c0; --line:#1d2740; --accent:#4fc3f7; }
+  * { box-sizing:border-box; }
+  html,body { margin:0; height:100%; background:var(--bg); color:var(--ink); font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif; font-size:13px; overflow:hidden; }
+  #wrap { position:fixed; inset:0; display:flex; }
+  #c { flex:1; display:block; background:#02030a; }
+  #panel { width:290px; background:var(--panel); border-left:1px solid var(--line); padding:12px; overflow:auto; }
+  h1 { font-size:15px; margin:0 0 2px; letter-spacing:.04em; }
+  .sub { color:var(--dim); font-size:11px; margin:0 0 12px; }
+  h3 { font-size:11px; letter-spacing:.08em; text-transform:uppercase; color:var(--dim); margin:14px 0 6px; border-top:1px solid var(--line); padding-top:10px; }
+  label { display:flex; justify-content:space-between; align-items:center; gap:8px; margin:6px 0; }
+  label span.v { color:var(--accent); font-variant-numeric:tabular-nums; min-width:44px; text-align:right; }
+  input[type=range] { flex:1; accent-color:var(--accent); }
+  select, button { background:#152037; color:var(--ink); border:1px solid var(--line); border-radius:7px; padding:6px 9px; font-size:12px; cursor:pointer; width:100%; }
+  button.tog { width:auto; flex:1; }
+  button.on { background:#1f6feb; border-color:#1f6feb; }
+  .row { display:flex; gap:6px; margin:6px 0; }
+  .readout { font-variant-numeric:tabular-nums; color:var(--dim); font-size:11px; line-height:1.6; margin-top:8px; }
+  .readout b { color:var(--ink); }
+  .legend { color:var(--dim); font-size:11px; margin-top:6px; line-height:1.5; }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <canvas id="c"></canvas>
+  <div id="panel">
+    <h1>Rail Studio</h1>
+    <p class="sub">Author &amp; test rail types outside the game — marbles ride live; neon/steel preview; clean shots.</p>
+
+    <h3>Rail type</h3>
+    <select id="type">
+      <option value="rescue">Rescue — bowed to center</option>
+      <option value="straight">Straight feed lane</option>
+      <option value="scurve">S-curve (habitrail)</option>
+      <option value="zigzag">Zig-zag</option>
+      <option value="funnel">Funnel (converging pair)</option>
+      <option value="launcher">Launcher (ramp kick)</option>
+      <option value="break">Break (gap — marble flies)</option>
+      <option value="arena">Arena rescue set (per seat)</option>
+    </select>
+
+    <h3>Shape</h3>
+    <label>bow <input id="bow" type="range" min="-1.2" max="1.2" step="0.05" value="0.4"><span class="v" id="bowv">0.40</span></label>
+    <label>width <input id="width" type="range" min="0.4" max="4" step="0.1" value="1.4"><span class="v" id="widthv">1.4</span></label>
+    <label>samples <input id="samples" type="range" min="2" max="48" step="1" value="16"><span class="v" id="samplesv">16</span></label>
+
+    <h3>Marble</h3>
+    <label>speed <input id="speed" type="range" min="4" max="60" step="1" value="22"><span class="v" id="speedv">22</span></label>
+    <label>exit speed <input id="exit" type="range" min="0" max="60" step="1" value="18"><span class="v" id="exitv">18</span></label>
+    <div class="row"><button id="spawn" class="tog">⟳ Ride</button><button id="loop" class="tog on">Loop</button></div>
+
+    <h3>Preview</h3>
+    <div class="row">
+      <button id="lNeon" class="tog on">Neon</button>
+      <button id="lZone" class="tog">Capture zone</button>
+      <button id="lTrail" class="tog on">Trail</button>
+    </div>
+    <div class="row"><button id="lTop" class="tog">Top-down</button><button id="lSpin" class="tog">Auto-spin</button></div>
+
+    <div class="readout" id="readout"></div>
+    <div class="legend">Drag the canvas to orbit · scroll to zoom. The marble rides the rail by arc-length (engine/rails.mjs rideAdvance); the wireform is engine/railrender.mjs; specs come from engine/railgen.mjs or inline authoring. Impossible-for-pinball types (funnel / launcher / break) are prototyped here before wiring into the sim.</div>
+  </div>
+</div>
+
+<script type="module">
+import * as THREE from 'https://esm.sh/three@0.180.0';
+import { makeRail, rideAdvance } from './engine/rails.mjs';
+import { rescueRail, railsForArena } from './engine/railgen.mjs';
+import { makeRailRender } from './src/railrender.mjs';
+
+const $ = (id) => document.getElementById(id);
+const canvas = $('c');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias:true });
+renderer.setPixelRatio(Math.min(2, devicePixelRatio||1));
+const scene = new THREE.Scene(); scene.background = new THREE.Color(0x02030a);
+const camera = new THREE.PerspectiveCamera(46, 1, 0.1, 400);
+scene.add(new THREE.AmbientLight(0x2a3a5e, 0.7));
+const key = new THREE.DirectionalLight(0xffffff, 0.8); key.position.set(10, 24, 12); scene.add(key);
+
+// ── neon grid floor (square, additive) ──
+(() => {
+  const far = 28, step = 2, pos = [];
+  for (let v=-far; v<=far+1e-6; v+=step) { pos.push(-far,0,v, far,0,v, v,0,-far, v,0,far); }
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos,3));
+  scene.add(new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color:0x3a6cff, transparent:true, opacity:0.4, blending:THREE.AdditiveBlending, depthWrite:false })));
+})();
+
+const floorHeightAt = () => 0;              // flat studio floor
+const LIFT = 0.35;
+let railObj = null, railFx = null, zoneFx = null;
+
+// ── inline authoring for shapes not in railgen (the studio prototypes new types) ──
+function flat(path, kind, speed, exitSpeed, width) { return { id:'studio', path, width, speed, exitSpeed, kind: kind||'feed' }; }
+function sampleBezier(p0,c1,c2,p3,n){ const out=[]; for(let i=0;i<=n;i++){ const t=i/n,u=1-t,a=u*u*u,b=3*u*u*t,c=3*u*t*t,e=t*t*t; out.push({x:a*p0.x+b*c1.x+c*c2.x+e*p3.x, y:a*p0.y+b*c1.y+c*c2.y+e*p3.y}); } return out; }
+
+function buildSpec() {
+  const bow = +$('bow').value, width = +$('width').value, samples = +$('samples').value|0, speed = +$('speed').value, exitSpeed = +$('exit').value;
+  const t = $('type').value;
+  if (t === 'rescue')   return [ rescueRail({ from:{x:9,y:-7}, to:{x:0,y:0}, bow, width, speed, exitSpeed, samples }) ];
+  if (t === 'straight') return [ flat([{x:-9,y:-4},{x:9,y:4}], 'feed', speed, exitSpeed, width) ];
+  if (t === 'scurve')   return [ flat(sampleBezier({x:-9,y:-5},{x:-2,y:-5+bow*18},{x:2,y:5-bow*18},{x:9,y:5}, samples), 'feed', speed, exitSpeed, width) ];
+  if (t === 'zigzag')   { const p=[]; for(let i=0;i<=6;i++){ p.push({x:-9+i*3, y:(i%2?1:-1)*bow*6}); } return [ flat(p,'feed',speed,exitSpeed,width) ]; }
+  if (t === 'funnel')   { // two converging rails → a drop point (a capture cone, impossible on a real table)
+      const L = rescueRail({ from:{x:-9,y:-7}, to:{x:0,y:0}, bow:-Math.abs(bow), width, speed, exitSpeed, samples, id:'funL' });
+      const R = rescueRail({ from:{x:9,y:-7},  to:{x:0,y:0}, bow: Math.abs(bow), width, speed, exitSpeed, samples, id:'funR' });
+      return [L, R]; }
+  if (t === 'launcher') { // a short up-ramp that flings the marble out fast
+      return [ flat([{x:0,y:8},{x:0,y:2},{x:0,y:-6}], 'feed', speed, Math.max(exitSpeed, 40), width) ]; }
+  if (t === 'break')    { // a rail with a GAP — two segments; the marble flies the gap (prototype: two rails)
+      return [ flat([{x:-9,y:-4},{x:-2,y:-1}],'feed',speed,exitSpeed,width), flat([{x:2,y:1},{x:9,y:4}],'feed',speed,exitSpeed,width) ]; }
+  if (t === 'arena')    return railsForArena({ N:4, radius:11, seats:[
+      {index:0,goalCenter:{x:0,y:-11},edge:{goal:{center:{x:0,y:-11},dir:{x:1,y:0}}}},
+      {index:1,goalCenter:{x:11,y:0}, edge:{goal:{center:{x:11,y:0}, dir:{x:0,y:1}}}},
+      {index:2,goalCenter:{x:0,y:11}, edge:{goal:{center:{x:0,y:11}, dir:{x:-1,y:0}}}},
+      {index:3,goalCenter:{x:-11,y:0},edge:{goal:{center:{x:-11,y:0},dir:{x:0,y:-1}}}} ] }, { seed:7, width, speed, exitSpeed, bow });
+  return [];
+}
+
+let specs = [], rails = [];
+function rebuild() {
+  if (railFx) { railFx.dispose(); railFx = null; }
+  if (zoneFx) { scene.remove(zoneFx); zoneFx = null; }
+  specs = buildSpec();
+  rails = specs.map(makeRail).filter(r => r.length > 0);
+  railFx = makeRailRender(scene, THREE, { rails: specs, floorHeightAt, neon: $('lNeon').classList.contains('on'), lift: LIFT });
+  if ($('lZone').classList.contains('on')) drawZones();
+  resetRide();
+}
+function drawZones() {
+  const grp = new THREE.Group();
+  for (const r of rails) for (let d=0; d<=r.length; d+=0.5) { const p=r.sample(d); const nx=-p.dir.y, ny=p.dir.x;
+    for (const s of [-1,1]) { const g=new THREE.SphereGeometry(0.05,4,4); const m=new THREE.Mesh(g, new THREE.MeshBasicMaterial({color:0x2bd4c0,transparent:true,opacity:0.5}));
+      m.position.set(p.x+nx*r.width/2*s, LIFT, p.y+ny*r.width/2*s); grp.add(m); } }
+  scene.add(grp); zoneFx = grp;
+}
+
+// ── test marble + trail ──
+const marbleGeo = new THREE.SphereGeometry(0.42, 20, 14);
+const marbleMat = new THREE.MeshStandardMaterial({ color:0xff8a2b, emissive:0xff8a2b, emissiveIntensity:0.6, metalness:0.3, roughness:0.3 });
+const marble = new THREE.Mesh(marbleGeo, marbleMat); scene.add(marble);
+const TR=24; const trailPos=new Float32Array(TR*3); const trailGeo=new THREE.BufferGeometry(); trailGeo.setAttribute('position', new THREE.BufferAttribute(trailPos,3));
+const trail=new THREE.Line(trailGeo, new THREE.LineBasicMaterial({color:0xff8a2b, transparent:true, opacity:0.7, blending:THREE.AdditiveBlending, depthWrite:false})); scene.add(trail);
+let railIdx=0, d=0, flying=null, hist=[];
+function resetRide(){ railIdx=0; d=0; flying=null; hist=[]; }
+function tickMarble(dt){
+  if (!rails.length) { marble.visible=false; trail.visible=false; return; }
+  marble.visible=true; trail.visible = $('lTrail').classList.contains('on');
+  let px,py;
+  if (flying){ flying.t+=dt; flying.x+=flying.vx*dt; flying.y+=flying.vy*dt; px=flying.x; py=flying.y;
+    if (flying.t>0.7){ railIdx=(railIdx+1)%rails.length; d=0; flying=null; } }
+  else { const r=rails[railIdx]; const rr=rideAdvance(d,r,dt); d=rr.d; px=rr.x; py=rr.y;
+    if (rr.done){ if ($('loop').classList.contains('on')){ flying={ x:rr.x, y:rr.y, vx:rr.dir.x*r.exitSpeed*0.12, vy:rr.dir.y*r.exitSpeed*0.12, t:0 }; } else { d=0; } } }
+  marble.position.set(px, LIFT+0.1, py);
+  hist.unshift([px,LIFT+0.1,py]); if (hist.length>TR) hist.pop();
+  for (let i=0;i<TR;i++){ const h=hist[Math.min(i,hist.length-1)]||[px,LIFT,py]; trailPos[i*3]=h[0]; trailPos[i*3+1]=h[1]; trailPos[i*3+2]=h[2]; }
+  trailGeo.attributes.position.needsUpdate=true;
+}
+
+// ── orbit camera (manual) ──
+let az=0.7, el=0.75, dist=15, drag=false, lx=0, ly=0, spin=false;
+canvas.addEventListener('pointerdown', e=>{ drag=true; lx=e.clientX; ly=e.clientY; });
+addEventListener('pointerup', ()=>drag=false);
+addEventListener('pointermove', e=>{ if(!drag)return; az-=(e.clientX-lx)*0.01; el=Math.max(0.15,Math.min(1.5,el-(e.clientY-ly)*0.008)); lx=e.clientX; ly=e.clientY; });
+canvas.addEventListener('wheel', e=>{ dist=Math.max(8,Math.min(60,dist+e.deltaY*0.03)); e.preventDefault(); }, {passive:false});
+function placeCam(){ if($('lTop').classList.contains('on')){ camera.position.set(0.001,dist,0.001); } else { if(spin) az+=0.004; camera.position.set(Math.sin(az)*Math.cos(el)*dist, Math.sin(el)*dist, Math.cos(az)*Math.cos(el)*dist); } camera.lookAt(0,0,0); }
+
+function resize(){ const w=canvas.clientWidth, h=canvas.clientHeight; renderer.setSize(w,h,false); camera.aspect=w/h; camera.updateProjectionMatrix(); }
+addEventListener('resize', resize);
+
+// ── controls ──
+for (const id of ['bow','width','samples','speed','exit']) $(id).oninput = () => { $(id+'v').textContent = (id==='samples'? (+$(id).value|0) : (+$(id).value).toFixed(id==='width'?1:2)); if(id==='bow'||id==='width'||id==='samples') rebuild(); };
+$('type').onchange = rebuild;
+$('spawn').onclick = resetRide;
+for (const id of ['lNeon','lZone']) $(id).onclick = () => { $(id).classList.toggle('on'); rebuild(); };
+for (const id of ['loop','lTrail','lTop','lSpin']) $(id).onclick = () => { $(id).classList.toggle('on'); if(id==='lSpin') spin=$(id).classList.contains('on'); };
+
+function readout(){ const r=rails[railIdx]; $('readout').innerHTML = `rails <b>${rails.length}</b> · active len <b>${r?r.length.toFixed(2):'—'}</b> · d <b>${d.toFixed(1)}</b> · ${flying?'<b>flying</b>':'riding'} · type <b>${$('type').value}</b>`; }
+
+let last=0;
+function loop(ts){ const dt=Math.min(0.05,(last?ts-last:16)/1000); last=ts; tickMarble(dt); placeCam(); readout(); renderer.render(scene,camera); requestAnimationFrame(loop); }
+resize(); rebuild(); requestAnimationFrame(loop);
+window.__studio = { scene, rails:()=>rails, specs:()=>specs, rebuild };
+</script>
+</body>
+</html>
