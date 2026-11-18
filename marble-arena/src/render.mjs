@@ -16,6 +16,7 @@ import { makeRailRender } from "./railrender.mjs";
 import { buildScutoidTissue } from "../engine/scutoidskin.mjs";
 import { makeScutoidSkin } from "./scutoidrender.mjs";
 import { bakeWearTexture } from "../engine/copperwear.mjs";
+import { makeWallDents } from "../engine/walldents.mjs";
 
 const DOME_H = 1.1;   // visual dome height (world units) — the floor mound; purely cosmetic, sim uses its own k_dome
 
@@ -109,6 +110,13 @@ export function makeRenderer(THREE, opts) {
   buildFloor();
   if (neon) buildGrid();   // the glowing vector-arcade grid draped on the dome
   buildWalls();
+  // PROGRESSIVE WALL DENTS (cfg.wallDent + copper): a low copper PLAY-BAND plane per wall edge whose vertices the ball dents inward over
+  // the match (walldents). Render-only, driven by marble proximity each frame (works local + net). Off by default → no planes, no cost.
+  const wallDentPlanes = [];
+  const DENT_BAND = 1.0;        // world height of the copper PLAY band (the low strip the ball actually strikes) — dents live here
+  const DENT_DEPTH = 0.1;       // world depth of a fully-saturated dent (walldents returns [0,1]; this scales it)
+  let wdClock = 0;              // a cosmetic ms clock for the per-plane hit cooldown
+  if (cfg.wallDent && cfg.wallMaterial === "copper") { try { buildWallDentPlanes(); } catch (_e) {} }
   const pockets = buildGoalPockets();
   if (neon) buildSpots();  // narrow overhead spotlight beams pooling colored light on the floor (arcade ceiling lights)
 
@@ -549,6 +557,75 @@ export function makeRenderer(THREE, opts) {
       }
     }
   }
+
+  // ── PROGRESSIVE WALL DENTS (constants DENT_BAND / DENT_DEPTH / wdClock are declared up by the build call to avoid a TDZ) ──────────
+  // one subdivided copper play-band plane per wall EDGE (not per taper sub-box), sitting just proud of the wall face; its vertices are
+  // pushed inward where the ball strikes. Independent of the box/taper geometry → a handful of planes total, FPS-cheap.
+  function buildWallDentPlanes() {
+    const yB = hAt(R) - 0.05;   // wall bottom (matches wallSeg's base)
+    const copperMat = new THREE.MeshStandardMaterial({ color: new THREE.Color(wearTex ? 0xffffff : 0xb87333), map: wearTex || null, metalness: 1.0, roughness: 0.5, side: THREE.DoubleSide, vertexColors: true });
+    if (copperMat.envMapIntensity != null) copperMat.envMapIntensity = 0.95;
+    for (const e of arena.edges) {
+      const a = e.a, b = e.b;
+      const dx = b.x - a.x, dy = b.y - a.y, len = Math.hypot(dx, dy);
+      if (!(len > 1e-6)) continue;
+      const ax = dx / len, az = dy / len;                 // unit ALONG (sim x→world x, sim y→world z)
+      let ix = -dy / len, iy = dx / len;                  // a perpendicular; flip it to point INWARD (toward the field / origin)
+      if (ix * -((a.x + b.x) / 2) + iy * -((a.y + b.y) / 2) < 0) { ix = -ix; iy = -iy; }
+      const nu = Math.max(4, Math.min(28, Math.round(len * 2.2))), nv = 5, vCount = nu * nv, proud = 0.03;
+      const base = new Float32Array(vCount * 3), pos = new Float32Array(vCount * 3), uv = new Float32Array(vCount * 2);
+      const col = new Float32Array(vCount * 3).fill(1);   // per-vertex tint (white = unworn); darkens with dent depth so wear READS at any angle
+      for (let j = 0; j < nv; j++) { const v = (j / (nv - 1)) * DENT_BAND;
+        for (let i = 0; i < nu; i++) { const u = (i / (nu - 1)) * len, k = j * nu + i;
+          const wx = a.x + ax * u + ix * proud, wy = yB + v, wz = a.y + az * u + iy * proud;
+          base[k * 3] = wx; base[k * 3 + 1] = wy; base[k * 3 + 2] = wz;
+          pos[k * 3] = wx; pos[k * 3 + 1] = wy; pos[k * 3 + 2] = wz;
+          uv[k * 2] = i / (nu - 1); uv[k * 2 + 1] = j / (nv - 1);
+        } }
+      const idx = [];
+      for (let j = 0; j < nv - 1; j++) for (let i = 0; i < nu - 1; i++) { const k = j * nu + i; idx.push(k, k + nu, k + 1, k + 1, k + nu, k + nu + 1); }
+      const geo = new THREE.BufferGeometry();
+      const posAttr = new THREE.BufferAttribute(pos, 3);   // REFERENCE (mutable) — dents re-upload in place
+      geo.setAttribute("position", posAttr);
+      geo.setAttribute("uv", new THREE.BufferAttribute(uv, 2));
+      const colAttr = new THREE.BufferAttribute(col, 3); geo.setAttribute("color", colAttr);
+      geo.setIndex(idx);
+      if (geo.computeVertexNormals) geo.computeVertexNormals();
+      const mesh = new THREE.Mesh(geo, copperMat); mesh.frustumCulled = false; root.add(mesh);
+      wallDentPlanes.push({ a, len, ax, az, ix, iy, nu, nv, base, pos, posAttr, col, colAttr, geo, dents: makeWallDents(nu, nv, { radius: 0.13, maxDepth: 1 }), cool: 0 });
+    }
+  }
+  // each frame: a live marble moving INTO a wall's play band adds a dent at the contact point; any dented plane re-displaces + re-normals.
+  function updateWallDents(snap, dtMs) {
+    if (!wallDentPlanes.length) return;
+    wdClock += (typeof dtMs === "number" && isFinite(dtMs)) ? dtMs : 16.7;
+    const rad = cfg.marbleRadius, vHit = Math.max(0, Math.min(1, rad / DENT_BAND));
+    for (const m of snap.marbles) {
+      if (m.state !== 1) continue;                               // only live, moving balls dent
+      for (const p of wallDentPlanes) {
+        const approach = -((m.vx || 0) * p.ix + (m.vy || 0) * p.iy);   // speed component INTO the wall (toward -inward)
+        if (approach < 3) continue;                              // not driving into this wall → no impact
+        if (wdClock - p.cool < 45) continue;                     // light per-plane cooldown (a resting ball won't pass the approach gate anyway)
+        let t = ((m.x - p.a.x) * p.ax + (m.y - p.a.y) * p.az) / p.len;   // projection along the edge, normalized
+        if (t < -0.02 || t > 1.02) continue;
+        t = t < 0 ? 0 : t > 1 ? 1 : t;
+        const cx = p.a.x + p.ax * p.len * t, cy = p.a.y + p.az * p.len * t;
+        if (Math.hypot(m.x - cx, m.y - cy) > rad + 0.16) continue;   // not actually touching the face
+        if (p.dents.add(t, vHit, Math.max(0.05, Math.min(0.35, approach * 0.02)))) p.cool = wdClock;
+      }
+    }
+    for (const p of wallDentPlanes) {
+      if (!p.dents.dirty) continue;
+      const dp = p.dents.depths, base = p.base, pos = p.pos, col = p.col;
+      for (let k = 0; k < dp.length; k++) {
+        const f = dp[k], d = f * DENT_DEPTH;
+        pos[k * 3] = base[k * 3] - p.ix * d; pos[k * 3 + 2] = base[k * 3 + 2] - p.iy * d;   // push the vertex inward (into the wall)
+        col[k * 3] = 1 - f * 0.55; col[k * 3 + 1] = 1 - f * 0.70; col[k * 3 + 2] = 1 - f * 0.76;   // darken (warm scuff) so a dent reads even head-on
+      }
+      p.posAttr.needsUpdate = true; p.colAttr.needsUpdate = true; if (p.geo.computeVertexNormals) p.geo.computeVertexNormals();
+      p.dents.clearDirty();
+    }
+  }
   function buildGoalPockets() {
     const out = [];
     for (const e of arena.edges) {
@@ -608,6 +685,7 @@ export function makeRenderer(THREE, opts) {
     if (field) field.commit(n);
     else { marbles.count = n; marbles.instanceMatrix.needsUpdate = true; if (marbles.instanceColor) marbles.instanceColor.needsUpdate = true; }
     if (trailLines) updateTrails(snap);   // neon comet tails behind the live marbles
+    updateWallDents(snap, dtMs);          // accrue progressive copper dents where balls strike the walls (no-op when disabled)
 
     // position goalie paddles from the snapshot (tangent offset along each edge, inset inside the goal line)
     if (snap.paddles) {

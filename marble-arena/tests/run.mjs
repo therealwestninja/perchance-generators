@@ -27,6 +27,7 @@ const SUITES = [
   "engine/skinbacking.mjs",
   "engine/fruitinterior.mjs",
   "engine/copperwear.mjs",
+  "engine/walldents.mjs",
   "engine/ribbon.mjs",
   "engine/botgovernor.mjs",
   "engine/matchpacer.mjs",

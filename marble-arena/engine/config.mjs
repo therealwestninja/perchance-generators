@@ -133,6 +133,8 @@ export const DEFAULTS = Object.freeze({
   wallMaterial: null,      // RENDER-ONLY: "copper" = walls get a copper PLAY face (baked patina-WEAR texture) + PLASTIC backs/tips + env reflections. null = the plain lit walls.
   wallSideHeight: null,    // RENDER-ONLY: raise the SIDE (non-goal / closed) walls to this world height, easing back down to the base (1.0) where they
                            // meet a player's goal field so sight-lines over other fields stay open. null = every wall at the base height (byte-identical).
+  wallDent: false,         // RENDER-ONLY: the copper play-face accumulates progressive DENTS where the ball strikes (walldents) — a wall gets more
+                           // battered as the match wears on. Drive is render-side marble proximity (works local + net), no sim coupling. Needs wallMaterial:"copper".
 });
 
 // Build a concrete ArenaConfig by merging overrides onto DEFAULTS. Clamps N to the supported set.
