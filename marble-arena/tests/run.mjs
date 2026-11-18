@@ -57,6 +57,7 @@ const SUITES = [
   "net/emulator.mjs",
   "net/nettest.mjs",
   "net/netsecurity.mjs",
+  "tools/bradley.mjs",
   "tests/health.mjs",
 ];
 

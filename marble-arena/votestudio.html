@@ -1,0 +1,224 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Marble Arena — Vote Studio</title>
+<!--
+  VOTE STUDIO — a blind A/B preference bench for the game's RENDER-ONLY visual variants (the Blender-Bench pattern, pointed at
+  our own material/furniture knobs). Two panes run the SAME seed + SAME sim config, differing ONLY in render-only overrides, so
+  the ball-play is byte-identical and you judge the LOOK alone. Your pairwise picks feed a Bradley–Terry fit (tools/bradley.mjs)
+  → a live ranking → a paste-ready "winning config" you drop into game.html's SKIN.
+
+  SHIP BOUNDARY (the whole point): this page + tools/bradley.mjs are a DEV HARNESS. Neither is in build-perchance.mjs's MODULES,
+  so NOTHING here enters the shipped Perchance bundle. The only thing that crosses into the game is the winning NUMBERS, carried
+  by hand. The game never imports from here. (Deck of Karts bloated by stuffing harnesses into the game — not this one.)
+-->
+<style>
+  :root { --bg:#05070e; --panel:#0e1526; --ink:#dfe7f5; --dim:#8da0c0; --line:#1d2740; --accent:#4fc3f7; --win:#3fb950; --bad:#f85149; }
+  * { box-sizing:border-box; }
+  html,body { margin:0; height:100%; background:var(--bg); color:var(--ink); font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif; font-size:13px; overflow:hidden; }
+  #wrap { position:fixed; inset:0; display:flex; }
+  #stage { flex:1; min-width:0; display:flex; flex-direction:column; }
+  #arena { flex:1; min-height:0; display:flex; gap:2px; background:#000; }
+  .pane { flex:1; min-width:0; position:relative; background:#02030a; overflow:hidden; }
+  .pane canvas { width:100%; height:100%; display:block; }
+  .pane .tag { position:absolute; top:8px; left:8px; z-index:3; font-weight:800; font-size:20px; letter-spacing:.08em; padding:2px 12px; border-radius:8px; background:rgba(5,9,18,.72); border:1px solid var(--line); }
+  .pane.A .tag { color:#9ad1ff; } .pane.B .tag { color:#ffd79a; }
+  .pane .name { position:absolute; top:8px; right:8px; z-index:3; font-size:11px; color:var(--dim); background:rgba(5,9,18,.72); border:1px solid var(--line); border-radius:7px; padding:3px 8px; max-width:55%; text-align:right; }
+  .pane .hud { position:absolute; inset:0; z-index:2; pointer-events:none; }
+  #bar { flex:0 0 auto; background:var(--panel); border-top:1px solid var(--line); padding:10px 12px; display:flex; align-items:center; gap:8px; flex-wrap:wrap; justify-content:center; }
+  #panel { width:290px; flex:0 0 290px; background:var(--panel); border-left:1px solid var(--line); padding:12px; overflow:auto; }
+  h1 { font-size:15px; margin:0 0 2px; letter-spacing:.04em; }
+  .sub { color:var(--dim); font-size:11px; margin:0 0 10px; line-height:1.45; }
+  h3 { font-size:11px; letter-spacing:.08em; text-transform:uppercase; color:var(--dim); margin:14px 0 6px; border-top:1px solid var(--line); padding-top:10px; }
+  button { background:#152037; color:var(--ink); border:1px solid var(--line); border-radius:8px; padding:8px 12px; font-size:13px; font-weight:600; cursor:pointer; }
+  button:hover { border-color:#2d4472; }
+  button:disabled { opacity:.4; cursor:default; }
+  .vote.A { color:#9ad1ff; } .vote.B { color:#ffd79a; }
+  .vote.win { border-color:#2d6a8a; } button.hot { background:#1f6feb; border-color:#1f6feb; color:#fff; }
+  kbd { font:inherit; font-size:10px; opacity:.6; border:1px solid var(--line); border-radius:4px; padding:0 4px; margin-left:5px; }
+  table { width:100%; border-collapse:collapse; font-variant-numeric:tabular-nums; }
+  th,td { text-align:right; padding:3px 4px; border-bottom:1px solid var(--line); }
+  th:first-child, td:first-child { text-align:left; }
+  td.nm { color:var(--ink); } tr.lead td.nm { color:var(--win); font-weight:700; }
+  .rt { color:var(--accent); font-weight:700; }
+  .mut { color:var(--dim); }
+  .readout { margin-top:8px; background:#0a1120; border:1px solid var(--line); border-radius:8px; padding:9px; font-family:ui-monospace,Menlo,Consolas,monospace; font-size:11px; color:#bfe3ff; white-space:pre-wrap; word-break:break-word; }
+  .meta { color:var(--dim); font-size:11px; margin-top:6px; line-height:1.5; }
+  .row { display:flex; gap:6px; margin-top:8px; }
+  .row button { flex:1; font-size:12px; padding:6px; }
+  label.tg { display:flex; align-items:center; gap:7px; margin:7px 0; color:var(--dim); font-size:12px; cursor:pointer; }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <div id="stage">
+    <div id="arena">
+      <div class="pane A" id="paneA"><div class="tag">A</div><div class="name" id="nameA">hidden</div><canvas id="cA"></canvas><div class="hud" id="hudA"></div></div>
+      <div class="pane B" id="paneB"><div class="tag">B</div><div class="name" id="nameB">hidden</div><canvas id="cB"></canvas><div class="hud" id="hudB"></div></div>
+    </div>
+    <div id="bar">
+      <button class="vote A win" id="vA">◀ A WINS<kbd>1</kbd></button>
+      <button class="vote" id="vTie">TIE<kbd>3</kbd></button>
+      <button class="vote" id="vBad">BOTH BAD<kbd>4</kbd></button>
+      <button class="vote B win" id="vB">B WINS ▶<kbd>2</kbd></button>
+      <button id="vSkip">⏭ SKIP<kbd>0</kbd></button>
+      <button class="hot" id="vNext" disabled>NEXT PAIR<kbd>⏎</kbd></button>
+    </div>
+  </div>
+  <div id="panel">
+    <h1>Vote Studio</h1>
+    <p class="sub">Same seed, same play — <b>only the look differs</b>. Pick the better-looking table; names stay hidden until you vote. Picks rank the visual variants by Bradley–Terry.</p>
+
+    <h3>Ranking <span class="mut" id="voteCount"></span></h3>
+    <table id="lb"><thead><tr><th>variant</th><th>elo</th><th>W</th><th>L</th><th>T</th><th>✗</th></tr></thead><tbody id="lbBody"></tbody></table>
+
+    <h3>Winning config → paste into <span class="mut">SKIN</span></h3>
+    <div class="readout" id="readout">vote to populate…</div>
+    <div class="meta" id="note"></div>
+
+    <h3>Options</h3>
+    <label class="tg"><input type="checkbox" id="optBloom"> bloom / post-fx (both panes)</label>
+    <label class="tg"><input type="checkbox" id="optRails"> rails on (affects play — kept equal both sides)</label>
+    <div class="row"><button id="reRoll">↻ new table</button><button id="reset">reset votes</button></div>
+    <div class="meta">Keys: <b>1</b> A · <b>2</b> B · <b>3</b> tie · <b>4</b> both-bad · <b>0</b> skip · <b>⏎</b> next. Pairings &amp; seeds use Math.random — fine here (dev tool, never shipped; the game's determinism gate is untouched).</div>
+  </div>
+</div>
+
+<script type="module">
+import * as THREE from 'https://esm.sh/three@0.180.0';
+import { makeClient } from './src/client.mjs';
+import { makeConfig } from './engine/config.mjs';
+import { headToHead } from './engine/presets.mjs';
+import { rate } from './tools/bradley.mjs';
+
+// ── the slate: RENDER-ONLY visual variants (nothing here touches the sim). "bare" is the NULL baseline — if the plain table ever
+//    out-ranks the dressed ones, the dressing isn't earning its place (the test-the-negative control). ──
+const SLATE = [
+  { id: 'full',         label: 'Copper + foil + dents + tall walls',  cfg: { wallMaterial: 'copper', goalieSkin: true, goalieMaterial: 'foil',  wallDent: true,  wallSideHeight: 2.0 } },
+  { id: 'copper-flat',  label: 'Copper + foil, no dents, base walls',  cfg: { wallMaterial: 'copper', goalieSkin: true, goalieMaterial: 'foil',  wallDent: false, wallSideHeight: null } },
+  { id: 'plastic-foil', label: 'Plain walls + foil goalie',            cfg: { goalieSkin: true, goalieMaterial: 'foil' } },
+  { id: 'copper-tint',  label: 'Copper + owner-tint goalie (no foil)', cfg: { wallMaterial: 'copper', goalieSkin: true, wallDent: true, wallSideHeight: 2.0 } },
+  { id: 'steel-goalie', label: 'Copper + steel goalie',                cfg: { wallMaterial: 'copper', goalieSkin: true, goalieMaterial: 'steel', wallDent: true, wallSideHeight: 2.0 } },
+  { id: 'bare',         label: 'Bare table (null baseline)',           cfg: {} },
+];
+const byId = (id) => SLATE.find((s) => s.id === id);
+
+const LS = 'marble-votestudio-v1';
+let matches = [];
+try { const s = JSON.parse(localStorage.getItem(LS) || '{}'); if (Array.isArray(s.matches)) matches = s.matches; } catch (_e) {}
+const persist = () => { try { localStorage.setItem(LS, JSON.stringify({ matches })); } catch (_e) {} };
+
+const $ = (id) => document.getElementById(id);
+let clientA = null, clientB = null, pair = null, voted = false, seed = 1;
+let bloom = false, railsOn = false;
+
+// bloom composer (optional, like game.html) — loaded once, shared shape to both panes
+let postfxMod = null;
+async function getPostfx() {
+  if (!bloom) return null;
+  if (postfxMod) return postfxMod;
+  try {
+    const base = 'https://esm.sh/three@0.180.0/examples/jsm/postprocessing/';
+    const [c, r, b] = await Promise.all([import(base + 'EffectComposer.js'), import(base + 'RenderPass.js'), import(base + 'UnrealBloomPass.js')]);
+    postfxMod = { EffectComposer: c.EffectComposer, RenderPass: r.RenderPass, UnrealBloomPass: b.UnrealBloomPass };
+  } catch (_e) { postfxMod = null; }
+  return postfxMod;
+}
+
+function destroyClients() { if (clientA) { try { clientA.destroy(); } catch (_e) {} clientA = null; } if (clientB) { try { clientB.destroy(); } catch (_e) {} clientB = null; } }
+
+// build a config for a variant: a FRESH head-to-head base (deterministic, identical every call) + the variant's render-only
+// overrides. railsOn is applied to BOTH sides equally so the only A↔B difference stays render-only.
+function cfgFor(variant) {
+  const base = headToHead(railsOn ? { rails: true } : {});
+  return makeConfig(Object.assign(base, variant.cfg));
+}
+
+async function launch(canvas, hudMount, variant) {
+  const postfx = await getPostfx();
+  const c = makeClient(THREE, { canvas, hudMount, cfg: cfgFor(variant), seat: 0, vsBots: true, difficulty: 'hard', governed: true, seed, theme: 'neon', postfx });
+  c.start();
+  return c;
+}
+
+async function newPair(samePair) {
+  destroyClients();
+  voted = false;
+  seed = (Math.random() * 0xffffffff) >>> 0;              // a fresh table each round (dev tool: Math.random is fine here)
+  if (!samePair) {
+    const a = Math.floor(Math.random() * SLATE.length);
+    let b = Math.floor(Math.random() * (SLATE.length - 1)); if (b >= a) b++;
+    pair = (Math.random() < 0.5) ? { A: SLATE[a], B: SLATE[b] } : { A: SLATE[b], B: SLATE[a] };  // randomize which side each lands on
+  }
+  $('nameA').textContent = 'hidden'; $('nameB').textContent = 'hidden';
+  $('nameA').style.color = ''; $('nameB').style.color = '';
+  $('vNext').disabled = true;
+  for (const b of ['vA', 'vB', 'vTie', 'vBad', 'vSkip']) $(b).disabled = false;
+  clientA = await launch($('cA'), $('hudA'), pair.A);
+  clientB = await launch($('cB'), $('hudB'), pair.B);
+}
+
+function reveal() {
+  $('nameA').textContent = pair.A.id; $('nameB').textContent = pair.B.id;
+  $('nameA').style.color = '#9ad1ff'; $('nameB').style.color = '#ffd79a';
+}
+
+function castVote(result) {
+  if (voted || !pair) return;
+  if (result !== 'skip') matches.push({ a: pair.A.id, b: pair.B.id, result });
+  voted = true; persist();
+  reveal(); renderBoard();
+  $('vNext').disabled = false;
+  for (const b of ['vA', 'vB', 'vTie', 'vBad', 'vSkip']) $(b).disabled = true;
+}
+
+function renderBoard() {
+  const ranked = rate(SLATE.map((s) => s.id), matches);
+  const realVotes = matches.length;
+  $('voteCount').textContent = realVotes ? '· ' + realVotes + ' vote' + (realVotes === 1 ? '' : 's') : '';
+  const body = $('lbBody'); body.textContent = '';
+  ranked.forEach((r, i) => {
+    const tr = document.createElement('tr'); if (i === 0 && realVotes) tr.className = 'lead';
+    const v = byId(r.id);
+    tr.innerHTML = '<td class="nm" title="' + (v ? v.label.replace(/"/g, '') + '">' : '">') + r.id + '</td>' +
+      '<td class="rt">' + r.rating + '</td><td class="mut">' + r.wins + '</td><td class="mut">' + r.losses + '</td><td class="mut">' + r.ties + '</td><td class="mut">' + r.bad + '</td>';
+    body.appendChild(tr);
+  });
+  // winning config readout (paste-ready) — add rails:true if that axis is on, since the game's SKIN carries it
+  const top = ranked[0];
+  if (top && realVotes) {
+    const v = byId(top.id);
+    const obj = Object.assign(railsOn ? { rails: true } : {}, v.cfg);
+    const kv = Object.keys(obj).map((k) => k + ': ' + JSON.stringify(obj[k])).join(', ');
+    $('readout').textContent = 'const SKIN = { ' + kv + ' };';
+    $('note').textContent = top.id === 'bare'
+      ? '⚠ the BARE baseline is winning — the dressing is not earning its place yet (keep voting, or the plain table really is better).'
+      : 'leading: ' + v.label + ' · elo ' + top.rating + (ranked[1] ? ' (+' + (top.rating - ranked[1].rating) + ' over ' + ranked[1].id + ')' : '');
+  } else { $('readout').textContent = 'vote to populate…'; $('note').textContent = ''; }
+}
+
+// controls
+$('vA').onclick = () => castVote('a');
+$('vB').onclick = () => castVote('b');
+$('vTie').onclick = () => castVote('tie');
+$('vBad').onclick = () => castVote('bad');
+$('vSkip').onclick = () => castVote('skip');
+$('vNext').onclick = () => newPair(false);
+$('reRoll').onclick = () => newPair(true);
+$('reset').onclick = () => { matches = []; persist(); renderBoard(); };
+$('optBloom').onchange = (e) => { bloom = e.target.checked; postfxMod = null; newPair(true); };
+$('optRails').onchange = (e) => { railsOn = e.target.checked; newPair(true); };
+
+window.addEventListener('keydown', (e) => {
+  if (e.target && /INPUT|TEXTAREA/.test(e.target.tagName)) return;
+  if (!voted) { if (e.key === '1') castVote('a'); else if (e.key === '2') castVote('b'); else if (e.key === '3') castVote('tie'); else if (e.key === '4') castVote('bad'); else if (e.key === '0') castVote('skip'); }
+  else if (e.key === 'Enter') newPair(false);
+});
+
+renderBoard();
+newPair(false);
+</script>
+</body>
+</html>
