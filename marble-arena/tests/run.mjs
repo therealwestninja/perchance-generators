@@ -58,6 +58,7 @@ const SUITES = [
   "net/nettest.mjs",
   "net/netsecurity.mjs",
   "tools/bradley.mjs",
+  "tools/propmodel.mjs",
   "tests/health.mjs",
 ];
 

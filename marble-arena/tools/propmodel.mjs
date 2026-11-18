@@ -14,6 +14,7 @@
 
 import { buildArena } from "../engine/geometry.mjs";
 import { symmetrize, lozengeImages } from "../engine/symmetry.mjs";
+import { headToHead, headToHeadObstacles } from "../engine/presets.mjs";   // (self-test only — real-table gate-parity check)
 
 // ── placeable prop catalogue (data-driven, so the palette + inspector are just a render of this). `r` defaults + slider ranges
 //    are ABSOLUTE world units (the obstacle stores absolute r), seeded off a reference R≈11. params[] drives the inspector. ──
@@ -81,17 +82,20 @@ export function validate(obstacles, arena, opts) {
     const oi = list[i], rad = radOf(oi), pts = isSeg(oi) ? [oi.a, oi.b] : [{ x: oi.x, y: oi.y }];
     // in-bounds: every point must be at least (rad + mr) inside every wall
     for (const p of pts) if (interiorDist(arena, p.x, p.y) < rad + mr) flags[i].outOfBounds = true;
-    // clear of every seat's goal mouth + launch zone (the rim furniture the player defends/flicks from)
+    // clear of every seat's goal mouth (a HARD gate rule — checkLayout's "no prop in front of a goal mouth"). The launch zone is
+    // only an ADVISORY overlay (nearLaunch): procgen's clearOfRim enforces it for RANDOM tables, but hand-authored tables bend it
+    // on purpose (the real pinball table feeds a spinner into the flipper launch), and checkLayout does NOT check it — so it must
+    // not flip `ok`, or the editor would red-flag the shipped table. Mirror the standing gate, surface the rest as guidance.
     for (const s of arena.seats) {
       const g = s.edge.goal;
       for (const p of pts) {
         if (g && ptSeg(p.x, p.y, g.a, g.b) < rad + mouthKeep) flags[i].inGoalMouth = true;
-        if (Math.hypot(p.x - s.launch.x, p.y - s.launch.y) < rad + launchKeep) flags[i].nearLaunch = true;
+        if (Math.hypot(p.x - s.launch.x, p.y - s.launch.y) < rad + launchKeep) flags[i].nearLaunch = true;   // advisory only
       }
     }
     // overlap with any other prop
     for (let j = 0; j < list.length; j++) if (j !== i && clearance(oi, list[j]) < GAP) { flags[i].overlap = true; break; }
-    flags[i].ok = !(flags[i].overlap || flags[i].outOfBounds || flags[i].inGoalMouth || flags[i].nearLaunch);
+    flags[i].ok = !(flags[i].overlap || flags[i].outOfBounds || flags[i].inGoalMouth);   // exactly checkLayout's three hard rules
   }
   return flags;
 }
@@ -153,6 +157,12 @@ if (typeof process !== "undefined" && process.argv?.[1]?.replace(/\\/g, "/").end
   ok(vf[0].overlap && vf[1].overlap, "two overlapping bumpers flag BOTH");
   const mouth = makeProp("bumper", arena.seats[0].edge.goal.center.x, arena.seats[0].edge.goal.center.y - 0.6, 11, arena);
   ok(validate([mouth], arena)[0].inGoalMouth, "a bumper parked in front of a goal mouth flags inGoalMouth");
+  // REAL-TABLE PARITY (test-the-negative): the shipped hand-authored table must read ALL-CLEAR — the editor's gate must never
+  // flag what the standing presets.checkLayout gate accepts. nearLaunch stays advisory (the real table feeds a spinner to the
+  // flipper launch) and must NOT flip ok, or the editor would red-flag the shipped layout.
+  { const pA = buildArena(headToHead()); const table = headToHeadObstacles(pA.radius, pA.cfg.symmetry || "flip"); const pf = validate(table, pA);
+    ok(pf.every((f) => f.ok), "the shipped pinball table reads ALL-CLEAR (editor gate == checkLayout's 3 hard rules)");
+    ok(pf.some((f) => f.nearLaunch) && pf.filter((f) => f.nearLaunch).every((f) => f.ok), "nearLaunch is ADVISORY on the real table (spinner near the flipper) — computed but never flips ok"); }
   // NULL CONTROL: moving the overlapping pair apart clears the overlap
   const b2 = makeProp("bumper", 3.5, -2, 11, arena);
   ok(!validate([a1, b2], arena).some((f) => f.overlap), "NULL CONTROL: well-separated bumpers do NOT flag overlap");

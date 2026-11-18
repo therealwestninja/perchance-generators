@@ -1,0 +1,305 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Marble Arena — Prop Studio</title>
+<!--
+  PROP STUDIO — a 2D top-down placement editor for the arena's pinball furniture. A rotate-45 of the Rook Home Editor's 2D
+  canvas substrate (view{x,y,z} pan/zoom, worldPt screen<->world, one `drag` state machine, drawPlan re-render, a data-driven
+  prop catalogue, a schema-driven inspector) — rebuilt here against THIS project's arena + obstacle contract, not imported
+  across repos. Drag props on the real table; the live gate red-flags anything the standing test would reject; symmetry fills
+  every seat from one fundamental domain; export a paste-ready obstacle array for presets.mjs / cfg.obstacles.
+
+  SHIP BOUNDARY: this page + tools/propmodel.mjs are a DEV HARNESS. Neither is in build-perchance's MODULES; the game never
+  imports them. Only the exported obstacle array crosses into the game, by hand. (No Deck-of-Karts harness-in-the-game bloat.)
+-->
+<style>
+  :root { --bg:#05070e; --panel:#0e1526; --ink:#dfe7f5; --dim:#8da0c0; --line:#1d2740; --accent:#4fc3f7; --bad:#f85149; --ok:#3fb950; --wall:#2d4472; --goal:#4fc3f7; --launch:#7a5; }
+  * { box-sizing:border-box; }
+  html,body { margin:0; height:100%; background:var(--bg); color:var(--ink); font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif; font-size:13px; overflow:hidden; }
+  #wrap { position:fixed; inset:0; display:flex; }
+  #view { flex:1; min-width:0; position:relative; background:radial-gradient(70% 70% at 50% 45%, #0a1120, #05070e); }
+  #stage { width:100%; height:100%; display:block; touch-action:none; cursor:crosshair; }
+  #panel { width:290px; flex:0 0 290px; background:var(--panel); border-left:1px solid var(--line); padding:12px; overflow:auto; }
+  h1 { font-size:15px; margin:0 0 2px; letter-spacing:.04em; }
+  .sub { color:var(--dim); font-size:11px; margin:0 0 10px; line-height:1.45; }
+  h3 { font-size:11px; letter-spacing:.08em; text-transform:uppercase; color:var(--dim); margin:13px 0 6px; border-top:1px solid var(--line); padding-top:9px; }
+  button,select { background:#152037; color:var(--ink); border:1px solid var(--line); border-radius:7px; padding:6px 9px; font-size:12px; cursor:pointer; }
+  button:hover { border-color:#2d4472; } button.on { background:#1f6feb; border-color:#1f6feb; color:#fff; }
+  .palette { display:grid; grid-template-columns:1fr 1fr; gap:5px; }
+  .palette button { display:flex; align-items:center; gap:6px; text-align:left; }
+  .sw { width:11px; height:11px; border-radius:50%; flex:0 0 auto; }
+  .row { display:flex; gap:6px; margin:7px 0; } .row > * { flex:1; }
+  label.tg { display:flex; align-items:center; gap:7px; margin:7px 0; color:var(--dim); font-size:12px; cursor:pointer; }
+  #insp { font-size:12px; } #insp .f { display:flex; align-items:center; justify-content:space-between; gap:8px; margin:6px 0; }
+  #insp .f span.l { color:var(--dim); } #insp input[type=range] { flex:1; accent-color:var(--accent); }
+  #insp .v { color:var(--accent); font-variant-numeric:tabular-nums; min-width:40px; text-align:right; }
+  #insp input[type=text],#insp input[type=number] { width:88px; background:#0a1120; border:1px solid var(--line); color:var(--ink); border-radius:6px; padding:3px 6px; }
+  .readout { margin-top:7px; background:#0a1120; border:1px solid var(--line); border-radius:8px; padding:8px; font-family:ui-monospace,Menlo,Consolas,monospace; font-size:10.5px; color:#bfe3ff; white-space:pre; overflow:auto; max-height:200px; }
+  .meta { color:var(--dim); font-size:11px; margin-top:6px; line-height:1.5; }
+  .pill { display:inline-block; padding:1px 7px; border-radius:20px; font-size:11px; font-weight:700; }
+  .pill.ok { background:rgba(63,185,80,.16); color:var(--ok); } .pill.bad { background:rgba(248,81,73,.16); color:var(--bad); }
+  #hint { position:absolute; left:10px; bottom:10px; color:var(--dim); font-size:11px; background:rgba(5,9,18,.7); border:1px solid var(--line); border-radius:7px; padding:5px 9px; pointer-events:none; }
+  #armed { position:absolute; left:10px; top:10px; color:var(--accent); font-size:12px; font-weight:700; background:rgba(5,9,18,.7); border:1px solid var(--line); border-radius:7px; padding:5px 9px; pointer-events:none; }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <div id="view">
+    <svg id="stage"></svg>
+    <div id="armed"></div>
+    <div id="hint">click a prop to ARM, click the table to place · drag to move · click a prop to select · Del to delete · wheel zoom · drag empty to pan</div>
+  </div>
+  <div id="panel">
+    <h1>Prop Studio</h1>
+    <p class="sub">Place the table's pinball furniture on the real arena. The live gate flags anything the standing layout test would reject.</p>
+
+    <h3>Arena</h3>
+    <div class="row">
+      <select id="mode">
+        <option value="pinball">2P pinball (lozenge)</option>
+        <option value="ffa4">FFA 4</option>
+        <option value="ffa6">FFA 6</option>
+        <option value="ffa8">FFA 8</option>
+      </select>
+      <button id="fit">fit</button>
+    </div>
+    <div class="row"><button id="seed">load current table</button><button id="clear">clear</button></div>
+
+    <h3>Palette</h3>
+    <div class="palette" id="palette"></div>
+
+    <h3>Symmetry</h3>
+    <label class="tg"><input type="checkbox" id="symOn" checked> edit fundamental → mirror to every seat</label>
+    <div class="row"><select id="symMode"><option value="mirror">mirror (across y=0)</option><option value="flip">flip (180°)</option></select></div>
+
+    <h3>Inspector <span id="validPill"></span></h3>
+    <div id="insp" class="meta">select a prop to edit its params…</div>
+    <div class="row"><button id="del">delete selected</button></div>
+
+    <h3>Export <span class="meta" id="count"></span></h3>
+    <div class="readout" id="readout">place props to populate…</div>
+    <div class="row"><button id="copy">copy array</button></div>
+    <div class="meta">Paste into <b>presets.mjs</b> headToHeadObstacles / a <b>cfg.obstacles</b>. Symmetry is expanded on export. Pairings/seeds are dev-only; the game's determinism gate is untouched.</div>
+  </div>
+</div>
+
+<script type="module">
+import { buildArena } from './engine/geometry.mjs';
+import { makeConfig } from './engine/config.mjs';
+import { headToHead, headToHeadObstacles } from './engine/presets.mjs';
+import { makeObstacles } from './engine/procgen.mjs';
+import { PROP_TYPES, PROP_ORDER, makeProp, validate, expandSymmetry, exportObstacles } from './tools/propmodel.mjs';
+
+const SVGNS = 'http://www.w3.org/2000/svg';
+const $ = (id) => document.getElementById(id);
+const stage = $('stage');
+
+// ── state ──
+let arena, cfg, R, N, symMode = 'mirror';
+let props = [];              // the FUNDAMENTAL-domain list the user edits (or the full list when symmetry is off)
+let sel = -1, armed = null;  // selected index; armed palette type
+let view = { x: 0, y: 0, z: 20 };   // pan (px) + zoom (px per world unit)
+let drag = null;             // { mode:'pan'|'move', ... }
+const LS = 'marble-propstudio-v1';
+
+function setArena(modeKey) {
+  if (modeKey === 'pinball') { cfg = headToHead(); }
+  else { const n = { ffa4: 4, ffa6: 6, ffa8: 8 }[modeKey]; cfg = makeConfig({ N: n, radius: 10, paddle: true }); }
+  arena = buildArena(cfg); R = arena.radius; N = arena.N;
+  // symmetry mode: lozenge→mirror/flip; N-gon→rotation (symMode select is hidden/ignored there)
+  $('symMode').parentElement.style.display = N === 2 ? '' : 'none';
+}
+
+// ── screen<->world (y flipped: world +y is up) ──
+const w2s = (p) => ({ x: p.x * view.z + view.x, y: -p.y * view.z + view.y });
+const s2w = (sx, sy) => ({ x: (sx - view.x) / view.z, y: -(sy - view.y) / view.z });
+function evWorld(ev) { const r = stage.getBoundingClientRect(); return s2w(ev.clientX - r.left, ev.clientY - r.top); }
+
+function fit() {
+  const r = stage.getBoundingClientRect();
+  const halfW = N === 2 ? R * cfg.lozengeWidthFrac : R, halfH = R;
+  const pad = 1.12;
+  view.z = Math.min(r.width / (halfW * 2 * pad), r.height / (halfH * 2 * pad));
+  view.x = r.width / 2; view.y = r.height / 2;
+  draw();
+}
+
+// ── the full (symmetry-expanded) set, for drawing ghosts + validation + export ──
+const symmetryOn = () => $('symOn').checked;
+function fullSet() { return symmetryOn() ? expandSymmetry(props, arena, N === 2 ? symMode : 'rot') : props.slice(); }
+// a prop belongs to the fundamental domain? (lower half for 2P mirror/flip; sector 0 for the N-gon)
+function inFundamental(p) {
+  const c = p.a ? { x: (p.a.x + p.b.x) / 2, y: (p.a.y + p.b.y) / 2 } : { x: p.x, y: p.y };
+  if (N === 2) return c.y <= 0.0001;
+  let phi = Math.atan2(c.y, c.x); if (phi < 0) phi += Math.PI * 2; return phi < (Math.PI * 2 / N) + 1e-6;
+}
+
+// ── draw ──
+function line(a, b, cls, w, dash) { const l = document.createElementNS(SVGNS, 'line'); const A = w2s(a), B = w2s(b); l.setAttribute('x1', A.x); l.setAttribute('y1', A.y); l.setAttribute('x2', B.x); l.setAttribute('y2', B.y); l.setAttribute('class', cls); if (w) l.setAttribute('stroke-width', w); if (dash) l.setAttribute('stroke-dasharray', dash); return l; }
+function draw() {
+  const r = stage.getBoundingClientRect();
+  stage.setAttribute('viewBox', `0 0 ${r.width} ${r.height}`);
+  while (stage.firstChild) stage.removeChild(stage.firstChild);
+  const add = (el) => stage.appendChild(el);
+
+  // faint world grid
+  const g = document.createElementNS(SVGNS, 'g'); g.setAttribute('opacity', '0.12');
+  for (let i = -Math.ceil(R); i <= Math.ceil(R); i += 2) { add(gridline({ x: i, y: -R }, { x: i, y: R })); add(gridline({ x: -R, y: i }, { x: R, y: i })); }
+  function gridline(a, b) { return line(a, b, '', 1); }
+  // center cross
+  add(line({ x: -0.6, y: 0 }, { x: 0.6, y: 0 }, '', 1)); add(line({ x: 0, y: -0.6 }, { x: 0, y: 0.6 }, '', 1));
+
+  // arena edges: walls (muted) + goal mouths (bright) + launch keep-clear
+  for (const e of arena.edges) {
+    if (e.owner >= 0 && e.goal) {
+      for (const w of e.walls) add(line(w.a, w.b, '', 3)).style.stroke = 'var(--wall)';
+      add(line(e.goal.a, e.goal.b, '', 4)).style.stroke = 'var(--goal)';
+    } else add(line(e.a, e.b, '', 3)).style.stroke = 'var(--wall)';
+  }
+  for (const s of arena.seats) { const c = document.createElementNS(SVGNS, 'circle'); const p = w2s(s.launch); const keep = (cfg.marbleRadius * 3.0) * view.z; c.setAttribute('cx', p.x); c.setAttribute('cy', p.y); c.setAttribute('r', keep); c.setAttribute('fill', 'none'); c.setAttribute('stroke', 'var(--launch)'); c.setAttribute('stroke-dasharray', '3 4'); c.setAttribute('opacity', '0.5'); add(c); }
+
+  // props + symmetry ghosts + validation flags
+  const full = fullSet();
+  const flags = validate(full, arena);
+  // ghosts = full set minus the fundamental props (the mirrored copies), drawn faint + non-interactive
+  if (symmetryOn()) { const ghosts = expandSymmetry(props, arena, N === 2 ? symMode : 'rot').filter((o) => !inFundamental(o)); for (const o of ghosts) add(propEl(o, -1, true, true)); }
+  props.forEach((p, i) => { const fi = full.indexOf(p); add(propEl(p, i, false, fi >= 0 ? flags[fi].ok : true)); });
+
+  updateInspector(flags);
+}
+function propEl(o, i, ghost, okFlag) {
+  const def = PROP_TYPES[o.type] || { color: '#888', shape: o.a ? 'segment' : 'circle' };
+  let el;
+  if (o.a) { el = line(o.a, o.b, '', Math.max(3, 0.3 * view.z)); el.style.stroke = def.color; el.setAttribute('stroke-linecap', 'round'); }
+  else { el = document.createElementNS(SVGNS, 'circle'); const p = w2s({ x: o.x, y: o.y }); el.setAttribute('cx', p.x); el.setAttribute('cy', p.y); el.setAttribute('r', Math.max(3, (o.r || 0.5) * view.z)); el.setAttribute('fill', def.color + 'cc'); el.setAttribute('stroke', def.color); }
+  if (ghost) { el.setAttribute('opacity', '0.28'); el.style.pointerEvents = 'none'; return el; }
+  el.setAttribute('data-i', i); el.style.cursor = 'grab';
+  if (!okFlag) { el.setAttribute('stroke', 'var(--bad)'); el.setAttribute('stroke-width', Math.max(3, 0.25 * view.z)); el.setAttribute('stroke-dasharray', '4 3'); }
+  if (i === sel) { el.setAttribute('stroke', '#fff'); el.setAttribute('stroke-width', Math.max(3, 0.3 * view.z)); el.removeAttribute('stroke-dasharray'); }
+  return el;
+}
+
+// ── inspector (schema-driven from PROP_TYPES[type].params — the rotate-45 of selectors.renderField) ──
+function updateInspector(flags) {
+  const full = fullSet();
+  const bad = flags.filter((f) => !f.ok).length;
+  $('validPill').innerHTML = full.length ? (bad ? `<span class="pill bad">${bad} flagged</span>` : `<span class="pill ok">all clear</span>`) : '';
+  $('count').textContent = full.length ? full.length + ' props (expanded)' : '';
+  const ins = $('insp');
+  if (sel < 0 || !props[sel]) { ins.className = 'meta'; ins.textContent = 'select a prop to edit its params…'; return; }
+  ins.className = '';
+  const p = props[sel], def = PROP_TYPES[p.type];
+  let h = `<div class="f"><b>${def.label}</b><span class="l">#${sel}</span></div>`;
+  for (const prm of def.params) {
+    const val = p[prm.k];
+    if (prm.kind === 'bool') h += `<div class="f"><span class="l">${prm.label}</span><input type="checkbox" data-k="${prm.k}" ${val ? 'checked' : ''}></div>`;
+    else if (prm.kind === 'text') h += `<div class="f"><span class="l">${prm.label}</span><input type="text" data-k="${prm.k}" value="${val == null ? '' : String(val).replace(/"/g, '&quot;')}"></div>`;
+    else if (prm.kind === 'side') h += `<div class="f"><span class="l">${prm.label}</span><button data-k="${prm.k}" data-side="1" class="sidebtn">${val < 0 ? 'blocks IN ◂' : '▸ blocks OUT'}</button></div>`;
+    else h += `<div class="f"><span class="l">${prm.label}</span><input type="range" data-k="${prm.k}" min="${prm.min}" max="${prm.max}" step="${prm.step}" value="${val == null ? prm.def : val}"><span class="v" data-v="${prm.k}">${(+(val == null ? prm.def : val)).toFixed(2)}</span></div>`;
+  }
+  // reason line
+  const fi = full.indexOf(p); const f = fi >= 0 ? flags[fi] : null;
+  if (f && !f.ok) { const why = [f.overlap && 'overlaps', f.outOfBounds && 'out of bounds', f.inGoalMouth && 'in a goal mouth'].filter(Boolean).join(', '); h += `<div class="f" style="color:var(--bad)">⚠ ${why}</div>`; }
+  else if (f && f.nearLaunch) { h += `<div class="f" style="color:var(--dim)">near a launch zone (advisory — allowed)</div>`; }
+  ins.innerHTML = h;
+  ins.querySelectorAll('input[type=range]').forEach((el) => el.oninput = () => { upd(el.dataset.k, +el.value); ins.querySelector(`[data-v="${el.dataset.k}"]`).textContent = (+el.value).toFixed(2); });
+  ins.querySelectorAll('input[type=checkbox]').forEach((el) => el.onchange = () => upd(el.dataset.k, el.checked));
+  ins.querySelectorAll('input[type=text]').forEach((el) => el.onchange = () => upd(el.dataset.k, el.value));
+  ins.querySelectorAll('.sidebtn').forEach((el) => el.onclick = () => { upd(el.dataset.k, (props[sel][el.dataset.k] < 0) ? 1 : -1); });
+}
+function upd(k, v) { if (sel < 0 || !props[sel]) return; props[sel][k] = v; save(); draw(); }
+
+// ── interaction ──
+stage.addEventListener('pointerdown', (ev) => {
+  stage.setPointerCapture(ev.pointerId);
+  const i = ev.target && ev.target.dataset && ev.target.dataset.i != null ? +ev.target.dataset.i : -1;
+  if (i >= 0) { sel = i; const w = evWorld(ev); const p = props[i]; const c = p.a ? { x: (p.a.x + p.b.x) / 2, y: (p.a.y + p.b.y) / 2 } : { x: p.x, y: p.y }; drag = { mode: 'move', i, off: { x: w.x - c.x, y: w.y - c.y } }; draw(); return; }
+  if (armed) { const w = evWorld(ev); place(armed, w.x, w.y); return; }
+  sel = -1; drag = { mode: 'pan', sx: ev.clientX, sy: ev.clientY, vx: view.x, vy: view.y }; draw();
+});
+stage.addEventListener('pointermove', (ev) => {
+  if (!drag) return;
+  if (drag.mode === 'pan') { view.x = drag.vx + (ev.clientX - drag.sx); view.y = drag.vy + (ev.clientY - drag.sy); draw(); }
+  else if (drag.mode === 'move') { const w = evWorld(ev); moveTo(drag.i, w.x - drag.off.x, w.y - drag.off.y); }
+});
+stage.addEventListener('pointerup', (ev) => { if (drag && drag.mode === 'move') save(); drag = null; });
+stage.addEventListener('wheel', (ev) => { ev.preventDefault(); const r = stage.getBoundingClientRect(); const mx = ev.clientX - r.left, my = ev.clientY - r.top; const wpt = s2w(mx, my); const f = Math.exp(-ev.deltaY * 0.0012); view.z = Math.max(4, Math.min(120, view.z * f)); view.x = mx - wpt.x * view.z; view.y = my + wpt.y * view.z; draw(); }, { passive: false });
+window.addEventListener('keydown', (ev) => { if (ev.target && /INPUT|TEXTAREA/.test(ev.target.tagName)) return; if ((ev.key === 'Delete' || ev.key === 'Backspace') && sel >= 0) { del(); } });
+
+function place(type, x, y) {
+  if (symmetryOn()) { // snap a placement in a mirrored region back into the fundamental domain
+    if (N === 2 && y > 0) y = -y;
+  }
+  const p = makeProp(type, x, y, R, arena); if (!p) return;
+  props.push(p); sel = props.length - 1; save(); draw();
+}
+function moveTo(i, x, y) {
+  const p = props[i]; if (!p) return;
+  if (symmetryOn() && N === 2 && y > 0) y = -y;           // keep the fundamental prop in its half
+  if (p.a) { const cx = (p.a.x + p.b.x) / 2, cy = (p.a.y + p.b.y) / 2, dx = x - cx, dy = y - cy; p.a = { x: p.a.x + dx, y: p.a.y + dy }; p.b = { x: p.b.x + dx, y: p.b.y + dy }; }
+  else { p.x = x; p.y = y; }
+  draw();
+}
+function del() { if (sel < 0) return; props.splice(sel, 1); sel = -1; save(); draw(); }
+
+// ── export ──
+function refreshExport() {
+  const ex = exportObstacles(fullSet());
+  $('readout').textContent = ex.array.length ? ex.text : 'place props to populate…';
+  return ex;
+}
+function save() { try { localStorage.setItem(LS, JSON.stringify({ modeKey: $('mode').value, symOn: symmetryOn(), symMode, props })); } catch (_e) {} refreshExport(); }
+
+// ── palette ──
+function buildPalette() {
+  const host = $('palette'); host.textContent = '';
+  for (const t of PROP_ORDER) { const def = PROP_TYPES[t]; const b = document.createElement('button'); b.innerHTML = `<span class="sw" style="background:${def.color}"></span>${def.label}`; b.onclick = () => { armed = (armed === t ? null : t); [...host.children].forEach((c) => c.classList.remove('on')); if (armed) b.classList.add('on'); $('armed').textContent = armed ? 'ARMED: ' + def.label + ' — click the table to place' : ''; }; host.appendChild(b); }
+}
+
+// ── seed from the real current table ──
+function seed() {
+  if ($('mode').value === 'pinball') { const mode = (cfg.symmetry === 'mirror') ? 'mirror' : 'flip'; symMode = mode === 'flip' ? 'flip' : 'mirror'; $('symMode').value = symMode; const full = headToHeadObstacles(R, mode); props = symmetryOn() ? full.filter(inFundamental) : full; }
+  else { const full = makeObstacles(cfg, { seed: 7 }); props = symmetryOn() ? full.filter(inFundamental) : full; }
+  sel = -1; save(); draw();
+}
+
+// ── controls ──
+$('mode').onchange = () => { setArena($('mode').value); props = []; sel = -1; fit(); save(); };
+$('fit').onclick = fit;
+$('seed').onclick = seed;
+$('clear').onclick = () => { props = []; sel = -1; save(); draw(); };
+$('symOn').onchange = () => { draw(); save(); };
+$('symMode').onchange = () => { symMode = $('symMode').value; draw(); save(); };
+$('del').onclick = del;
+$('copy').onclick = async () => { const ex = refreshExport(); try { await navigator.clipboard.writeText(ex.text); $('copy').textContent = 'copied ✓'; setTimeout(() => $('copy').textContent = 'copy array', 1200); } catch (_e) {} };
+window.addEventListener('resize', () => draw());
+
+// ── boot ──
+(function boot() {
+  let saved = null; try { saved = JSON.parse(localStorage.getItem(LS) || 'null'); } catch (_e) {}
+  const modeKey = (saved && saved.modeKey) || 'pinball';
+  $('mode').value = modeKey; setArena(modeKey);
+  if (saved) { $('symOn').checked = !!saved.symOn; symMode = saved.symMode || 'mirror'; $('symMode').value = symMode; props = Array.isArray(saved.props) ? saved.props : []; }
+  buildPalette(); fit(); refreshExport();
+})();
+
+// ── scriptable driver (testing / future AI-driven placement) — the __plan2d analogue ──
+window.__propstudio = {
+  state: () => ({ modeKey: $('mode').value, N, R, symmetry: symmetryOn(), symMode, count: props.length, expanded: fullSet().length }),
+  list: () => props.slice(),
+  full: () => fullSet(),
+  flags: () => validate(fullSet(), arena),
+  add: (type, x, y) => { place(type, x, y); return props.length - 1; },
+  move: (i, x, y) => { sel = i; moveTo(i, x, y); save(); },
+  upd: (i, k, v) => { sel = i; upd(k, v); },
+  select: (i) => { sel = i; draw(); },
+  remove: (i) => { sel = i; del(); },
+  seed, fit, setMode: (m) => { $('mode').value = m; $('mode').onchange(); },
+  setSymmetry: (on, mode) => { $('symOn').checked = !!on; if (mode) { symMode = mode; $('symMode').value = mode; } draw(); save(); },
+  exportText: () => refreshExport().text,
+};
+</script>
+</body>
+</html>
