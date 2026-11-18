@@ -11,7 +11,7 @@ const run = async () => {
   let fails = 0; const ok = (c, m) => { if (!c) { fails++; console.log("  FAIL: " + m); } return !!c; };
 
   const emu = makeEmulator({ clock: "manual" });
-  const cfg = { N: 4, startStock: 5, radius: 10, flickCooldownMs: 150, broadcastHz: 25, timerMs: 60000, paddle: true };
+  const cfg = { N: 4, startStock: 5, radius: 10, flickCooldownMs: 150, broadcastHz: 25, timerMs: 60000, paddle: true, rails: true };
 
   const A = makeNetClient(emu.root.createServerSocket(), { create: true, cfg, name: "A", now: () => emu.now() });
   const infoA = await A.connect();
@@ -24,6 +24,10 @@ const run = async () => {
   emu.advance(200);
   const match = emu.server._match(infoA.matchId);
   ok(match && match.started && match.sim, "server created + started the authoritative sim");
+  // rails:true auto-generates rescue-rail specs on the SERVER sim; the START broadcast must carry the RESOLVED specs so the
+  // clients (which never run the sim) can draw the wireforms — else rails are DARK online (red-room HIGH finding).
+  ok(Array.isArray(A.cfg.rails) && A.cfg.rails.length === 4 && Array.isArray(B.cfg.rails) && B.cfg.rails.length === 4,
+    "rails:true RESOLVED over the wire — both clients received the spec array (A=" + (A.cfg.rails && A.cfg.rails.length) + " B=" + (B.cfg.rails && B.cfg.rails.length) + ")");
   const total = match.sim.marbles.length;
   ok(total === 20, "4×5 = 20 marbles on the server");
   ok(A.marbles.length === 20 && B.marbles.length === 20, "both clients received full marble state");

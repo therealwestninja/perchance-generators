@@ -173,7 +173,8 @@ export function makeRenderer(THREE, opts) {
   const ZERO = new THREE.Vector3(0, 0, 0);
   if (Array.isArray(cfg.obstacles)) buildObstacles();
   // RAIL wireforms (cfg.rails resolved to specs by the sim): draw each as a steel tube + neon edge. Opt-in → absent = no-op.
-  if (Array.isArray(cfg.rails) && cfg.rails.length) { try { makeRailRender(root, THREE, { rails: cfg.rails, floorHeightAt: hAt, neon }); } catch (_e) {} }
+  let railFx = null;
+  if (Array.isArray(cfg.rails) && cfg.rails.length) { try { railFx = makeRailRender(root, THREE, { rails: cfg.rails, floorHeightAt: hAt, neon }); } catch (_e) {} }
   function mkInst(geo, mat, count) { const m = new THREE.InstancedMesh(geo, mat, count); m.instanceMatrix.setUsage(THREE.StaticDrawUsage); m.frustumCulled = false; root.add(m); instancedTypes.push(m); return m; }
   function compose(x, y, z, sx, sy, sz, ry, rx) { _op.set(x, y, z); _oe.set(rx || 0, ry || 0, 0); _oq.setFromEuler(_oe); _os.set(sx, sy, sz); _om.compose(_op, _oq, _os); return _om; }
   function buildObstacles() {
@@ -614,7 +615,14 @@ export function makeRenderer(THREE, opts) {
   function resize(w, hgt) { renderer.setSize(w, hgt, false); if (composer) composer.setSize(w, hgt); camera.aspect = w / hgt; camera.updateProjectionMatrix(); }
   function render() { if (composer) composer.render(); else renderer.render(scene, camera); }
 
-  return { scene, camera, renderer, root, update, onEvent, showAim, resize, render, juice, idToInstance,
+  // free GL resources on teardown — the client relaunches on every menu start, so without this each match leaks a scene + GL context.
+  function dispose() {
+    try { if (railFx && railFx.dispose) railFx.dispose(); } catch (_e) {}
+    try { scene.traverse((obj) => { if (obj.geometry && obj.geometry.dispose) obj.geometry.dispose(); const mm = obj.material; if (mm) (Array.isArray(mm) ? mm : [mm]).forEach((x) => { try { x && x.dispose && x.dispose(); } catch (_e) {} }); }); } catch (_e) {}
+    try { renderer.dispose(); } catch (_e) {}
+  }
+
+  return { scene, camera, renderer, root, update, onEvent, showAim, resize, render, juice, idToInstance, dispose,
     setChargeSim, chargeTell,
     // map a screen ray to the sim plane (for picking a marble to flick) — returns sim {x,y} on the floor
     screenToSim(nx, ny) {

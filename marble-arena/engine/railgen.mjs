@@ -62,8 +62,8 @@ export function rescueRail(opts) {
   const width = _pos(o.width, 1.4);
   const speed = _pos(o.speed, 22);
   const exitSpeed = _pos(o.exitSpeed, 16);
-  const bow = _n(o.bow, 0.35);
-  const samples = Math.max(2, Math.round(_n(o.samples, 12)));
+  const bow = Math.max(-8, Math.min(8, _n(o.bow, 0.35)));                     // clamp: an astronomical bow would fling the catch point to infinity
+  const samples = Math.max(2, Math.min(256, Math.round(_n(o.samples, 12))));   // clamp: the resampler is O(samples²); an unbounded value hangs (fail-open promise)
   const from = _pt(o.from, 0, 0);
   const to = _pt(o.to, 0, 0);
 
@@ -190,6 +190,10 @@ if (typeof process !== "undefined" && process.argv?.[1]?.replace(/\\/g, "/").end
   let threw = false;
   try { rescueRail({}); rescueRail(); rescueRail(null); railsForArena(null); railsForArena(undefined); railsForArena({}); railsForArena("nope"); } catch (_e) { threw = true; }
   ok(!threw, "★ fail-open: rescueRail({}) / railsForArena(null) never throw");
+  // BOUNDED: a junk samples/bow is CLAMPED (the resampler is O(samples²) — an unbounded value would hang the whole sim)
+  const t0 = Date.now(); const big = rescueRail({ from: { x: 9, y: -6 }, to: { x: 0, y: 0 }, samples: 1e6, bow: 1e9 });
+  ok(big.path.length <= 256 && (Date.now() - t0) < 500, "★ samples clamped (≤256) → no O(n²) hang (" + big.path.length + " pts, " + (Date.now() - t0) + "ms)");
+  ok(big.path.every((p) => Number.isFinite(p.x) && Number.isFinite(p.y) && Math.abs(p.x) < 1e6 && Math.abs(p.y) < 1e6), "★ astronomical bow clamped → the catch path stays finite + sane");
   const empty = rescueRail({});
   ok(empty.path.length >= 2 && empty.path.every((p) => Number.isFinite(p.x) && Number.isFinite(p.y)), "rescueRail({}) → a safe ≥2-point path");
   ok(Array.isArray(railsForArena(null)) && railsForArena(null).length === 0, "railsForArena(null) → [] (array, empty)");

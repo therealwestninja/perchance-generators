@@ -94,6 +94,8 @@ export function installServer(ctx) {
         m.cfg = makeConfig(Object.assign({}, m.cfg, { closedSeats: empties }));
       }
       m.sim = _makeSim(m.cfg, { seed: (now() & 0xffff) >>> 0 });
+      m.cfg = m.sim.cfg;   // the sim RESOLVES cfg.rails (true → spec array) onto its own cfg; adopt it so START broadcasts the resolved
+                           // rail specs (clients can't run the sim, so without this their rail wireforms are DARK online).
       m.bots = _makeBots(m.sim, { humans: humans.concat(m.cfg.closedSeats || []), seed: (now() & 0xffff) >>> 0, skill: 0.7 });
       m.started = true; m.over = false;
       pubsub.publish(m.topic, JSON.stringify({ t: "START", cfg: m.cfg, roster: m.roster }));

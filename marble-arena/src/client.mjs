@@ -136,6 +136,7 @@ export function makeClient(THREE, opts) {
     window.removeEventListener("pointerdown", resumeAudio); window.removeEventListener("keydown", resumeAudio); window.removeEventListener("keydown", onNudgeKey);
     if (shake) { shake.detach(); window.removeEventListener("pointerdown", armShake); }
     sfx.dispose(); score.destroy();
+    try { if (render && render.dispose) render.dispose(); } catch (_e) {}   // free the GL scene/context (the menu relaunches on every start)
     if (core.cfg.flippers) { window.removeEventListener("keydown", onKeyDown); window.removeEventListener("keyup", onKeyUp); canvas.removeEventListener("pointerdown", onFlipDown); window.removeEventListener("pointerup", onFlipUp); window.removeEventListener("pointercancel", onFlipUp); }
     if (core.net) core.net.close();
   }

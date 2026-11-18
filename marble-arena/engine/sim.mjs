@@ -502,8 +502,12 @@ export function makeSim(cfgIn, opts) {
         if (r > escapeR) {
           const owner = nearestGoalOwner(m.x, m.y);
           const rescue = railBySeat.get(owner);
-          if (rescue && rescue.length > 0) {   // a RESCUE rail catches the escaped marble → snap to its catch point + ride back to the drop (NO capture)
-            m._railId = rescue.id; m._railD = 0; m.x = rescue.entry.x; m.y = rescue.entry.y; m.vx = 0; m.vy = 0; m.spin = 0; m.settled = false;
+          if (rescue && rescue.length > 0) {   // a RESCUE rail catches the escaped marble → ride back to the drop (NO capture)
+            // STAGGER same-frame escapers along the rail by a deterministic per-marble offset, so several caught on one frame don't
+            // ride in lockstep and launch perfectly coincident (a d=0 stack the collision resolve can never separate).
+            const off = Math.min(rescue.length * 0.45, (m.id % 6) * cfg.marbleRadius * 1.6);
+            const p0 = rescue.sample(off);
+            m._railId = rescue.id; m._railD = off; m.x = p0.x; m.y = p0.y; m.vx = 0; m.vy = 0; m.spin = 0; m.settled = false;
             events.push({ type: "railEnter", id: m.id, seat: m.owner, x: m.x, y: m.y });
           } else if (owner !== m.owner) cap = owner;
           else { const k = (arena.radius * 0.88) / (r || 1e-6); m.x *= k; m.y *= k; const vn = (m.vx * m.x + m.vy * m.y) / (r * r || 1e-6); m.vx -= 2 * vn * m.x; m.vy -= 2 * vn * m.y; m.vx *= 0.4; m.vy *= 0.4; }
@@ -1124,6 +1128,14 @@ if (typeof process !== "undefined" && process.argv?.[1]?.replace(/\\/g, "/").end
     ok(sn.rails().length === 0, "rails off → no rails (byte-identical path)");
     let nc = false; for (let i = 0; i < 80; i++) { for (const e of sn.step(16.7)) if (e.type === "capture" && e.id === mn.id) nc = true; if (nc) break; }
     ok(nc && sn.byId(mn.id).owner !== 2, "NULL CONTROL: WITHOUT rails the same escape is conceded as a capture (owner changed away from 2)"); }
+
+  // SAME-FRAME multi-escape must NOT collapse into one permanent coincident stack — riders stagger along the rail (deterministic offset)
+  { const s = makeSim({ N: 4, startStock: 6, radius: 12, paddle: true, rails: true }, { seed: 9 });
+    const ms = s.marbles.filter((x) => x.owner === 2).slice(0, 4);
+    for (const mm of ms) { mm.state = 1; mm.settled = false; mm.x = 13; mm.y = 13; mm.vx = 4; mm.vy = 4; }   // ALL escape on the same frame
+    for (let i = 0; i < 400; i++) s.step(16.7);
+    const pos = new Set(ms.map((mm) => s.byId(mm.id)).map((mm) => (Math.round(mm.x * 10) / 10) + "," + (Math.round(mm.y * 10) / 10)));
+    ok(pos.size >= 3, "same-frame rescued marbles do NOT stack into one point (distinct positions " + pos.size + "/4)"); }
 
   if (fails) { console.log("sim.mjs: " + fails + " FAILED"); process.exit(1); }
   console.log("sim.mjs self-test PASSED — conservation, capture, win, flick, no-escape, lozenge-containment, determinism, timer, goalie-paddle, closed-seats, win-by-group, rally-accel, stun-on-hit, pinball-bumper, physics pass, pivoting flippers, scoring+banks, nudge/tilt, keep-down (extend+cap), moving/timed deflector, + sensor furniture (gate/saucer/magnet), RESCUE RAILS (catch-ride-drop w/ null control), event debounce.");
