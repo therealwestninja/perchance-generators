@@ -1,0 +1,283 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Marble Arena — Prop Studio 3D</title>
+<!--
+  PROP STUDIO 3D — slice 1 of the 3D editor: an ORBITABLE view of the real domed/tilted table where you pick-and-drag the
+  pinball furniture, see it on the real dome (not flat), and one-click PLAY the layout in the actual game renderer. A rotate-45
+  of the Rook Home Editor's 3D plan substrate (orbit camera + raycast pick + drag-on-surface + a tagged-mesh model), rebuilt
+  here with THIS project's arena math (buildArena + domeHeight; three-space = (simX, floorHeight, simY), Y up, DOME_H 1.1) and
+  the shared tools/propmodel core (catalogue, gate, symmetry, export) so 2D and 3D edit ONE contract.
+
+  Later items on this same substrate (the user's list): aim/place lights · neon + chase + score indicators · texture/bumpmap
+  swap · bend the wire rails · particle emitters · nudge wall seams. Those need render-side handles and come as follow-ups.
+
+  SHIP BOUNDARY: dev harness. Not in build-perchance MODULES; the game never imports it; only the exported numbers cross over.
+-->
+<style>
+  :root { --bg:#05070e; --panel:#0e1526; --ink:#dfe7f5; --dim:#8da0c0; --line:#1d2740; --accent:#4fc3f7; --bad:#f85149; --ok:#3fb950; }
+  * { box-sizing:border-box; }
+  html,body { margin:0; height:100%; background:var(--bg); color:var(--ink); font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif; font-size:13px; overflow:hidden; }
+  #wrap { position:fixed; inset:0; display:flex; }
+  #view { flex:1; min-width:0; position:relative; }
+  #gl3d,#glplay { width:100%; height:100%; display:block; position:absolute; inset:0; }
+  #glplay { display:none; }
+  #panel { width:290px; flex:0 0 290px; background:var(--panel); border-left:1px solid var(--line); padding:12px; overflow:auto; }
+  h1 { font-size:15px; margin:0 0 2px; } .sub { color:var(--dim); font-size:11px; margin:0 0 10px; line-height:1.45; }
+  h3 { font-size:11px; letter-spacing:.08em; text-transform:uppercase; color:var(--dim); margin:13px 0 6px; border-top:1px solid var(--line); padding-top:9px; }
+  button,select { background:#152037; color:var(--ink); border:1px solid var(--line); border-radius:7px; padding:6px 9px; font-size:12px; cursor:pointer; }
+  button:hover { border-color:#2d4472; } button.on { background:#1f6feb; border-color:#1f6feb; color:#fff; }
+  button.play { background:#2d6a4a; border-color:#3a8860; color:#eafff0; font-weight:700; }
+  .palette { display:grid; grid-template-columns:1fr 1fr; gap:5px; } .palette button { display:flex; align-items:center; gap:6px; text-align:left; }
+  .sw { width:11px; height:11px; border-radius:50%; flex:0 0 auto; }
+  .row { display:flex; gap:6px; margin:7px 0; } .row > * { flex:1; }
+  label.tg { display:flex; align-items:center; gap:7px; margin:7px 0; color:var(--dim); font-size:12px; cursor:pointer; }
+  #insp .f { display:flex; align-items:center; justify-content:space-between; gap:8px; margin:6px 0; } #insp .f span.l { color:var(--dim); }
+  #insp input[type=range] { flex:1; accent-color:var(--accent); } #insp .v { color:var(--accent); font-variant-numeric:tabular-nums; min-width:40px; text-align:right; }
+  #insp input[type=text] { width:88px; background:#0a1120; border:1px solid var(--line); color:var(--ink); border-radius:6px; padding:3px 6px; }
+  .readout { margin-top:7px; background:#0a1120; border:1px solid var(--line); border-radius:8px; padding:8px; font-family:ui-monospace,Menlo,Consolas,monospace; font-size:10.5px; color:#bfe3ff; white-space:pre; overflow:auto; max-height:170px; }
+  .meta { color:var(--dim); font-size:11px; margin-top:6px; line-height:1.5; }
+  .pill { display:inline-block; padding:1px 7px; border-radius:20px; font-size:11px; font-weight:700; }
+  .pill.ok { background:rgba(63,185,80,.16); color:var(--ok); } .pill.bad { background:rgba(248,81,73,.16); color:var(--bad); }
+  #hint { position:absolute; left:10px; bottom:10px; color:var(--dim); font-size:11px; background:rgba(5,9,18,.7); border:1px solid var(--line); border-radius:7px; padding:5px 9px; pointer-events:none; }
+  #armed { position:absolute; left:10px; top:10px; color:var(--accent); font-size:12px; font-weight:700; background:rgba(5,9,18,.7); border:1px solid var(--line); border-radius:7px; padding:5px 9px; pointer-events:none; }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <div id="view">
+    <canvas id="gl3d"></canvas>
+    <canvas id="glplay"></canvas>
+    <div id="armed"></div>
+    <div id="hint">orbit: drag empty · zoom: wheel · place: arm a prop then click the table · move: drag a prop · select: click · Del: delete</div>
+  </div>
+  <div id="panel">
+    <h1>Prop Studio 3D</h1>
+    <p class="sub">Place furniture on the real domed table, orbit to check it, then PLAY the layout in the actual renderer.</p>
+    <div class="row"><button class="play" id="play">▶ PLAY layout</button></div>
+
+    <h3>Arena</h3>
+    <div class="row"><select id="mode"><option value="pinball">2P pinball (lozenge)</option><option value="ffa4">FFA 4</option><option value="ffa6">FFA 6</option><option value="ffa8">FFA 8</option></select><button id="seed">load table</button></div>
+    <div class="row"><button id="reset">reset view</button><button id="clear">clear</button></div>
+
+    <h3>Palette</h3>
+    <div class="palette" id="palette"></div>
+
+    <h3>Symmetry</h3>
+    <label class="tg"><input type="checkbox" id="symOn" checked> edit fundamental → mirror to every seat</label>
+    <div class="row"><select id="symMode"><option value="mirror">mirror (across y=0)</option><option value="flip">flip (180°)</option></select></div>
+
+    <h3>Inspector <span id="validPill"></span></h3>
+    <div id="insp" class="meta">select a prop to edit…</div>
+    <div class="row"><button id="del">delete selected</button></div>
+
+    <h3>Export <span class="meta" id="count"></span></h3>
+    <div class="readout" id="readout">place props…</div>
+    <div class="row"><button id="copy">copy array</button></div>
+    <div class="meta">Shares tools/propmodel with the 2D studio — same catalogue, gate &amp; export. Out-of-ship dev harness.</div>
+  </div>
+</div>
+
+<script type="module">
+import * as THREE from 'https://esm.sh/three@0.180.0';
+import { OrbitControls } from 'https://esm.sh/three@0.180.0/examples/jsm/controls/OrbitControls.js';
+import { buildArena, domeHeight } from './engine/geometry.mjs';
+import { makeConfig } from './engine/config.mjs';
+import { headToHead, headToHeadObstacles } from './engine/presets.mjs';
+import { makeObstacles } from './engine/procgen.mjs';
+import { makeClient } from './src/client.mjs';
+import { PROP_TYPES, PROP_ORDER, makeProp, validate, expandSymmetry, exportObstacles } from './tools/propmodel.mjs';
+
+const DOME_H = 1.1;                                   // matches render.mjs (visual dome height)
+const $ = (id) => document.getElementById(id);
+const canvas = $('gl3d');
+
+// ── state ──
+let arena, cfg, R, N, symMode = 'mirror', hAt;
+let props = [], sel = -1, armed = null;
+let renderer, scene, camera, controls, floorMesh, propGroup, ghostGroup, raf = 0;
+let dragging = null;                                  // { i } while moving a prop
+let playClient = null;
+const LS = 'marble-propstudio3d-v1';
+const symmetryOn = () => $('symOn').checked;
+
+function setArena(modeKey) {
+  if (modeKey === 'pinball') cfg = headToHead();
+  else cfg = makeConfig({ N: { ffa4: 4, ffa6: 6, ffa8: 8 }[modeKey], radius: 10, paddle: true });
+  arena = buildArena(cfg); R = arena.radius; N = arena.N; hAt = (r) => domeHeight(arena, r) * DOME_H;
+  $('symMode').parentElement.style.display = N === 2 ? '' : 'none';
+}
+// three-space position of a sim point on the floor: (simX, floorHeight, simY)
+const to3 = (x, y, lift) => new THREE.Vector3(x, hAt(Math.hypot(x, y)) + (lift || 0), y);
+function fullSet() { return symmetryOn() ? expandSymmetry(props, arena, N === 2 ? symMode : 'rot') : props.slice(); }
+function inFundamental(p) { const c = p.a ? { x: (p.a.x + p.b.x) / 2, y: (p.a.y + p.b.y) / 2 } : { x: p.x, y: p.y }; if (N === 2) return c.y <= 0.0001; let phi = Math.atan2(c.y, c.x); if (phi < 0) phi += Math.PI * 2; return phi < (Math.PI * 2 / N) + 1e-6; }
+
+// ── build the editor scene ──
+function buildScene() {
+  renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+  renderer.setPixelRatio(Math.min(2, devicePixelRatio || 1));
+  scene = new THREE.Scene(); scene.background = new THREE.Color(0x05070e);
+  camera = new THREE.PerspectiveCamera(46, 1, 0.1, 400);
+  controls = new OrbitControls(camera, canvas); controls.enableDamping = true; controls.dampingFactor = 0.08;
+  scene.add(new THREE.AmbientLight(0x8095c0, 0.8));
+  const key = new THREE.DirectionalLight(0xffffff, 0.8); key.position.set(R * 0.6, R * 2, R * 0.8); scene.add(key);
+  rebuildStatic(); rebuildProps(); resetView();
+  window.addEventListener('resize', onResize); onResize();
+  if (!raf) animate();
+}
+function clearGroup(g) { if (!g) return; while (g.children.length) { const c = g.children.pop(); c.geometry && c.geometry.dispose && c.geometry.dispose(); g.remove(c); } }
+
+function rebuildStatic() {
+  // remove old static
+  for (const n of ['_static']) { const old = scene.getObjectByName(n); if (old) scene.remove(old); }
+  const stat = new THREE.Group(); stat.name = '_static';
+  // floor surface: a grid over the arena bounds, displaced to the dome height (raycast target for placement)
+  const halfW = N === 2 ? R * cfg.lozengeWidthFrac : R, halfH = R, seg = 48;
+  const geo = new THREE.PlaneGeometry(halfW * 2, halfH * 2, seg, seg); geo.rotateX(-Math.PI / 2);
+  const pos = geo.attributes.position;
+  for (let i = 0; i < pos.count; i++) { const x = pos.getX(i), z = pos.getZ(i); pos.setY(i, hAt(Math.hypot(x, z))); }
+  geo.computeVertexNormals();
+  floorMesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color: 0x0c1830, metalness: 0.1, roughness: 0.9, transparent: true, opacity: 0.92 }));
+  floorMesh.name = '_floor'; stat.add(floorMesh);
+  const wire = new THREE.Mesh(geo.clone(), new THREE.MeshBasicMaterial({ color: 0x24406e, wireframe: true, transparent: true, opacity: 0.25 })); stat.add(wire);
+  // walls + goal mouths
+  for (const e of arena.edges) {
+    if (e.owner >= 0 && e.goal) { for (const w of e.walls) stat.add(wallBox(w.a, w.b, 0x2d4472)); stat.add(wallBox(e.goal.a, e.goal.b, 0x4fc3f7, 0.35)); }
+    else stat.add(wallBox(e.a, e.b, 0x2d4472));
+  }
+  // launch keep-clear rings (advisory)
+  for (const s of arena.seats) { const g = new THREE.Mesh(new THREE.TorusGeometry(cfg.marbleRadius * 3.0, 0.04, 6, 32), new THREE.MeshBasicMaterial({ color: 0x77aa55, transparent: true, opacity: 0.5 })); g.rotation.x = -Math.PI / 2; g.position.copy(to3(s.launch.x, s.launch.y, 0.05)); stat.add(g); }
+  scene.add(stat);
+}
+function wallBox(a, b, color, h) {
+  const len = Math.hypot(b.x - a.x, b.y - a.y), hh = h || 0.9;
+  const m = new THREE.Mesh(new THREE.BoxGeometry(len, hh, 0.35), new THREE.MeshStandardMaterial({ color, metalness: 0.3, roughness: 0.6, transparent: !!h, opacity: h ? 0.5 : 1 }));
+  const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2; m.position.set(mx, hAt(Math.hypot(mx, my)) + hh / 2, my); m.rotation.y = -Math.atan2(b.y - a.y, b.x - a.x); return m;
+}
+
+// ── prop glyphs ──
+function glyphFor(o, okFlag, selected, ghost) {
+  const def = PROP_TYPES[o.type] || { color: '#888', shape: o.a ? 'segment' : 'circle' };
+  const baseCol = ghost ? 0x445066 : (!okFlag ? 0xf85149 : (selected ? 0xffffff : new THREE.Color(def.color).getHex()));
+  const mat = new THREE.MeshStandardMaterial({ color: baseCol, metalness: 0.4, roughness: 0.4, emissive: new THREE.Color(ghost ? 0x0 : def.color).multiplyScalar(ghost ? 0 : 0.25), transparent: ghost, opacity: ghost ? 0.35 : 1 });
+  let g = new THREE.Group();
+  if (o.a) {                                           // segment props (slingshot / gate): a bar along a→b
+    const len = Math.hypot(o.b.x - o.a.x, o.b.y - o.a.y), mx = (o.a.x + o.b.x) / 2, my = (o.a.y + o.b.y) / 2;
+    const bar = new THREE.Mesh(new THREE.BoxGeometry(len, 0.5, o.type === 'gate' ? 0.08 : 0.3), mat);
+    g.add(bar); g.position.copy(to3(mx, my, 0.3)); g.rotation.y = -Math.atan2(o.b.y - o.a.y, o.b.x - o.a.x);
+  } else {
+    const r = o.r || 0.5;
+    if (o.type === 'spinner') { const blade = new THREE.Mesh(new THREE.BoxGeometry(r * 2, r * 1.6, 0.06), mat); g.add(blade); g.position.copy(to3(o.x, o.y, r * 0.9)); }
+    else if (o.type === 'target') { const plate = new THREE.Mesh(new THREE.BoxGeometry(r * 2, r * 1.4, 0.12), mat); plate.rotation.x = -0.25; g.add(plate); g.position.copy(to3(o.x, o.y, r * 0.7)); }
+    else if (o.type === 'saucer' || o.type === 'magnet') { const ring = new THREE.Mesh(new THREE.TorusGeometry(r, r * 0.28, 8, 24), mat); ring.rotation.x = -Math.PI / 2; g.add(ring); g.position.copy(to3(o.x, o.y, 0.1)); }
+    else { const h = o.type === 'post' ? r * 2.2 : 0.7; const cyl = new THREE.Mesh(new THREE.CylinderGeometry(r, r * (o.type === 'bumper' ? 1.15 : 1), h, 20), mat); g.add(cyl); g.position.copy(to3(o.x, o.y, h / 2)); }
+  }
+  return g;
+}
+function rebuildProps() {
+  if (!propGroup) { propGroup = new THREE.Group(); scene.add(propGroup); } clearGroup(propGroup);
+  if (!ghostGroup) { ghostGroup = new THREE.Group(); scene.add(ghostGroup); } clearGroup(ghostGroup);
+  const full = fullSet(); const flags = validate(full, arena);
+  if (symmetryOn()) for (const o of expandSymmetry(props, arena, N === 2 ? symMode : 'rot').filter((x) => !inFundamental(x))) ghostGroup.add(glyphFor(o, true, false, true));
+  props.forEach((p, i) => { const fi = full.indexOf(p); const ok = fi >= 0 ? flags[fi].ok : true; const gl = glyphFor(p, ok, i === sel, false); gl.traverse((c) => { if (c.isMesh) c.userData.i = i; }); propGroup.add(gl); });
+  updatePanel(flags);
+}
+
+// ── raycast helpers ──
+const ray = new THREE.Raycaster(), ndc = new THREE.Vector2();
+function setNdc(ev) { const r = canvas.getBoundingClientRect(); ndc.x = ((ev.clientX - r.left) / r.width) * 2 - 1; ndc.y = -((ev.clientY - r.top) / r.height) * 2 + 1; ray.setFromCamera(ndc, camera); }
+function pickProp(ev) { setNdc(ev); const hits = ray.intersectObjects(propGroup.children, true); for (const h of hits) { let o = h.object; while (o && o.userData.i == null) o = o.parent; if (o && o.userData.i != null) return o.userData.i; } return -1; }
+function pickFloor(ev) { setNdc(ev); const h = ray.intersectObject(floorMesh, false)[0]; return h ? { x: h.point.x, y: h.point.z } : null; }
+
+// ── interaction ──
+canvas.addEventListener('pointerdown', (ev) => {
+  const i = pickProp(ev);
+  if (i >= 0) { sel = i; dragging = { i }; controls.enabled = false; rebuildProps(); return; }
+  if (armed) { const w = pickFloor(ev); if (w) place(armed, w.x, w.y); return; }
+  sel = -1; rebuildProps();   // click empty = deselect; OrbitControls handles the drag-orbit
+});
+canvas.addEventListener('pointermove', (ev) => { if (!dragging) return; const w = pickFloor(ev); if (w) moveTo(dragging.i, w.x, w.y); });
+window.addEventListener('pointerup', () => { if (dragging) { save(); dragging = null; controls.enabled = true; } });
+window.addEventListener('keydown', (ev) => { if (ev.target && /INPUT|SELECT|TEXTAREA/.test(ev.target.tagName)) return; if ((ev.key === 'Delete' || ev.key === 'Backspace') && sel >= 0) del(); });
+
+function place(type, x, y) { if (symmetryOn() && N === 2 && y > 0) y = -y; const p = makeProp(type, x, y, R, arena); if (!p) return; props.push(p); sel = props.length - 1; save(); rebuildProps(); }
+function moveTo(i, x, y) { const p = props[i]; if (!p) return; if (symmetryOn() && N === 2 && y > 0) y = -y; if (p.a) { const cx = (p.a.x + p.b.x) / 2, cy = (p.a.y + p.b.y) / 2, dx = x - cx, dy = y - cy; p.a = { x: p.a.x + dx, y: p.a.y + dy }; p.b = { x: p.b.x + dx, y: p.b.y + dy }; } else { p.x = x; p.y = y; } rebuildProps(); }
+function del() { if (sel < 0) return; props.splice(sel, 1); sel = -1; save(); rebuildProps(); }
+function upd(k, v) { if (sel < 0 || !props[sel]) return; props[sel][k] = v; save(); rebuildProps(); }
+
+// ── panel (palette + inspector + export) — propmodel-driven, same as the 2D studio ──
+function updatePanel(flags) {
+  const full = fullSet(); const bad = flags.filter((f) => !f.ok).length;
+  $('validPill').innerHTML = full.length ? (bad ? `<span class="pill bad">${bad} flagged</span>` : `<span class="pill ok">all clear</span>`) : '';
+  $('count').textContent = full.length ? full.length + ' props' : '';
+  $('readout').textContent = full.length ? exportObstacles(full).text : 'place props…';
+  const ins = $('insp');
+  if (sel < 0 || !props[sel]) { ins.className = 'meta'; ins.textContent = 'select a prop to edit…'; return; }
+  ins.className = ''; const p = props[sel], def = PROP_TYPES[p.type]; let h = `<div class="f"><b>${def.label}</b><span class="l">#${sel}</span></div>`;
+  for (const prm of def.params) { const val = p[prm.k];
+    if (prm.kind === 'bool') h += `<div class="f"><span class="l">${prm.label}</span><input type="checkbox" data-k="${prm.k}" ${val ? 'checked' : ''}></div>`;
+    else if (prm.kind === 'text') h += `<div class="f"><span class="l">${prm.label}</span><input type="text" data-k="${prm.k}" value="${val == null ? '' : String(val).replace(/"/g, '&quot;')}"></div>`;
+    else if (prm.kind === 'side') h += `<div class="f"><span class="l">${prm.label}</span><button data-k="${prm.k}" class="sidebtn">${val < 0 ? 'blocks IN ◂' : '▸ blocks OUT'}</button></div>`;
+    else h += `<div class="f"><span class="l">${prm.label}</span><input type="range" data-k="${prm.k}" min="${prm.min}" max="${prm.max}" step="${prm.step}" value="${val == null ? prm.def : val}"><span class="v" data-v="${prm.k}">${(+(val == null ? prm.def : val)).toFixed(2)}</span></div>`; }
+  ins.innerHTML = h;
+  ins.querySelectorAll('input[type=range]').forEach((el) => el.oninput = () => { upd(el.dataset.k, +el.value); const v = ins.querySelector(`[data-v="${el.dataset.k}"]`); if (v) v.textContent = (+el.value).toFixed(2); });
+  ins.querySelectorAll('input[type=checkbox]').forEach((el) => el.onchange = () => upd(el.dataset.k, el.checked));
+  ins.querySelectorAll('input[type=text]').forEach((el) => el.onchange = () => upd(el.dataset.k, el.value));
+  ins.querySelectorAll('.sidebtn').forEach((el) => el.onclick = () => upd(el.dataset.k, props[sel][el.dataset.k] < 0 ? 1 : -1));
+}
+function buildPalette() { const host = $('palette'); host.textContent = ''; for (const t of PROP_ORDER) { const def = PROP_TYPES[t]; const b = document.createElement('button'); b.innerHTML = `<span class="sw" style="background:${def.color}"></span>${def.label}`; b.onclick = () => { armed = armed === t ? null : t; [...host.children].forEach((c) => c.classList.remove('on')); if (armed) b.classList.add('on'); $('armed').textContent = armed ? 'ARMED: ' + def.label + ' — click the table' : ''; }; host.appendChild(b); } }
+
+// ── camera + loop ──
+function resetView() { const d = N === 2 ? R * 2.7 : R * (2.1 + N * 0.1), hgt = N === 2 ? R * 2.0 : R * (1.5 + N * 0.1); camera.position.set(0, hgt, d); controls.target.set(0, 0, 0); controls.update(); }
+function onResize() { const r = $('view').getBoundingClientRect(); renderer.setSize(r.width, r.height, false); camera.aspect = r.width / r.height; camera.updateProjectionMatrix(); if (playClient && playClient.render && playClient.render.resize) playClient.render.resize(); }
+function animate() { raf = requestAnimationFrame(animate); if (!playClient) { controls.update(); renderer.render(scene, camera); } }
+
+// ── PLAY: launch the real renderer with the current layout so you can test it ──
+function togglePlay() {
+  if (playClient) { playClient.destroy(); playClient = null; $('glplay').style.display = 'none'; $('gl3d').style.display = 'block'; $('play').textContent = '▶ PLAY layout'; $('play').classList.remove('on'); return; }
+  const playCfg = Object.assign({}, cfg, { obstacles: fullSet() });
+  $('gl3d').style.display = 'none'; $('glplay').style.display = 'block';
+  playClient = makeClient(THREE, { canvas: $('glplay'), hudMount: document.createElement('div'), cfg: playCfg, seat: 0, vsBots: true, difficulty: 'normal', governed: true, seed: (Date.now() & 0xffff), theme: 'neon' });
+  playClient.start(); $('play').textContent = '■ STOP (back to edit)'; $('play').classList.add('on');
+}
+
+// ── persistence + seed ──
+function save() { try { localStorage.setItem(LS, JSON.stringify({ modeKey: $('mode').value, symOn: symmetryOn(), symMode, props })); } catch (_e) {} }
+function seed() {
+  if ($('mode').value === 'pinball') { const mode = cfg.symmetry === 'mirror' ? 'mirror' : 'flip'; symMode = mode === 'flip' ? 'flip' : 'mirror'; $('symMode').value = symMode; const full = headToHeadObstacles(R, mode); props = symmetryOn() ? full.filter(inFundamental) : full; }
+  else { const full = makeObstacles(cfg, { seed: 7 }); props = symmetryOn() ? full.filter(inFundamental) : full; }
+  sel = -1; save(); rebuildProps();
+}
+
+// ── controls ──
+$('mode').onchange = () => { if (playClient) togglePlay(); setArena($('mode').value); props = []; sel = -1; rebuildStatic(); rebuildProps(); resetView(); save(); };
+$('seed').onclick = seed;
+$('reset').onclick = resetView;
+$('clear').onclick = () => { props = []; sel = -1; save(); rebuildProps(); };
+$('symOn').onchange = () => { rebuildProps(); save(); };
+$('symMode').onchange = () => { symMode = $('symMode').value; rebuildProps(); save(); };
+$('del').onclick = del;
+$('play').onclick = togglePlay;
+$('copy').onclick = async () => { try { await navigator.clipboard.writeText(exportObstacles(fullSet()).text); $('copy').textContent = 'copied ✓'; setTimeout(() => $('copy').textContent = 'copy array', 1200); } catch (_e) {} };
+
+// ── boot ──
+(function boot() {
+  let saved = null; try { saved = JSON.parse(localStorage.getItem(LS) || 'null'); } catch (_e) {}
+  const modeKey = (saved && saved.modeKey) || 'pinball'; $('mode').value = modeKey; setArena(modeKey);
+  if (saved) { $('symOn').checked = !!saved.symOn; symMode = saved.symMode || 'mirror'; $('symMode').value = symMode; props = Array.isArray(saved.props) ? saved.props : []; }
+  buildPalette(); buildScene();
+})();
+
+// ── scriptable driver (testing) ──
+window.__propstudio3d = {
+  state: () => ({ modeKey: $('mode').value, N, R, symmetry: symmetryOn(), count: props.length, expanded: fullSet().length, playing: !!playClient }),
+  list: () => props.slice(), full: () => fullSet(), flags: () => validate(fullSet(), arena),
+  add: (type, x, y) => { place(type, x, y); return props.length - 1; }, move: (i, x, y) => { moveTo(i, x, y); save(); }, remove: (i) => { sel = i; del(); },
+  seed, play: togglePlay, exportText: () => exportObstacles(fullSet()).text,
+  camera: () => ({ pos: camera.position.toArray().map((v) => +v.toFixed(2)) }),
+};
+</script>
+</body>
+</html>
