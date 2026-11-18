@@ -17,6 +17,7 @@ const SUITES = [
   "engine/schmitt.mjs",
   "engine/rails.mjs",
   "engine/railgen.mjs",
+  "engine/railfx.mjs",
   "engine/botgovernor.mjs",
   "engine/matchpacer.mjs",
   "engine/loopgovernor.mjs",

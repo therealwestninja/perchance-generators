@@ -11,6 +11,7 @@ import { makeConfig, MARBLE, LOZENGE_WIDTH_FRAC } from "./config.mjs";
 import { buildArena, domeAccel, tiltAccel } from "./geometry.mjs";
 import { sensorEffect } from "./sensors.mjs";   // pass-through / trigger furniture: gate (one-way), saucer (capture-eject), magnet
 import { makeRail, rideAdvance } from "./rails.mjs";       // pinball rail/wireform: a marble rides a centerline and is launched off
+import { makeRailFx } from "./railfx.mjs";                 // per-segment rail effects: boost/brake (ride speed) + launch (exit speed) + surface class
 import { railsForArena } from "./railgen.mjs";             // procedural rescue-rail specs (one per open seat → drop at center)
 
 function mulberry32(a) { return function () { a |= 0; a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
@@ -60,6 +61,7 @@ export function makeSim(cfgIn, opts) {
     : (cfg.rails ? railsForArena({ N, radius: arena.radius, seats: arena.seats, isClosed: (i) => closedSet.has(i) }, Object.assign({ seed: ((o.seed >>> 0) || 1) }, cfg.railOpts || {})) : []);
   const railObjs = railSpecs.map(makeRail);
   const railById = new Map(railObjs.map((r) => [r.id, r]));
+  const railFxById = new Map(railObjs.map((r, i) => [r.id, makeRailFx(railSpecs[i] && railSpecs[i].fx, r.length)]));   // a rail's effect zones (neutral when it has no `fx` → byte-identical)
   const railBySeat = new Map();                 // seat index → its rescue rail (id "rescue{index}") for the escape-catch
   for (const r of railObjs) { const mm = /^rescue(\d+)$/.exec(r.id || ""); if (mm) railBySeat.set(+mm[1], r); }
   cfg.rails = railSpecs;                         // resolve the flag → the concrete specs (the renderer reads cfg.rails)
@@ -480,9 +482,11 @@ export function makeSim(cfgIn, opts) {
       if (m._railId != null) {   // RIDING a rail: advance along the centerline each step, launch off at the exit (like the saucer, but along a path)
         const rail = railById.get(m._railId);
         if (rail) {
-          const rr = rideAdvance(m._railD || 0, rail, h);
+          const fx = railFxById.get(m._railId);                               // effects: scale the ride step by the boost/brake at this d, the exit by the launch mul
+          const sm = fx ? fx.speedMulAt(m._railD || 0) : 1;
+          const rr = rideAdvance(m._railD || 0, rail, h * sm);
           m.x = rr.x; m.y = rr.y; m.vx = 0; m.vy = 0; m.spin = 0; m.settled = false; m._railD = rr.d;
-          if (rr.done) { m.vx = rr.dir.x * rail.exitSpeed; m.vy = rr.dir.y * rail.exitSpeed; m._railId = null; events.push({ type: "railExit", id: m.id, seat: m.owner, x: m.x, y: m.y }); }
+          if (rr.done) { const lm = fx ? fx.launchMul : 1; m.vx = rr.dir.x * rail.exitSpeed * lm; m.vy = rr.dir.y * rail.exitSpeed * lm; m._railId = null; events.push({ type: "railExit", id: m.id, seat: m.owner, x: m.x, y: m.y }); }
           continue;
         }
         m._railId = null;   // stale id → drop the ride, fall through to normal physics
@@ -1136,6 +1140,15 @@ if (typeof process !== "undefined" && process.argv?.[1]?.replace(/\\/g, "/").end
     for (let i = 0; i < 400; i++) s.step(16.7);
     const pos = new Set(ms.map((mm) => s.byId(mm.id)).map((mm) => (Math.round(mm.x * 10) / 10) + "," + (Math.round(mm.y * 10) / 10)));
     ok(pos.size >= 3, "same-frame rescued marbles do NOT stack into one point (distinct positions " + pos.size + "/4)"); }
+
+  // RAIL FX (boost / launch) — PROVE THE WIRE: a boost zone rides the rail faster; a launch zone exits harder; no-fx = byte-identical.
+  { const mk = (fx) => { const s = makeSim({ N: 4, startStock: 3, radius: 14, rails: [{ id: "fxr", path: [{ x: 10, y: 0 }, { x: 0, y: 0 }], width: 1.4, speed: 10, exitSpeed: 10, fx }] }, { seed: 3 });
+      const m = s.marbles.find((x) => x.owner === 0); m.state = 1; m.settled = false; m.x = 10; m.y = 0; m._railId = "fxr"; m._railD = 0;
+      let steps = 0, exitV = 0; for (let i = 0; i < 4000; i++) { steps++; let done = false; for (const e of s.step(16.7)) if (e.type === "railExit" && e.id === m.id) { done = true; exitV = Math.hypot(s.byId(m.id).vx, s.byId(m.id).vy); } if (done) break; }
+      return { steps, exitV }; };
+    const plain = mk(null), boosted = mk([{ at: [0, 10], kind: "boost", power: 3 }]), launched = mk([{ kind: "launch", power: 4 }]);
+    ok(boosted.steps < plain.steps, "railfx BOOST: a boost zone rides the rail FASTER (" + boosted.steps + " < " + plain.steps + " steps)");
+    ok(launched.exitV > plain.exitV * 2, "railfx LAUNCH: a launch zone exits HARDER (" + launched.exitV.toFixed(1) + " vs " + plain.exitV.toFixed(1) + ")"); }
 
   if (fails) { console.log("sim.mjs: " + fails + " FAILED"); process.exit(1); }
   console.log("sim.mjs self-test PASSED — conservation, capture, win, flick, no-escape, lozenge-containment, determinism, timer, goalie-paddle, closed-seats, win-by-group, rally-accel, stun-on-hit, pinball-bumper, physics pass, pivoting flippers, scoring+banks, nudge/tilt, keep-down (extend+cap), moving/timed deflector, + sensor furniture (gate/saucer/magnet), RESCUE RAILS (catch-ride-drop w/ null control), event debounce.");
