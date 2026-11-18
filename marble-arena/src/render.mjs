@@ -34,6 +34,7 @@ export function makeRenderer(THREE, opts) {
   const GRID = 0x3a6cff;                                    // the neon grid blue
   const BG = neon ? 0x000000 : 0x0a0e18;
   const emMul = neon ? 2.1 : 1;                             // emissive boost so props glow on black (and feed bloom)
+  const NEON_PAL = [0x3a6cff, 0xff3ea5, 0xb14cff, 0xff8a2b, 0x8bff3a];   // the arcade palette: blue · pink · purple · orange · lime
 
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: !minFx, alpha: false });
   renderer.setPixelRatio(Math.min(maxDpr, (typeof devicePixelRatio !== "undefined" ? devicePixelRatio : 1)));
@@ -67,6 +68,23 @@ export function makeRenderer(THREE, opts) {
   if (neon) buildGrid();   // the glowing vector-arcade grid draped on the dome
   buildWalls();
   const pockets = buildGoalPockets();
+  if (neon) buildSpots();  // narrow overhead spotlight beams pooling colored light on the floor (arcade ceiling lights)
+
+  // ── overhead NARROW SPOTLIGHTS (neon): a ring of colored beams from above, each a real SpotLight (a colored pool on the dark
+  // floor) + a faint additive cone for the visible shaft. Blue/pink/purple/orange/lime — the dim-room arcade ceiling. ──
+  function buildSpots() {
+    const n = 4, topY = R * 2.6, floorY = hAt(0), hgt = topY - floorY, ang = 0.085;
+    const rBase = Math.tan(ang) * hgt;
+    for (let i = 0; i < n; i++) {
+      const a = (i / n) * Math.PI * 2 + 0.5, col = NEON_PAL[i % NEON_PAL.length];
+      const cx = Math.cos(a) * R * 0.66, cz = Math.sin(a) * R * 0.66;
+      const sp = new THREE.SpotLight(col, 0.45, R * 4.5, ang, 0.8, 1.6);   // a gentle colored pool, kept dim so bloom doesn't flood it
+      sp.position.set(cx, topY, cz); sp.target.position.set(cx, floorY, cz); root.add(sp.target); root.add(sp);
+      const cone = new THREE.Mesh(new THREE.ConeGeometry(rBase, hgt, 16, 1, true),
+        new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.012, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide }));
+      cone.position.set(cx, (topY + floorY) / 2, cz); root.add(cone);   // ConeGeometry apex is +Y (at the light), base −Y (on the floor) → a faint downward shaft
+    }
+  }
 
   // ── goalie paddles (cfg.paddle): one bar per seat at its goal line, owner-colored. Reshaped from a flat slab into a solid,
   // rounded, flattened CAPSULE bar (cylinder body + sphere end-caps, flattened front-to-back) so it reads as a real paddle with
@@ -221,6 +239,51 @@ export function makeRenderer(THREE, opts) {
     root.add(field.shadow); root.add(field.ball);
   }
 
+  // ── MARBLE NEON TRAILS (neon): a fading comet tail behind each live marble. One additive LineSegments buffer; the fade is baked
+  // into the vertex COLOR (bright head → black tail) so additive blending makes the tail vanish. Positions rebuilt each frame. ──
+  const TRAIL = 9;
+  let trailGeo = null, trailPos = null, trailCol = null, trailLines = null;
+  const trailHist = new Map();   // id -> flat [x,y,z,owner, …] oldest→newest
+  if (neon) {
+    const maxSeg = MAX_M * (TRAIL - 1);
+    trailPos = new Float32Array(maxSeg * 2 * 3); trailCol = new Float32Array(maxSeg * 2 * 3);
+    trailGeo = new THREE.BufferGeometry();
+    trailGeo.setAttribute("position", new THREE.BufferAttribute(trailPos, 3));
+    trailGeo.setAttribute("color", new THREE.BufferAttribute(trailCol, 3));
+    trailLines = new THREE.LineSegments(trailGeo, new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false }));
+    trailLines.frustumCulled = false; root.add(trailLines);
+  }
+  const _tc = { r: 0, g: 0, b: 0 };
+  function updateTrails(snap) {
+    const seenIds = new Set();
+    for (const m of snap.marbles) {
+      if (m.state !== 1) continue;                 // only live (moving) marbles trail
+      seenIds.add(m.id);
+      const r = Math.hypot(m.x, m.y), yTop = hAt(r) + cfg.marbleRadius;
+      let h = trailHist.get(m.id); if (!h) { h = []; trailHist.set(m.id, h); }
+      h.push(m.x, yTop, m.y, m.owner); if (h.length > TRAIL * 4) h.splice(0, h.length - TRAIL * 4);
+    }
+    for (const id of [...trailHist.keys()]) if (!seenIds.has(id)) trailHist.delete(id);
+    let s = 0; const jump2 = (R * 0.5) * (R * 0.5), maxSeg = MAX_M * (TRAIL - 1);
+    for (const h of trailHist.values()) {
+      const pts = h.length / 4; if (pts < 2) continue;
+      for (let i = 1; i < pts; i++) {
+        if (s >= maxSeg) break;
+        const o0 = (i - 1) * 4, o1 = i * 4;
+        const dx = h[o1] - h[o0], dz = h[o1 + 2] - h[o0 + 2]; if (dx * dx + dz * dz > jump2) continue;   // skip a capture/re-serve teleport
+        const col = SEAT_COLORS[h[o1 + 3] % SEAT_COLORS.length]; _tc.r = ((col >> 16) & 255) / 255; _tc.g = ((col >> 8) & 255) / 255; _tc.b = (col & 255) / 255;
+        const f0 = ((i - 1) / (pts - 1)) * 0.9, f1 = (i / (pts - 1)) * 0.9, base = s * 6;
+        trailPos[base] = h[o0]; trailPos[base + 1] = h[o0 + 1]; trailPos[base + 2] = h[o0 + 2];
+        trailPos[base + 3] = h[o1]; trailPos[base + 4] = h[o1 + 1]; trailPos[base + 5] = h[o1 + 2];
+        trailCol[base] = _tc.r * f0; trailCol[base + 1] = _tc.g * f0; trailCol[base + 2] = _tc.b * f0;
+        trailCol[base + 3] = _tc.r * f1; trailCol[base + 4] = _tc.g * f1; trailCol[base + 5] = _tc.b * f1;
+        s++;
+      }
+    }
+    trailGeo.setDrawRange(0, s * 2);
+    trailGeo.attributes.position.needsUpdate = true; trailGeo.attributes.color.needsUpdate = true;
+  }
+
   // ── aim guide: a dotted trajectory arc shown while dragging ──
   const aimDots = [];
   { const g = new THREE.SphereGeometry(cfg.marbleRadius * 0.3, 6, 6); const m = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.6 });
@@ -288,9 +351,18 @@ export function makeRenderer(THREE, opts) {
     const geo = new THREE.BoxGeometry(len, hgt, 0.35);
     const mat = new THREE.MeshStandardMaterial({ color, metalness: 0.2, roughness: 0.6, emissive: new THREE.Color(color).multiplyScalar(neon ? 0.75 : 0.12) });
     const mesh = new THREE.Mesh(geo, mat);
-    mesh.position.set((a.x + b.x) / 2, hgt / 2 + hAt(R) - 0.05, (a.y + b.y) / 2);
+    const cy = hgt / 2 + hAt(R) - 0.05;
+    mesh.position.set((a.x + b.x) / 2, cy, (a.y + b.y) / 2);
     mesh.rotation.y = -Math.atan2(dy, dx);
-    root.add(mesh); return mesh;
+    root.add(mesh);
+    // NEON TRIM (neon): bright additive running-light tubes along the wall's TOP and BOTTOM edges, in the wall's color.
+    if (neon) {
+      const yt = cy + hgt / 2 - 0.03, yb = cy - hgt / 2 + 0.03;
+      const eg = new THREE.BufferGeometry();
+      eg.setAttribute("position", new THREE.Float32BufferAttribute([a.x, yt, a.y, b.x, yt, b.y, a.x, yb, a.y, b.x, yb, b.y], 3));
+      root.add(new THREE.LineSegments(eg, new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.95, blending: THREE.AdditiveBlending, depthWrite: false })));
+    }
+    return mesh;
   }
   function buildWalls() {
     for (const e of arena.edges) {
@@ -356,6 +428,7 @@ export function makeRenderer(THREE, opts) {
     }
     if (field) field.commit(n);
     else { marbles.count = n; marbles.instanceMatrix.needsUpdate = true; if (marbles.instanceColor) marbles.instanceColor.needsUpdate = true; }
+    if (trailLines) updateTrails(snap);   // neon comet tails behind the live marbles
 
     // position goalie paddles from the snapshot (tangent offset along each edge, inset inside the goal line)
     if (snap.paddles) {
