@@ -68,8 +68,7 @@ Mine docs in `mines/`: `pinball-model-geometry-2.md` (cracked FarSight `.rez`!),
   — a flat center bay with a rim lip (keeps the dome LOOK, opens center play, keeps a drain feed). FFA N-gon keeps the paraboloid
   (its outward push feeds the ring of goals). Verified live: center 1.6%→3.6%, cells reached 103→244, banks 6→30, 0 clips/escapes.
   Revert = drop the 2 `domeProfile/domeFlatFrac` lines in `headToHead`.
-- **Other sweep findings (follow-ups):** FLIP plays livelier than MIRROR (center 3.2 vs 1.6, captures 14 vs 10) — consider flip as
-  the head-to-head default (STILL OPEN). GATES / RANDOM-4P / PLAYER-SCALING now DONE (below).
+- **Other sweep findings (follow-ups):** ~~FLIP plays livelier than MIRROR — consider flip as the head-to-head default~~ **DONE commit `62e8594`** (re-measured on the current table: banks +54%, caps +15%, center 3.0→4.6%, invariants hold; headToHead defaults to flip, mirror still reachable + byte-identical). GATES / RANDOM-4P / PLAYER-SCALING DONE (below).
 - diag.html gained a dome selector (preset default / paraboloid / flat / flatbay 0.6 / 0.65) to eyeball each geometry's heat map.
 
 ## Round 2 — 4P jam + gates + modes + player scaling (2026-11-16)
