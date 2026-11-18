@@ -41,6 +41,7 @@ const SUITES = [
   "net/emulator.mjs",
   "net/nettest.mjs",
   "net/netsecurity.mjs",
+  "tests/health.mjs",
 ];
 
 let fails = 0;
