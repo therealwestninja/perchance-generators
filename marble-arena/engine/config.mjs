@@ -131,6 +131,8 @@ export const DEFAULTS = Object.freeze({
   goalieExplode: true,     // RENDER-ONLY: when goalieSkin is on, a CONCEDE (a marble captured through that goalie) blows its skin apart, then it reforms.
   goalieMaterial: null,    // RENDER-ONLY: a skinmaterial preset name for the goalie skin ("foil" = a crumpled tin-foil ball). null = owner-coloured default.
   wallMaterial: null,      // RENDER-ONLY: "copper" = walls get a copper PLAY face (baked patina-WEAR texture) + PLASTIC backs/tips + env reflections. null = the plain lit walls.
+  wallSideHeight: null,    // RENDER-ONLY: raise the SIDE (non-goal / closed) walls to this world height, easing back down to the base (1.0) where they
+                           // meet a player's goal field so sight-lines over other fields stay open. null = every wall at the base height (byte-identical).
 });
 
 // Build a concrete ArenaConfig by merging overrides onto DEFAULTS. Clamps N to the supported set.

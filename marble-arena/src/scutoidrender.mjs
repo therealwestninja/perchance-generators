@@ -72,7 +72,10 @@ export function makeScutoidSkin(scene, THREE, tissue, opts = {}) {
     geo.setAttribute("position", posAttr);
     if (data.colors.length === data.positions.length) geo.setAttribute("color", new BA(new Float32Array(data.colors), 3));
     if (geo.computeVertexNormals) geo.computeVertexNormals();   // flat faceting: the soup shares no vertices
-    if (matDef && matDef.crumple > 0) crumpleNormals(geo, data.cells, matDef.crumple, matSeed ^ 0x1b56c4);   // the tin-foil crinkle
+    // per-cell normal crumple (the tin-foil crinkle). `o.crumple` overrides the material preset's amount, so a small in-game skin can dial
+    // the crinkle DOWN (flatter, less lumpy) without changing the preset the bench uses. Absent → the preset's own crumple (byte-identical).
+    const crumpleAmt = fin(o.crumple) ? o.crumple : (matDef ? matDef.crumple : 0);
+    if (crumpleAmt > 0) crumpleNormals(geo, data.cells, crumpleAmt, matSeed ^ 0x1b56c4);
     const mp = {
       vertexColors: matDef ? matDef.vertexColors : true,
       metalness: matDef ? matDef.metalness : (fin(o.metalness) ? o.metalness : 0.15),

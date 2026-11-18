@@ -189,10 +189,12 @@ export function makeRenderer(THREE, opts) {
       let skin = null;
       if (cfg.goalieSkin) {
         try {
-          const gsurf = goalieSurface(len, r * 1.05);
-          const tissue = buildScutoidTissue(gsurf, { seed: 7 + s.index, cellWorldSize: Math.max(0.1, len * 0.06), groutFrac: 0.09, layers: 2, shear: 0.5, thickness: r * 0.5 });
+          const gsurf = goalieSurface(len, r * 1.03);   // hug the capsule tighter (a thinner, less bulbous shell)
+          // SMALLER + FLATTER cells: a smaller cellWorldSize packs more, tighter cells; low shear keeps them tidy (not organic/lumpy); a
+          // thin crust + tight grout stops the "blobby" read. The crumple is dialled right down below so the facets lie nearly flush.
+          const tissue = buildScutoidTissue(gsurf, { seed: 7 + s.index, cellWorldSize: Math.max(0.06, len * 0.04), groutFrac: 0.055, layers: 2, shear: 0.28, thickness: r * 0.3 });
           const mName = cfg.goalieMaterial || undefined;   // e.g. "foil" -> a crumpled tin-foil ball (owner-tinted); null = the owner-coloured default
-          skin = makeScutoidSkin(grp, THREE, tissue, { damage: { seed: 7 + s.index }, metalness: 0.4, roughness: 0.42, material: mName, surface: mName ? gsurf : undefined, interior: !!mName });
+          skin = makeScutoidSkin(grp, THREE, tissue, { damage: { seed: 7 + s.index }, crumple: 0.18, metalness: 0.4, roughness: 0.42, material: mName, surface: mName ? gsurf : undefined, interior: !!mName });
           if (skin.mesh && skin.mesh.material) { skin.mesh.material.color = new THREE.Color(color); skin.mesh.material.emissive = new THREE.Color(color).multiplyScalar(mName ? 0.1 : (s.index === seat ? 0.35 : 0.12)); }
         } catch (_e) { skin = null; }
       }
@@ -237,9 +239,29 @@ export function makeRenderer(THREE, opts) {
   const _om = new THREE.Matrix4(), _oe = new THREE.Euler(), _oq = new THREE.Quaternion(), _op = new THREE.Vector3(), _os = new THREE.Vector3();
   const ZERO = new THREE.Vector3(0, 0, 0);
   if (Array.isArray(cfg.obstacles)) buildObstacles();
-  // RAIL wireforms (cfg.rails resolved to specs by the sim): draw each as a steel tube + neon edge. Opt-in → absent = no-op.
+  // RAIL wireforms (cfg.rails resolved to specs by the sim): draw each as a raised steel tube + neon edge. Opt-in → absent = no-op.
+  // The sim's rail path runs rim→center at table level; for the RENDER we make it read as an elevated FEEDER CHUTE: prepend an off-table
+  // lead-in point (so the tube begins beyond the rim, out of frame) and drape a HEIGHT profile that crests high above all table geometry at
+  // the mouth and glides down to the floor at the center, where the marble is dropped into play. Render-only — the sim path is untouched.
   let railFx = null;
-  if (Array.isArray(cfg.rails) && cfg.rails.length) { try { railFx = makeRailRender(root, THREE, { rails: cfg.rails, floorHeightAt: hAt, neon }); } catch (_e) {} }
+  if (Array.isArray(cfg.rails) && cfg.rails.length) {
+    try {
+      const peak = Math.max(2.6, R * 0.22);                         // crest height (world units) — clears the (tall) side walls + furniture
+      const leadLen = Math.max(R * 0.5, 3);                         // how far past the rim the chute mouth sits (off-frame)
+      const renderRails = cfg.rails.map((s) => {
+        const path = Array.isArray(s.path) ? s.path : null;
+        if (!path || path.length < 2) return s;
+        const E = path[0], P1 = path[1];
+        const dx = E.x - P1.x, dy = E.y - P1.y, L = Math.hypot(dx, dy);
+        if (!(L > 1e-6) || !isFinite(E.x) || !isFinite(E.y)) return s;   // degenerate → draw as-is (fail-open)
+        const lead = { x: E.x + (dx / L) * leadLen, y: E.y + (dy / L) * leadLen };   // continue the entry tangent OUTWARD, beyond the rim
+        return Object.assign({}, s, { path: [lead, ...path] });
+      });
+      // height along the (augmented) arc length d∈[0,L]: peak at the mouth (d=0) → 0 at the center drop (d=L), a smooth glide down.
+      const heightFn = (spec, d, L) => (L > 0 ? peak * Math.pow(1 - Math.min(1, Math.max(0, d / L)), 1.3) : 0);
+      railFx = makeRailRender(root, THREE, { rails: renderRails, floorHeightAt: hAt, neon, lift: 0.4, heightFn });
+    } catch (_e) {}
+  }
   function mkInst(geo, mat, count) { const m = new THREE.InstancedMesh(geo, mat, count); m.instanceMatrix.setUsage(THREE.StaticDrawUsage); m.frustumCulled = false; root.add(m); instancedTypes.push(m); return m; }
   function compose(x, y, z, sx, sy, sz, ry, rx) { _op.set(x, y, z); _oe.set(rx || 0, ry || 0, 0); _oq.setFromEuler(_oe); _os.set(sx, sy, sz); _om.compose(_op, _oq, _os); return _om; }
   function buildObstacles() {
@@ -482,11 +504,31 @@ export function makeRenderer(THREE, opts) {
     return mesh;
   }
   function buildWalls() {
+    const WALL_BASE_H = 1.0;
+    // SIDE-WALL TALL TAPER (cfg.wallSideHeight): raise the non-goal / closed "side" walls so they screen off the dead flanks, but EASE them
+    // back down to the base height near their ends (the corners where they meet a player's goal field), so sight-lines into other fields stay
+    // open. A box can't taper, so a tall side edge is subdivided into N sub-boxes whose heights follow a plateau-with-eased-ends profile.
+    const sideH = (typeof cfg.wallSideHeight === "number" && isFinite(cfg.wallSideHeight) && cfg.wallSideHeight > WALL_BASE_H) ? cfg.wallSideHeight : 0;
+    const smooth = (t) => (t <= 0 ? 0 : t >= 1 ? 1 : t * t * (3 - 2 * t));      // smoothstep
+    const taperProfile = (t) => { const r = 0.28; return Math.min(smooth(t / r), smooth((1 - t) / r)); };   // 0 at the ends, 1 across the middle plateau
     for (const e of arena.edges) {
       const open = e.owner >= 0 && !closedSet.has(e.owner);
       const color = open ? SEAT_COLORS[e.owner % SEAT_COLORS.length] : 0x39456b;
       const segs = open ? e.walls : [{ a: e.a, b: e.b }];   // closed/non-goal edges are solid full-edge walls
-      for (const w of segs) wallSeg(w.a, w.b, color, 1.0);
+      // open goal edges stay at the base height (that's the field we must see into); only the side/closed edges get the tall taper.
+      if (!open && sideH) {
+        for (const w of segs) {
+          const N = 12;   // sub-boxes along the edge; each at its own tapered height (small steps read as a smooth ramp)
+          for (let i = 0; i < N; i++) {
+            const t0 = i / N, t1 = (i + 1) / N, tm = (t0 + t1) / 2;
+            const a = { x: w.a.x + (w.b.x - w.a.x) * t0, y: w.a.y + (w.b.y - w.a.y) * t0 };
+            const b = { x: w.a.x + (w.b.x - w.a.x) * t1, y: w.a.y + (w.b.y - w.a.y) * t1 };
+            wallSeg(a, b, color, WALL_BASE_H + (sideH - WALL_BASE_H) * taperProfile(tm));
+          }
+        }
+      } else {
+        for (const w of segs) wallSeg(w.a, w.b, color, WALL_BASE_H);
+      }
     }
   }
   function buildGoalPockets() {
