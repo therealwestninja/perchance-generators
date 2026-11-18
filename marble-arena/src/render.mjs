@@ -15,6 +15,7 @@ import { makeChargeTell } from "./chargetell.mjs";
 import { makeRailRender } from "./railrender.mjs";
 import { buildScutoidTissue } from "../engine/scutoidskin.mjs";
 import { makeScutoidSkin } from "./scutoidrender.mjs";
+import { bakeWearTexture } from "../engine/copperwear.mjs";
 
 const DOME_H = 1.1;   // visual dome height (world units) — the floor mound; purely cosmetic, sim uses its own k_dome
 
@@ -80,12 +81,48 @@ export function makeRenderer(THREE, opts) {
   const key = new THREE.DirectionalLight(0xffffff, neon ? 0.55 : 0.95); key.position.set(R * 0.6, R * 2.0, R * 0.8); scene.add(key);
   const rim = new THREE.DirectionalLight(0x88aaff, neon ? 0.3 : 0.4); rim.position.set(-R, R, -R); scene.add(rim);
 
+  // ── MATERIAL REALISM (opt-in): a baked copper patina-WEAR play-face texture (copperwear) + copper/plastic wall materials; the env
+  //    reflections for the metals are captured after the scene is built (below). `wantMat` gates the env capture cost. ──
+  const wantMat = !!(cfg.goalieMaterial || cfg.wallMaterial);
+  let wearTex = null;
+  if (cfg.wallMaterial === "copper") {
+    try {
+      const baked = bakeWearTexture(64, 48, { age: 0.5, mottle: 0.35, seed: 3 });   // SIMULATE wear once, BAKE to a reusable texture
+      const rgba = new Uint8Array(baked.width * baked.height * 4);
+      for (let i = 0, j = 0; i < baked.data.length; i += 3, j += 4) { rgba[j] = baked.data[i]; rgba[j + 1] = baked.data[i + 1]; rgba[j + 2] = baked.data[i + 2]; rgba[j + 3] = 255; }
+      wearTex = new THREE.DataTexture(rgba, baked.width, baked.height);
+      if (THREE.SRGBColorSpace && "colorSpace" in wearTex) wearTex.colorSpace = THREE.SRGBColorSpace;
+      if (THREE.RepeatWrapping) { wearTex.wrapS = THREE.RepeatWrapping; wearTex.wrapT = THREE.RepeatWrapping; }
+      wearTex.needsUpdate = true;
+    } catch (_e) { wearTex = null; }
+  }
+  // a wall's materials: COPPER play-face (the worn patina texture = the rail the ball strikes) + PLASTIC backs/tips (owner-tinted, the arcade cabinet).
+  function wallMats(ownerColor) {
+    const copper = new THREE.MeshStandardMaterial({ color: new THREE.Color(wearTex ? 0xffffff : 0xb87333), map: wearTex || null, metalness: 1.0, roughness: 0.5 });
+    if (copper.envMapIntensity != null) copper.envMapIntensity = 0.95;
+    const plastic = new THREE.MeshStandardMaterial({ color: ownerColor, metalness: 0.0, roughness: 0.42, emissive: new THREE.Color(ownerColor).multiplyScalar(neon ? 0.3 : 0.08) });
+    if (plastic.envMapIntensity != null) plastic.envMapIntensity = 0.3;
+    return { copper, plastic };
+  }
+
   // ── floor: a radial dome mesh clipped to the arena polygon, with a soft radial gradient ──
   buildFloor();
   if (neon) buildGrid();   // the glowing vector-arcade grid draped on the dome
   buildWalls();
   const pockets = buildGoalPockets();
   if (neon) buildSpots();  // narrow overhead spotlight beams pooling colored light on the floor (arcade ceiling lights)
+
+  // ── ENV REFLECTIONS (opt-in, for the metal materials): capture the built neon scene into a cube map ONCE → scene.environment, so the
+  //    foil goalie + copper walls reflect the arcade table. One-time cost; guarded (a headless stub lacks CubeCamera). ──
+  if (wantMat && THREE.CubeCamera && THREE.WebGLCubeRenderTarget) {
+    try {
+      const rt = new THREE.WebGLCubeRenderTarget(128);
+      const cubeCam = new THREE.CubeCamera(0.5, 200, rt);
+      cubeCam.position.set(0, hAt(0) + R * 0.4, 0);
+      cubeCam.update(renderer, scene);
+      scene.environment = rt.texture;
+    } catch (_e) { /* no env -> metals fall back to the lights (dimmer but valid) */ }
+  }
 
   // ── RUNNING LIGHTS (neon): bright additive dots that CHASE along the wall-trim edges (top + bottom), per segment, looping — the
   // animated marquee/trim of an arcade cabinet. A single Points cloud; positions re-lerped each frame from trimSegs. ──
@@ -152,9 +189,11 @@ export function makeRenderer(THREE, opts) {
       let skin = null;
       if (cfg.goalieSkin) {
         try {
-          const tissue = buildScutoidTissue(goalieSurface(len, r * 1.05), { seed: 7 + s.index, cellWorldSize: Math.max(0.1, len * 0.06), groutFrac: 0.09, layers: 2, shear: 0.5, thickness: r * 0.5 });
-          skin = makeScutoidSkin(grp, THREE, tissue, { damage: { seed: 7 + s.index }, metalness: 0.4, roughness: 0.42 });
-          if (skin.mesh && skin.mesh.material) { skin.mesh.material.color = new THREE.Color(color); skin.mesh.material.emissive = new THREE.Color(color).multiplyScalar(s.index === seat ? 0.35 : 0.12); }
+          const gsurf = goalieSurface(len, r * 1.05);
+          const tissue = buildScutoidTissue(gsurf, { seed: 7 + s.index, cellWorldSize: Math.max(0.1, len * 0.06), groutFrac: 0.09, layers: 2, shear: 0.5, thickness: r * 0.5 });
+          const mName = cfg.goalieMaterial || undefined;   // e.g. "foil" -> a crumpled tin-foil ball (owner-tinted); null = the owner-coloured default
+          skin = makeScutoidSkin(grp, THREE, tissue, { damage: { seed: 7 + s.index }, metalness: 0.4, roughness: 0.42, material: mName, surface: mName ? gsurf : undefined, interior: !!mName });
+          if (skin.mesh && skin.mesh.material) { skin.mesh.material.color = new THREE.Color(color); skin.mesh.material.emissive = new THREE.Color(color).multiplyScalar(mName ? 0.1 : (s.index === seat ? 0.35 : 0.12)); }
         } catch (_e) { skin = null; }
       }
       root.add(grp); out.push({ mesh: grp, seat: s.index, g, mat, len, skin, _pos: 0, _wasExploding: false });
@@ -414,8 +453,20 @@ export function makeRenderer(THREE, opts) {
   function wallSeg(a, b, color, hgt) {
     const dx = b.x - a.x, dy = b.y - a.y; const len = Math.hypot(dx, dy) || 0.001;
     const geo = new THREE.BoxGeometry(len, hgt, 0.35);
-    const mat = new THREE.MeshStandardMaterial({ color, metalness: 0.2, roughness: 0.6, emissive: new THREE.Color(color).multiplyScalar(neon ? 0.75 : 0.12) });
-    const mesh = new THREE.Mesh(geo, mat);
+    let mesh;
+    if (cfg.wallMaterial === "copper") {
+      // COPPER play-face (worn) + PLASTIC backs/tips. Which long face is the PLAY side? world +Z face normal = (-dy,0,dx); the field
+      // is inward (toward origin), so +Z is the play face when (-dy,-mx)·… i.e. (dy·mx - dx·my) > 0 at the wall midpoint.
+      const { copper, plastic } = wallMats(color);
+      const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
+      const playPlusZ = (dy * mx - dx * my) > 0;
+      // BoxGeometry material-group order: [+X, -X, +Y, -Y, +Z, -Z]  (±X = tips, ±Y = top/bottom, ±Z = the two long faces)
+      const mat = [plastic, plastic, plastic, plastic, playPlusZ ? copper : plastic, playPlusZ ? plastic : copper];
+      mesh = new THREE.Mesh(geo, mat);
+    } else {
+      const mat = new THREE.MeshStandardMaterial({ color, metalness: 0.2, roughness: 0.6, emissive: new THREE.Color(color).multiplyScalar(neon ? 0.75 : 0.12) });
+      mesh = new THREE.Mesh(geo, mat);
+    }
     const cy = hgt / 2 + hAt(R) - 0.05;
     mesh.position.set((a.x + b.x) / 2, cy, (a.y + b.y) / 2);
     mesh.rotation.y = -Math.atan2(dy, dx);

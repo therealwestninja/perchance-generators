@@ -129,6 +129,8 @@ export const DEFAULTS = Object.freeze({
   goalieSkin: false,       // RENDER-ONLY (opt-in): wrap each goalie paddle in a destructible scutoid-tissue skin (scutoidskin/skindamage) —
                            // paddle/stun hits CRUSH cells into dents + holes (progressive battle damage). Off = the plain capsule (no sim effect).
   goalieExplode: true,     // RENDER-ONLY: when goalieSkin is on, a CONCEDE (a marble captured through that goalie) blows its skin apart, then it reforms.
+  goalieMaterial: null,    // RENDER-ONLY: a skinmaterial preset name for the goalie skin ("foil" = a crumpled tin-foil ball). null = owner-coloured default.
+  wallMaterial: null,      // RENDER-ONLY: "copper" = walls get a copper PLAY face (baked patina-WEAR texture) + PLASTIC backs/tips + env reflections. null = the plain lit walls.
 });
 
 // Build a concrete ArenaConfig by merging overrides onto DEFAULTS. Clamps N to the supported set.
