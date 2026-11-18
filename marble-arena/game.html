@@ -24,11 +24,14 @@
   #menu .code { font-size: 32px; font-weight: 800; letter-spacing: 6px; color: #4fc3f7; margin: 10px 0; }
   #menu .muted { font-size: 12px; opacity: .6; }
   .hide { display: none !important; }
+  /* arcade frame vignette (mined from Arcadia's dark-cornered look) — over the canvas, under the HUD; never eats input */
+  #vignette { position: absolute; inset: 0; pointer-events: none; background: radial-gradient(135% 135% at 50% 50%, transparent 58%, rgba(0,0,0,0.5) 100%); }
 </style>
 </head>
 <body>
 <div id="stage">
   <canvas id="gl"></canvas>
+  <div id="vignette"></div>
   <div id="hud"></div>
   <div id="menu">
     <div class="card" id="home">

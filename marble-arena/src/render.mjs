@@ -275,6 +275,12 @@ export function makeRenderer(THREE, opts) {
     const geo = new THREE.BufferGeometry(); geo.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
     const mat = new THREE.LineBasicMaterial({ color: GRID, transparent: true, opacity: 0.62, blending: THREE.AdditiveBlending, depthWrite: false });
     root.add(new THREE.LineSegments(geo, mat));
+    // GRID ROOM floor (deeper mine — The Wonderful End of the World's "Arcadia" level is a grid BOX, not just a grid floor): a
+    // large faint SQUARE grid beyond the arena, receding into the black fog, so the table reads as sitting inside a Tron grid world.
+    const far = R * 5, gstep = R * 0.5, baseY = hAt(R) - 0.25, fpos = [];
+    for (let v = -far; v <= far + 1e-6; v += gstep) { fpos.push(-far, baseY, v, far, baseY, v, v, baseY, -far, v, baseY, far); }
+    const fgeo = new THREE.BufferGeometry(); fgeo.setAttribute("position", new THREE.Float32BufferAttribute(fpos, 3));
+    root.add(new THREE.LineSegments(fgeo, new THREE.LineBasicMaterial({ color: GRID, transparent: true, opacity: 0.16, blending: THREE.AdditiveBlending, depthWrite: false })));
   }
 
   function wallSeg(a, b, color, hgt) {
