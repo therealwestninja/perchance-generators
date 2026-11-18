@@ -113,8 +113,15 @@ function show(cardId) { for (const c of ['home', 'lobby', 'joinCard']) $(c).clas
 // flatbay center geometry + reactive anti-stuck (sweep-proven: the paraboloid dome loiters balls; a stalled ball is nudged
 // toward the nearest open goal rather than dying at the rim — reactive beats proactive here since goals live at the rim). tools/sweep.mjs
 const DOME = { domeProfile: 'flatbay', domeFlatFrac: 0.6, unstickMs: 1600, gutterSpeed: 5 };
+// FULL VISUAL PACKAGE (the owner's pinball treatment, now applied to EVERY mode): raised rail CHUTES (+ rescue rails), a
+// destructible FOIL scutoid goalie skin, COPPER walls (baked patina-wear + env reflections) that DENT as the match wears on,
+// and TALL side walls that taper down to base at the goal fields (sight-lines). All RENDER-ONLY / opt-in except `rails`, which
+// adds deterministic rescue rails (seeded, no Math.random). The overhead spotlights already run in every neon mode, and the
+// one-time neon ENV-REFLECTION capture comes along automatically (it needs a metal material, which copper/foil now provide).
+// (flippers mode has no sliding paddle, so goalieSkin is inert there — the rest still applies.)
+const SKIN = { rails: true, goalieSkin: true, goalieMaterial: 'foil', wallMaterial: 'copper', wallSideHeight: 2.0, wallDent: true };
 // FFA config auto-scales the arena + flick power to the player count so goal mouths stay playable up to 8+ players (tools/sweep.mjs).
-function cfgNow() { return makeConfig(Object.assign({ N: players, startStock: 7, timerMs: 180000, paddle: true, paddleStun: true }, DOME, arenaScale(players))); }
+function cfgNow() { return makeConfig(Object.assign({ N: players, startStock: 7, timerMs: 180000, paddle: true, paddleStun: true }, DOME, arenaScale(players), SKIN)); }
 
 async function launch(opts) { if (client) client.destroy(); menu.style.display = 'none'; const postfx = await postfxReady; client = makeClient(THREE, Object.assign({ theme: THEME, postfx }, opts));
   // hand the LIVE sim to the renderer's charge wind-up tell (human-facing telegraph). The snapshot omits the telegraph for
@@ -126,22 +133,22 @@ async function launch(opts) { if (client) client.destroy(); menu.style.display =
 $('goLocal').onclick = () => launch({ canvas, hudMount, cfg: cfgNow(), seat: 0, vsBots: true, difficulty: diff, governed: ['easy', 'normal', 'hard', 'ace'].includes(diff), seed: (Date.now() & 0xffff) });
 
 // ── HEAD-TO-HEAD PINBALL: a tall 2-player table, your drain + flipper at the bottom, opponent mirrored at the top, pinball furniture ──
-$('goPinball').onclick = () => launch({ canvas, hudMount, cfg: headToHead({ rails: true, goalieSkin: true, goalieMaterial: 'foil', wallMaterial: 'copper', wallSideHeight: 2.0, wallDent: true }), seat: 0, vsBots: true, difficulty: diff, governed: ['easy', 'normal', 'hard', 'ace'].includes(diff), seed: (Date.now() & 0xffff) });
+$('goPinball').onclick = () => launch({ canvas, hudMount, cfg: headToHead(SKIN), seat: 0, vsBots: true, difficulty: diff, governed: ['easy', 'normal', 'hard', 'ace'].includes(diff), seed: (Date.now() & 0xffff) });
 
 // ── HEAD-TO-HEAD FLIPPERS: the same tall 2-player table, but the sliding goalie is replaced by two PIVOTING flippers you FLIP
 //    (A/← left, D/→ right, or tap the bottom-left / bottom-right of the screen). A ball through the center gap drains to the goal. ──
-$('goFlippers').onclick = () => launch({ canvas, hudMount, cfg: headToHead({ flippers: true, rails: true }), seat: 0, vsBots: true, difficulty: diff, governed: ['easy', 'normal', 'hard', 'ace'].includes(diff), seed: (Date.now() & 0xffff) });
+$('goFlippers').onclick = () => launch({ canvas, hudMount, cfg: headToHead(Object.assign({ flippers: true }, SKIN)), seat: 0, vsBots: true, difficulty: diff, governed: ['easy', 'normal', 'hard', 'ace'].includes(diff), seed: (Date.now() & 0xffff) });
 
 // ── 2-player DUAL-GOAL: you control two opposite goals on a square (mirrored movement); the bot player controls the other two ──
-$('goDual').onclick = () => launch({ canvas, hudMount, cfg: makeConfig(Object.assign({ N: 4, startStock: 7, radius: 10, timerMs: 180000, paddle: true, paddleStun: true, seatGroups: [0, 1, 0, 1] }, DOME)), controlSeats: [0, 2], vsBots: true, difficulty: diff, governed: ['easy', 'normal', 'hard', 'ace'].includes(diff), seed: (Date.now() & 0xffff) });
+$('goDual').onclick = () => launch({ canvas, hudMount, cfg: makeConfig(Object.assign({ N: 4, startStock: 7, radius: 10, timerMs: 180000, paddle: true, paddleStun: true, seatGroups: [0, 1, 0, 1] }, DOME, SKIN)), controlSeats: [0, 2], vsBots: true, difficulty: diff, governed: ['easy', 'normal', 'hard', 'ace'].includes(diff), seed: (Date.now() & 0xffff) });
 
 // ── RANDOM TABLE: a seeded procedural furniture layout (symmetric + in-zone) on the chosen player count — replayability ──
-$('goRandom').onclick = () => { const cfg = randomMatch({ N: players, startStock: 7, radius: 10, timerMs: 180000, paddle: true, paddleStun: true }); launch({ canvas, hudMount, cfg, seat: 0, vsBots: true, difficulty: diff, governed: ['easy', 'normal', 'hard', 'ace'].includes(diff), seed: (cfg.seed & 0xffff) }); };
+$('goRandom').onclick = () => { const cfg = randomMatch(Object.assign({ N: players, startStock: 7, radius: 10, timerMs: 180000, paddle: true, paddleStun: true }, SKIN)); launch({ canvas, hudMount, cfg, seat: 0, vsBots: true, difficulty: diff, governed: ['easy', 'normal', 'hard', 'ace'].includes(diff), seed: (cfg.seed & 0xffff) }); };
 
 // ── host online ──
 $('goHost').onclick = async () => {
   show('lobby'); $('lobbyRole').textContent = 'hosting'; $('waitMsg').classList.add('hide'); $('startBtn').classList.remove('hide');
-  net = makeNetClient(socketFactory()(), { create: true, cfg: Object.assign({ N: players, startStock: 7, timerMs: 180000, paddle: true, paddleStun: true, fillEmptyWithBots: fillBots }, DOME, arenaScale(players)), name: 'Host',
+  net = makeNetClient(socketFactory()(), { create: true, cfg: Object.assign({ N: players, startStock: 7, timerMs: 180000, paddle: true, paddleStun: true, fillEmptyWithBots: fillBots }, DOME, arenaScale(players), SKIN), name: 'Host',
     onRoster: (r) => { $('lobbyRoster').textContent = r.length + (r.length === 1 ? ' player' : ' players'); } });
   const info = await net.connect();
   $('lobbyCode').textContent = info.joinCode;
