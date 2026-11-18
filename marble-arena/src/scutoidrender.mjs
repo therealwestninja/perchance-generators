@@ -15,7 +15,7 @@
 import { carveCell } from "../engine/scutoidskin.mjs";
 import { makeSkinDamage } from "../engine/skindamage.mjs";
 
-const NOOP = { mesh: null, carve: () => false, carveAt: () => -1, damageAt: () => 0, destroyAt: () => 0, explode: () => {}, update: () => false, get exploding() { return false; }, dispose() {} };
+const NOOP = { mesh: null, carve: () => false, carveAt: () => -1, damageAt: () => 0, destroyAt: () => 0, explode: () => {}, reset: () => {}, update: () => false, get exploding() { return false; }, dispose() {} };
 const fin = (v) => typeof v === "number" && isFinite(v);
 
 export function makeScutoidSkin(scene, THREE, tissue, opts = {}) {
@@ -90,6 +90,7 @@ export function makeScutoidSkin(scene, THREE, tissue, opts = {}) {
   function damageAt(u, v, radius, amount) { if (!dmg) return 0; const n = dmg.damageAt(u, v, radius, amount); if (n > 0) flagDirty(); return n; }
   function destroyAt(u, v, radius) { if (!dmg) return 0; const n = dmg.destroyAt(u, v, radius); if (n > 0) flagDirty(); return n; }
   function explode(eo) { if (dmg) { dmg.explode(eo); flagDirty(); } }
+  function reset() { if (dmg) { dmg.reset(); flagDirty(); } }      // restore the intact skin (e.g. after an explosion, the goalie reforms)
   function update(dtMs) { if (!dmg) return false; const r = dmg.step(dtMs); if (r.dirty) flagDirty(); return r.dirty; }
 
   function dispose() {
@@ -98,7 +99,7 @@ export function makeScutoidSkin(scene, THREE, tissue, opts = {}) {
     try { mat && mat.dispose && mat.dispose(); } catch (_e) {}
   }
 
-  return { mesh, carve, carveAt, damageAt, destroyAt, explode, update, get exploding() { return dmg ? dmg.exploding : false; }, dispose };
+  return { mesh, carve, carveAt, damageAt, destroyAt, explode, reset, update, get exploding() { return dmg ? dmg.exploding : false; }, dispose };
 }
 
 // ── guarded self-test — `node src/scutoidrender.mjs` (fake-THREE build + carve re-upload + dispose + fail-open) ──

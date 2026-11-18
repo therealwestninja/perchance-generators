@@ -13,8 +13,23 @@ import { makeBallField } from "./ballbillboard.mjs";
 import { makeFlash } from "./flash.mjs";
 import { makeChargeTell } from "./chargetell.mjs";
 import { makeRailRender } from "./railrender.mjs";
+import { buildScutoidTissue } from "../engine/scutoidskin.mjs";
+import { makeScutoidSkin } from "./scutoidrender.mjs";
 
 const DOME_H = 1.1;   // visual dome height (world units) — the floor mound; purely cosmetic, sim uses its own k_dome
+
+// a flattened-capsule surface.at(u,v) for the goalie skin: u = around the cross-section (wraps), v = along the bar [-1,1]. LOCAL space
+// (the paddle group's own scale does the front-to-back flatten); `up` is the radial outward normal. Matches buildPaddles' capsule.
+function goalieSurface(len, r) {
+  const bodyHalf = Math.max(0, len / 2 - r);
+  const nrm = (a) => { const l = Math.hypot(a[0], a[1], a[2]) || 1; return [a[0] / l, a[1] / l, a[2] / l]; };
+  return { uWraps: true, at: (u, v) => {
+    const th = u * 2 * Math.PI, s = v * (len / 2), a = Math.abs(s) - bodyHalf;
+    let rad, nx; if (a <= 0) { rad = r; nx = 0; } else { const aa = Math.min(a, r); rad = Math.sqrt(Math.max(0, r * r - aa * aa)); nx = Math.sign(s) * aa / r; }
+    const cy = Math.cos(th), sy = Math.sin(th), rr = rad / r;
+    return { p: [s, rad * cy, rad * sy], up: nrm([nx, rr * cy, rr * sy]) };
+  } };
+}
 
 export function makeRenderer(THREE, opts) {
   const o = opts || {};
@@ -132,10 +147,21 @@ export function makeRenderer(THREE, opts) {
       for (const sgn of [-1, 1]) { const cap = new THREE.Mesh(new THREE.SphereGeometry(r, 12, 10), mat); cap.position.x = sgn * (len / 2 - r); grp.add(cap); }
       grp.scale.set(1, 0.92, 0.72);                                    // flatten front-to-back → a rounded bar, not a tube
       grp.rotation.y = -Math.atan2(g.dir.y, g.dir.x);
-      root.add(grp); out.push({ mesh: grp, seat: s.index, g, mat });
+      // opt-in DESTRUCTIBLE SKIN: wrap the capsule in a tight-cell scutoid tissue (a shell just proud of the core, so holes reveal the
+      // capsule beneath); paddle/stun hits crush cells → dents → holes; a concede explodes it. Owner-tinted. Fail-open (no skin on error).
+      let skin = null;
+      if (cfg.goalieSkin) {
+        try {
+          const tissue = buildScutoidTissue(goalieSurface(len, r * 1.05), { seed: 7 + s.index, cellWorldSize: Math.max(0.1, len * 0.06), groutFrac: 0.09, layers: 2, shear: 0.5, thickness: r * 0.5 });
+          skin = makeScutoidSkin(grp, THREE, tissue, { damage: { seed: 7 + s.index }, metalness: 0.4, roughness: 0.42 });
+          if (skin.mesh && skin.mesh.material) { skin.mesh.material.color = new THREE.Color(color); skin.mesh.material.emissive = new THREE.Color(color).multiplyScalar(s.index === seat ? 0.35 : 0.12); }
+        } catch (_e) { skin = null; }
+      }
+      root.add(grp); out.push({ mesh: grp, seat: s.index, g, mat, len, skin, _pos: 0, _wasExploding: false });
     }
     return out;
   }
+  const paddleBySeat = new Map(paddles.map((p) => [p.seat, p]));       // seat → paddle, for the event-driven goalie damage
 
   // ── pivoting flippers (cfg.flippers): two tapered bats per goal, each pivoting at its wide BASE about the vertical axis — the
   // authentic flipper the mines nailed (tapered base→tip, base pivot). Angles come from snapshot.flippers each frame. ──
@@ -482,6 +508,9 @@ export function makeRenderer(THREE, opts) {
         const ptlt = snap.tilted && snap.tilted[p.seat];
         p.mesh.rotation.z = stun ? 1.1 : 0;
         if (p.mat && p.mat.emissive) p.mat.emissive.setHex(SEAT_COLORS[p.seat % SEAT_COLORS.length]).multiplyScalar((stun || ptlt) ? 0.05 : (p.seat === seat ? 0.5 : 0.22));
+        // goalie skin: advance an active explosion; when a burst finishes, REFORM the intact skin. `_pos` feeds the hit→(u,v) map in onEvent.
+        p._pos = pos;
+        if (p.skin) { p.skin.update(dtMs); if (p._wasExploding && !p.skin.exploding) p.skin.reset(); p._wasExploding = p.skin.exploding; }
       }
     }
 
@@ -541,6 +570,16 @@ export function makeRenderer(THREE, opts) {
   let trauma = 0;
   const addTrauma = (a) => { trauma = Math.min(1, trauma + a); };
 
+  // drive the goalie skin from a sim impact: map the world hit (x,y) to the bar's LOCAL (u,v) and crush a cluster of cells there.
+  function goalieHit(st, ex, ey, amt) {
+    const p = paddleBySeat.get(st); if (!p || !p.skin || p.skin.exploding || ex == null) return;
+    const gc = p.g, inset = cfg.paddleInset;
+    const gcx = gc.center.x + gc.outward.x * (-inset), gcy = gc.center.y + gc.outward.y * (-inset);
+    const along = (ex - gcx) * gc.dir.x + (ey - gcy) * gc.dir.y;      // the impact's coord along the goal edge
+    const v = Math.max(-1, Math.min(1, (along - (p._pos || 0)) / ((p.len / 2) || 1)));   // minus the bar's position = local along-coord
+    p.skin.damageAt(0.25, v, 0.3, amt);                               // u 0.25 = the visible TOP of the bar; crush a cluster around the hit
+  }
+
   // spawn FX from a sim capture/bounce event (called by the client)
   function onEvent(e) {
     if (e.x != null && (e.type === "spinner" || e.type === "saucer" || e.type === "magnet")) flash.hit(posKey(e.x, e.y));   // pulse the furniture
@@ -550,13 +589,17 @@ export function makeRenderer(THREE, opts) {
       juice.burst(e.x, yy, e.y, { n: 24, color, speed: 7, life: 0.7, gravity: -5 });
       addTrauma(0.4);
       juice.flashTarget("m" + e.id, { color: "#ffffff", hold: 0.06, fade: 0.3 });
+      // CONCEDE → the beaten goalie's skin blows apart (reforms when the burst ends, in update). e.to = the conceding seat's goal.
+      if (cfg.goalieExplode) { const pp = paddleBySeat.get(e.to); if (pp && pp.skin && !pp.skin.exploding) pp.skin.explode({ speed: 9, up: 6, gravity: 20, ms: 1100 }); }
     } else if (e.type === "stun") {
       juice.burst(e.x, hAt(Math.hypot(e.x, e.y)) + 0.3, e.y, { n: 20, color: "#fff2a8", speed: 7, life: 0.6, gravity: -4 });
       addTrauma(e.seat === seat ? 0.6 : 0.3);
+      goalieHit(e.seat, e.x, e.y, 0.7);        // a knockout crushes the skin harder (toward holes)
     } else if (e.type === "paddle") {
       const color = hexs(SEAT_COLORS[e.seat % SEAT_COLORS.length]);
       juice.burst(e.x, hAt(Math.hypot(e.x, e.y)) + 0.25, e.y, { n: 10, color, speed: 5, life: 0.4, gravity: -5 });
       if (e.seat === seat) addTrauma(0.22);
+      goalieHit(e.seat, e.x, e.y, 0.35);       // a deflection dents the skin a little (progressive battle damage)
     } else if (e.type === "flipper") {
       const color = hexs(SEAT_COLORS[e.seat % SEAT_COLORS.length]);
       juice.burst(e.x, hAt(Math.hypot(e.x, e.y)) + 0.25, e.y, { n: 12, color, speed: 6, life: 0.4, gravity: -5 });
@@ -617,6 +660,7 @@ export function makeRenderer(THREE, opts) {
 
   // free GL resources on teardown — the client relaunches on every menu start, so without this each match leaks a scene + GL context.
   function dispose() {
+    try { for (const p of paddles) if (p.skin && p.skin.dispose) p.skin.dispose(); } catch (_e) {}
     try { if (railFx && railFx.dispose) railFx.dispose(); } catch (_e) {}
     try { scene.traverse((obj) => { if (obj.geometry && obj.geometry.dispose) obj.geometry.dispose(); const mm = obj.material; if (mm) (Array.isArray(mm) ? mm : [mm]).forEach((x) => { try { x && x.dispose && x.dispose(); } catch (_e) {} }); }); } catch (_e) {}
     try { renderer.dispose(); } catch (_e) {}

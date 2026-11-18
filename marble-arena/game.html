@@ -126,7 +126,7 @@ async function launch(opts) { if (client) client.destroy(); menu.style.display =
 $('goLocal').onclick = () => launch({ canvas, hudMount, cfg: cfgNow(), seat: 0, vsBots: true, difficulty: diff, governed: ['easy', 'normal', 'hard', 'ace'].includes(diff), seed: (Date.now() & 0xffff) });
 
 // ── HEAD-TO-HEAD PINBALL: a tall 2-player table, your drain + flipper at the bottom, opponent mirrored at the top, pinball furniture ──
-$('goPinball').onclick = () => launch({ canvas, hudMount, cfg: headToHead({ rails: true }), seat: 0, vsBots: true, difficulty: diff, governed: ['easy', 'normal', 'hard', 'ace'].includes(diff), seed: (Date.now() & 0xffff) });
+$('goPinball').onclick = () => launch({ canvas, hudMount, cfg: headToHead({ rails: true, goalieSkin: true }), seat: 0, vsBots: true, difficulty: diff, governed: ['easy', 'normal', 'hard', 'ace'].includes(diff), seed: (Date.now() & 0xffff) });
 
 // ── HEAD-TO-HEAD FLIPPERS: the same tall 2-player table, but the sliding goalie is replaced by two PIVOTING flippers you FLIP
 //    (A/← left, D/→ right, or tap the bottom-left / bottom-right of the screen). A ball through the center gap drains to the goal. ──

@@ -126,6 +126,9 @@ export const DEFAULTS = Object.freeze({
   rails: null,             // pinball RAIL/wireform tracks (opt-in). A spec array [{id,path:[{x,y}],width,speed,exitSpeed,kind}], OR `true` to
                            // auto-generate RESCUE rails (one per open seat → drop at center): an escaped marble is ridden back in, not conceded.
   railOpts: null,          // options for the `rails:true` auto-generator (railgen.railsForArena): { width, speed, exitSpeed, bow, drop }
+  goalieSkin: false,       // RENDER-ONLY (opt-in): wrap each goalie paddle in a destructible scutoid-tissue skin (scutoidskin/skindamage) —
+                           // paddle/stun hits CRUSH cells into dents + holes (progressive battle damage). Off = the plain capsule (no sim effect).
+  goalieExplode: true,     // RENDER-ONLY: when goalieSkin is on, a CONCEDE (a marble captured through that goalie) blows its skin apart, then it reforms.
 });
 
 // Build a concrete ArenaConfig by merging overrides onto DEFAULTS. Clamps N to the supported set.
