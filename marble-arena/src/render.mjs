@@ -27,13 +27,20 @@ export function makeRenderer(THREE, opts) {
   const ballStyle = o.ballStyle || "billboard";
   const minFx = !!o.minFx;
   const maxDpr = o.maxDpr || 2;
+  // VISUAL THEME (Phase-4): "neon" = a vintage-80s vector-arcade look (pure black, a glowing blue grid floor, high-emissive
+  // neon props, optional bloom + a win firework) — mined from The Wonderful End of the World's "videogame" skycube (black field,
+  // thin blue grid). Default (undefined) keeps the original dark-navy lit look, so diag/headless/other callers are unchanged.
+  const neon = o.theme === "neon";
+  const GRID = 0x3a6cff;                                    // the neon grid blue
+  const BG = neon ? 0x000000 : 0x0a0e18;
+  const emMul = neon ? 2.1 : 1;                             // emissive boost so props glow on black (and feed bloom)
 
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: !minFx, alpha: false });
   renderer.setPixelRatio(Math.min(maxDpr, (typeof devicePixelRatio !== "undefined" ? devicePixelRatio : 1)));
   renderer.shadowMap.enabled = false;
   const scene = new THREE.Scene();
-  scene.background = new THREE.Color(0x0a0e18);
-  if (THREE.Fog) scene.fog = new THREE.Fog(0x0a0e18, R * 2.4, R * 5.2);
+  scene.background = new THREE.Color(BG);
+  if (THREE.Fog) scene.fog = new THREE.Fog(BG, R * (neon ? 3.0 : 2.4), R * (neon ? 6.8 : 5.2));
 
   // camera — gentle perspective, tilted 3/4 top-down, auto-framed to the arena
   const camera = new THREE.PerspectiveCamera(46, 1, 0.1, 400);
@@ -51,12 +58,13 @@ export function makeRenderer(THREE, opts) {
   root.rotation.y = -(Math.PI / 2 - myAngle);   // bring the seat's outward direction to world −Z (screen bottom/front)
 
   // lights
-  scene.add(new THREE.AmbientLight(0x6677aa, 0.7));
-  const key = new THREE.DirectionalLight(0xffffff, 0.95); key.position.set(R * 0.6, R * 2.0, R * 0.8); scene.add(key);
-  const rim = new THREE.DirectionalLight(0x88aaff, 0.4); rim.position.set(-R, R, -R); scene.add(rim);
+  scene.add(new THREE.AmbientLight(neon ? 0x1a2744 : 0x6677aa, neon ? 0.45 : 0.7));
+  const key = new THREE.DirectionalLight(0xffffff, neon ? 0.55 : 0.95); key.position.set(R * 0.6, R * 2.0, R * 0.8); scene.add(key);
+  const rim = new THREE.DirectionalLight(0x88aaff, neon ? 0.3 : 0.4); rim.position.set(-R, R, -R); scene.add(rim);
 
   // ── floor: a radial dome mesh clipped to the arena polygon, with a soft radial gradient ──
   buildFloor();
+  if (neon) buildGrid();   // the glowing vector-arcade grid draped on the dome
   buildWalls();
   const pockets = buildGoalPockets();
 
@@ -232,7 +240,7 @@ export function makeRenderer(THREE, opts) {
     // concentric rings fanned into triangles; z displaced by the dome; vertex-colored gradient
     const RINGS = 20, SEG = Math.max(24, arena.N * 8);
     const pos = [], col = [], idx = [];
-    const cTop = new THREE.Color(0x24314f), cRim = new THREE.Color(0x121a2e);
+    const cTop = new THREE.Color(neon ? 0x05080f : 0x24314f), cRim = new THREE.Color(neon ? 0x01020a : 0x121a2e);
     pos.push(0, hAt(0), 0); col.push(cTop.r, cTop.g, cTop.b);
     for (let ri = 1; ri <= RINGS; ri++) {
       const rr = (ri / RINGS) * R * 1.02;
@@ -254,10 +262,25 @@ export function makeRenderer(THREE, opts) {
     const floor = new THREE.Mesh(geo, mat); root.add(floor);
   }
 
+  // ── neon GRID: concentric rings + radial spokes of glowing blue line, draped on the dome surface (sampled via hAt), additive so
+  // it reads as self-lit vector light on black. The vintage-arcade floor. Only built in the neon theme. ──
+  function buildGrid() {
+    const RINGS = 7, SEG = Math.max(56, arena.N * 16), SPOKES = Math.max(16, arena.N * 4), SUB = RINGS * 4;
+    const pos = [];
+    const push = (x1, z1, x2, z2) => { pos.push(x1, hAt(Math.hypot(x1, z1)) + 0.04, z1, x2, hAt(Math.hypot(x2, z2)) + 0.04, z2); };
+    for (let ri = 1; ri <= RINGS; ri++) { const rr = (ri / RINGS) * R; let px = null, pz = null;
+      for (let si = 0; si <= SEG; si++) { const a = (si / SEG) * Math.PI * 2, x = Math.cos(a) * rr, z = Math.sin(a) * rr; if (px !== null) push(px, pz, x, z); px = x; pz = z; } }
+    for (let k = 0; k < SPOKES; k++) { const a = (k / SPOKES) * Math.PI * 2, cx = Math.cos(a), cz = Math.sin(a); let px = null, pz = null;
+      for (let si = 0; si <= SUB; si++) { const rr = (si / SUB) * R, x = cx * rr, z = cz * rr; if (px !== null) push(px, pz, x, z); px = x; pz = z; } }
+    const geo = new THREE.BufferGeometry(); geo.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+    const mat = new THREE.LineBasicMaterial({ color: GRID, transparent: true, opacity: 0.62, blending: THREE.AdditiveBlending, depthWrite: false });
+    root.add(new THREE.LineSegments(geo, mat));
+  }
+
   function wallSeg(a, b, color, hgt) {
     const dx = b.x - a.x, dy = b.y - a.y; const len = Math.hypot(dx, dy) || 0.001;
     const geo = new THREE.BoxGeometry(len, hgt, 0.35);
-    const mat = new THREE.MeshStandardMaterial({ color, metalness: 0.2, roughness: 0.6, emissive: new THREE.Color(color).multiplyScalar(0.12) });
+    const mat = new THREE.MeshStandardMaterial({ color, metalness: 0.2, roughness: 0.6, emissive: new THREE.Color(color).multiplyScalar(neon ? 0.75 : 0.12) });
     const mesh = new THREE.Mesh(geo, mat);
     mesh.position.set((a.x + b.x) / 2, hgt / 2 + hAt(R) - 0.05, (a.y + b.y) / 2);
     mesh.rotation.y = -Math.atan2(dy, dx);
@@ -285,6 +308,18 @@ export function makeRenderer(THREE, opts) {
       mesh.userData.base = 0.45; root.add(mesh); out.push({ mesh, seat: e.owner });
     }
     return out;
+  }
+
+  // ── optional BLOOM (neon theme): an UnrealBloom pass makes the emissive props/grid/marbles actually glow. The composer classes
+  // are INJECTED via opts.postfx (game.html imports them from esm.sh) so this module stays import-pure; skipped headless + min-fx. ──
+  let composer = null;
+  if (neon && !minFx && o.postfx && o.postfx.EffectComposer && o.postfx.RenderPass && o.postfx.UnrealBloomPass) {
+    try {
+      const { EffectComposer, RenderPass, UnrealBloomPass } = o.postfx;
+      composer = new EffectComposer(renderer);
+      composer.addPass(new RenderPass(scene, camera));
+      composer.addPass(new UnrealBloomPass(new THREE.Vector2(1, 1), 1.05, 0.6, 0.62));   // strength, radius, threshold — bloom the bright neon vividly, keep black black
+    } catch (_e) { composer = null; }   // fail-open: any addon hiccup → plain render
   }
 
   // frame loop input
@@ -436,6 +471,10 @@ export function makeRenderer(THREE, opts) {
       if (e.seat === seat) addTrauma(0.14);
     } else if (e.type === "win") {
       addTrauma(0.95);
+      // WIN CELEBRATION: a ring of owner-colored neon fireworks + a white centre pop (reads in both themes; blooms in neon).
+      const wc = hexs(SEAT_COLORS[(e.seat != null ? e.seat : 0) % SEAT_COLORS.length]);
+      for (let k = 0; k < 6; k++) { const a = (k / 6) * Math.PI * 2; juice.burst(Math.cos(a) * R * 0.33, hAt(0) + 0.6, Math.sin(a) * R * 0.33, { n: 26, color: wc, speed: 11, life: 1.2, gravity: -3 }); }
+      juice.burst(0, hAt(0) + 0.8, 0, { n: 40, color: "#ffffff", speed: 9, life: 1.0, gravity: -2 });
     }
   }
 
@@ -447,8 +486,8 @@ export function makeRenderer(THREE, opts) {
     }
   }
 
-  function resize(w, hgt) { renderer.setSize(w, hgt, false); camera.aspect = w / hgt; camera.updateProjectionMatrix(); }
-  function render() { renderer.render(scene, camera); }
+  function resize(w, hgt) { renderer.setSize(w, hgt, false); if (composer) composer.setSize(w, hgt); camera.aspect = w / hgt; camera.updateProjectionMatrix(); }
+  function render() { if (composer) composer.render(); else renderer.render(scene, camera); }
 
   return { scene, camera, renderer, root, update, onEvent, showAim, resize, render, juice, idToInstance,
     setChargeSim, chargeTell,

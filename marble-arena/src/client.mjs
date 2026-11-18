@@ -60,7 +60,7 @@ export function makeClient(THREE, opts) {
   const ctrlSet = new Set(controlSeats);
   // mirror sign per controlled seat: the primary moves 1:1, the others mirror (−1) so one gesture sweeps both goals coherently
   const mirrorSign = (s) => (s === seat ? 1 : -1);
-  const render = makeRenderer(THREE, { canvas, arena: core.arena, cfg: core.cfg, seat, ballStyle: o.ballStyle, minFx: o.minFx, maxDpr: o.maxDpr });
+  const render = makeRenderer(THREE, { canvas, arena: core.arena, cfg: core.cfg, seat, ballStyle: o.ballStyle, minFx: o.minFx, maxDpr: o.maxDpr, theme: o.theme, postfx: o.postfx });
   const myGroup = core.groupOf ? core.groupOf(seat) : seat;
   const hud = makeHud({ mount: hudMount, seat, N, mineSeats: controlSeats, myGroup, closedSeats: core.cfg.closedSeats });
   // sound (always; silent until a user gesture resumes the AudioContext) + score overlay (only when there's furniture to score)
