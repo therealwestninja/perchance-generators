@@ -20,7 +20,9 @@ export function mirrorObstacles(obs, mode) {
 // 0.62/0.66, R=9/11): a back drop-target bank, a center pop bumper flanked by a saucer (L) + a tight magnet (R), two side
 // pops, a spinner, and the lower funnel slings toward the flipper. All positions are fractions of R (table-width-independent),
 // and nothing crosses the midline or sits in front of a goal mouth. (The old layout packed 13 props edge-to-edge with a huge
-// R*0.17 magnet ring that swallowed its neighbours — fixed to a tight R*0.082 ring + strength 70 to keep the pull.)
+// R*0.17 magnet ring that swallowed its neighbours — fixed to a tight ring. Magnet REACH-TUNED (probe-measured, 2026-11-17):
+// hit-count is driven by RADIUS not strength, so r R*0.082→R*0.060 + strength 70→40 drops the magnet from ~3x every other prop
+// (703 field-ticks) to in-line (~260), a subtle save-assist not a black hole; slings/bumpers/bank balance + 0 clip/escape hold.)
 export function headToHeadObstacles(radius, mode, opts) {
   const R = radius || 11;
   const op = opts || {};
@@ -32,7 +34,7 @@ export function headToHeadObstacles(radius, mode, opts) {
     // center pop bumper, with a feature on each side: saucer LEFT, a tight-ring magnet RIGHT
     { type: "bumper", x: 0, y: -R * 0.42, r: R * 0.082, kick: 8 },
     { type: "saucer", x: -R * 0.40, y: -R * 0.42, r: R * 0.059, holdMs: 650, ejectSpeed: 16, points: 200 },  // capture-and-eject
-    { type: "magnet", x:  R * 0.40, y: -R * 0.42, r: R * 0.082, strength: 70 },                              // tight save-magnet
+    { type: "magnet", x:  R * 0.40, y: -R * 0.42, r: R * 0.060, strength: 40 },                              // tight save-magnet (reach-tuned: it's a subtle flank assist, not a dominant attractor)
     // side pop bumpers
     { type: "bumper", x: -R * 0.236, y: -R * 0.61, r: R * 0.069, kick: 7 },
     { type: "bumper", x:  R * 0.236, y: -R * 0.61, r: R * 0.069, kick: 7 },
