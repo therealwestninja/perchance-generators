@@ -42,6 +42,7 @@
       <option value="funnel">Funnel (converging pair)</option>
       <option value="launcher">Launcher (ramp kick)</option>
       <option value="break">Break (gap — marble flies)</option>
+      <option value="ribbon">Ribbon (jagged → smooth)</option>
       <option value="arena">Arena rescue set (per seat)</option>
     </select>
 
@@ -62,6 +63,7 @@
       <button id="lTrail" class="tog on">Trail</button>
     </div>
     <div class="row"><button id="lTop" class="tog">Top-down</button><button id="lSpin" class="tog">Auto-spin</button></div>
+    <div class="row"><button id="lFair" class="tog on" title="centripetal Catmull-Rom + Chaikin fairing (engine/ribbon.mjs) — OFF shows the raw uniform-CR wave">Smoothing</button></div>
 
     <div class="readout" id="readout"></div>
     <div class="legend">Drag the canvas to orbit · scroll to zoom. The marble rides the rail by arc-length (engine/rails.mjs rideAdvance); the wireform is engine/railrender.mjs; specs come from engine/railgen.mjs or inline authoring. Impossible-for-pinball types (funnel / launcher / break) are prototyped here before wiring into the sim.</div>
@@ -73,6 +75,7 @@ import * as THREE from 'https://esm.sh/three@0.180.0';
 import { makeRail, rideAdvance } from './engine/rails.mjs';
 import { rescueRail, railsForArena } from './engine/railgen.mjs';
 import { makeRailRender } from './src/railrender.mjs';
+import { smoothPath, catmullRom } from './engine/ribbon.mjs';
 
 const $ = (id) => document.getElementById(id);
 const canvas = $('c');
@@ -97,6 +100,8 @@ let railObj = null, railFx = null, zoneFx = null;
 
 // ── inline authoring for shapes not in railgen (the studio prototypes new types) ──
 function flat(path, kind, speed, exitSpeed, width) { return { id:'studio', path, width, speed, exitSpeed, kind: kind||'feed' }; }
+// smooth control points to a pinball-smooth rail (centripetal CR + Chaikin), or show the raw uniform-CR WAVE when Smoothing is off.
+function smoothOrRaw(ctrl) { const n = +$('samples').value|0; return $('lFair').classList.contains('on') ? smoothPath(ctrl, { samples: Math.max(16, n*2), fair: 2 }) : catmullRom(ctrl, 6, { alpha: 0 }); }
 function sampleBezier(p0,c1,c2,p3,n){ const out=[]; for(let i=0;i<=n;i++){ const t=i/n,u=1-t,a=u*u*u,b=3*u*u*t,c=3*u*t*t,e=t*t*t; out.push({x:a*p0.x+b*c1.x+c*c2.x+e*p3.x, y:a*p0.y+b*c1.y+c*c2.y+e*p3.y}); } return out; }
 
 function buildSpec() {
@@ -105,7 +110,8 @@ function buildSpec() {
   if (t === 'rescue')   return [ rescueRail({ from:{x:9,y:-7}, to:{x:0,y:0}, bow, width, speed, exitSpeed, samples }) ];
   if (t === 'straight') return [ flat([{x:-9,y:-4},{x:9,y:4}], 'feed', speed, exitSpeed, width) ];
   if (t === 'scurve')   return [ flat(sampleBezier({x:-9,y:-5},{x:-2,y:-5+bow*18},{x:2,y:5-bow*18},{x:9,y:5}, samples), 'feed', speed, exitSpeed, width) ];
-  if (t === 'zigzag')   { const p=[]; for(let i=0;i<=6;i++){ p.push({x:-9+i*3, y:(i%2?1:-1)*bow*6}); } return [ flat(p,'feed',speed,exitSpeed,width) ]; }
+  if (t === 'zigzag')   { const p=[]; for(let i=0;i<=6;i++){ p.push({x:-9+i*3, y:(i%2?1:-1)*bow*6}); } return [ flat(smoothOrRaw(p),'feed',speed,exitSpeed,width) ]; }
+  if (t === 'ribbon')   { const ctrl=[{x:-9,y:-6},{x:-5,y:-6.5},{x:-4,y:-2},{x:0,y:-3},{x:2,y:3},{x:6,y:2},{x:9,y:6}]; return [ flat(smoothOrRaw(ctrl),'feed',speed,exitSpeed,width) ]; }
   if (t === 'funnel')   { // two converging rails → a drop point (a capture cone, impossible on a real table)
       const L = rescueRail({ from:{x:-9,y:-7}, to:{x:0,y:0}, bow:-Math.abs(bow), width, speed, exitSpeed, samples, id:'funL' });
       const R = rescueRail({ from:{x:9,y:-7},  to:{x:0,y:0}, bow: Math.abs(bow), width, speed, exitSpeed, samples, id:'funR' });
@@ -177,7 +183,7 @@ addEventListener('resize', resize);
 for (const id of ['bow','width','samples','speed','exit']) $(id).oninput = () => { $(id+'v').textContent = (id==='samples'? (+$(id).value|0) : (+$(id).value).toFixed(id==='width'?1:2)); if(id==='bow'||id==='width'||id==='samples') rebuild(); };
 $('type').onchange = rebuild;
 $('spawn').onclick = resetRide;
-for (const id of ['lNeon','lZone']) $(id).onclick = () => { $(id).classList.toggle('on'); rebuild(); };
+for (const id of ['lNeon','lZone','lFair']) $(id).onclick = () => { $(id).classList.toggle('on'); rebuild(); };
 for (const id of ['loop','lTrail','lTop','lSpin']) $(id).onclick = () => { $(id).classList.toggle('on'); if(id==='lSpin') spin=$(id).classList.contains('on'); };
 
 function readout(){ const r=rails[railIdx]; $('readout').innerHTML = `rails <b>${rails.length}</b> · active len <b>${r?r.length.toFixed(2):'—'}</b> · d <b>${d.toFixed(1)}</b> · ${flying?'<b>flying</b>':'riding'} · type <b>${$('type').value}</b>`; }
