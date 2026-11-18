@@ -30,6 +30,8 @@ const SUITES = [
   "engine/walldents.mjs",
   "engine/lighting.mjs",
   "engine/emitters.mjs",
+  "engine/surfaces.mjs",
+  "engine/wallseams.mjs",
   "engine/ribbon.mjs",
   "engine/botgovernor.mjs",
   "engine/matchpacer.mjs",
@@ -64,6 +66,8 @@ const SUITES = [
   "tools/lightmodel.mjs",
   "tools/railmodel.mjs",
   "tools/emittermodel.mjs",
+  "tools/surfacemodel.mjs",
+  "tools/seammodel.mjs",
   "tests/health.mjs",
 ];
 

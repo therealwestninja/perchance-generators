@@ -9,6 +9,9 @@
 import { domeHeight } from "../engine/geometry.mjs";
 import { resolveRig } from "../engine/lighting.mjs";   // the LIGHT RIG: all lighting constants, overridable via cfg.lighting (default = byte-identical)
 import { resolveEmitters, makeEmitterSim } from "../engine/emitters.mjs";   // decorative particle emitters (cfg.emitters; absent = none = byte-identical)
+import { resolveSurfaces, hasOverride } from "../engine/surfaces.mjs";       // per-surface material/bump OVERRIDE (cfg.surfaces; absent = no override = byte-identical)
+import { resolveSeams, applySeam } from "../engine/wallseams.mjs";           // wall-seam NUDGE (cfg.wallSeams; absent = identity = byte-identical)
+import { material as skinPreset } from "../engine/skinmaterial.mjs";         // PBR presets (foil/copper/steel/gold/plastic/flesh) for the surface override
 import { SEAT_COLORS } from "../engine/config.mjs";
 import { makeJuice3d } from "../vendor/juice3d.mjs";
 import { makeBallField } from "./ballbillboard.mjs";
@@ -54,6 +57,27 @@ export function makeRenderer(THREE, opts) {
   // LIGHT RIG: every lighting constant, resolved from cfg.lighting over the defaults. With no override the rig reproduces these
   // exact values → byte-identical render; the 3D editor (propstudio3d) can override any of them. See engine/lighting.mjs.
   const RIG = resolveRig(cfg, { R, neon });
+  // ── per-surface MATERIAL OVERRIDE (cfg.surfaces) + wall-SEAM NUDGE (cfg.wallSeams): both pure override/identity layers — absent
+  //    config applies NOTHING, so the default render is byte-identical. surfMat builds a MeshStandardMaterial from a skinmaterial
+  //    preset (+ an optional procedural bump normal-map); the seam resolver nudges wall endpoints in buildWalls. ──
+  const surfaces = resolveSurfaces(cfg);
+  const seams = resolveSeams(cfg, { N: arena.edges.length });
+  let _bumpTex = null;
+  function bumpTexture() {
+    if (_bumpTex !== null || !THREE.DataTexture) return _bumpTex;
+    const Sz = 32, data = new Uint8Array(Sz * Sz * 4); let st = 0x9e3779b9 >>> 0;
+    const rnd = () => { st ^= st << 13; st >>>= 0; st ^= st >>> 17; st ^= st << 5; st >>>= 0; return st / 4294967296; };   // seeded, no Math.random
+    for (let i = 0; i < Sz * Sz; i++) { const nx = (rnd() - 0.5) * 2, ny = (rnd() - 0.5) * 2; data[i * 4] = 128 + nx * 70; data[i * 4 + 1] = 128 + ny * 70; data[i * 4 + 2] = 255; data[i * 4 + 3] = 255; }
+    _bumpTex = new THREE.DataTexture(data, Sz, Sz); _bumpTex.wrapS = _bumpTex.wrapT = THREE.RepeatWrapping; _bumpTex.needsUpdate = true;
+    return _bumpTex;
+  }
+  function surfMat(name, bump, opts) {
+    const p = skinPreset(name) || {}; const o = opts || {};
+    const mat = new THREE.MeshStandardMaterial({ color: new THREE.Color(o.color != null ? o.color : (p.color != null ? p.color : 0x888888)), metalness: p.metalness != null ? p.metalness : 0.5, roughness: Math.min(1, (p.roughness != null ? p.roughness : 0.5) + (bump || 0) * 0.25), vertexColors: !!o.vertexColors });
+    if (p.envIntensity != null && mat.envMapIntensity != null) mat.envMapIntensity = p.envIntensity;
+    if ((bump || 0) > 0) { const t = bumpTexture(); if (t) { mat.normalMap = t; if (mat.normalScale) mat.normalScale.set(bump, bump); } }
+    return mat;
+  }
   const GRID = RIG.grid;                                    // the neon grid blue
   const BG = RIG.bg;
   const emMul = RIG.emMul;                                  // emissive boost so props glow on black (and feed bloom)
@@ -89,7 +113,7 @@ export function makeRenderer(THREE, opts) {
 
   // ── MATERIAL REALISM (opt-in): a baked copper patina-WEAR play-face texture (copperwear) + copper/plastic wall materials; the env
   //    reflections for the metals are captured after the scene is built (below). `wantMat` gates the env capture cost. ──
-  const wantMat = !!(cfg.goalieMaterial || cfg.wallMaterial);
+  const wantMat = !!(cfg.goalieMaterial || cfg.wallMaterial) || hasOverride(surfaces);   // a surface material OVERRIDE also needs the env capture so its metals reflect
   let wearTex = null;
   if (cfg.wallMaterial === "copper") {
     try {
@@ -522,7 +546,7 @@ export function makeRenderer(THREE, opts) {
     geo.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
     geo.setAttribute("color", new THREE.Float32BufferAttribute(col, 3));
     geo.setIndex(idx); geo.computeVertexNormals();
-    const mat = new THREE.MeshStandardMaterial({ vertexColors: true, metalness: 0.1, roughness: 0.85, flatShading: false });
+    const mat = surfaces.floor.material ? surfMat(surfaces.floor.material, surfaces.floor.bump, { vertexColors: true }) : new THREE.MeshStandardMaterial({ vertexColors: true, metalness: 0.1, roughness: 0.85, flatShading: false });
     const floor = new THREE.Mesh(geo, mat); root.add(floor);
   }
 
@@ -547,11 +571,13 @@ export function makeRenderer(THREE, opts) {
     root.add(new THREE.LineSegments(fgeo, new THREE.LineBasicMaterial({ color: GRID, transparent: true, opacity: 0.16, blending: THREE.AdditiveBlending, depthWrite: false })));
   }
 
-  function wallSeg(a, b, color, hgt) {
+  function wallSeg(a, b, color, hgt, lift) {
     const dx = b.x - a.x, dy = b.y - a.y; const len = Math.hypot(dx, dy) || 0.001;
     const geo = new THREE.BoxGeometry(len, hgt, 0.35);
     let mesh;
-    if (cfg.wallMaterial === "copper") {
+    if (surfaces.wall.material) {   // per-surface material OVERRIDE (cfg.surfaces.wall) — keep the owner color, swap the PBR + optional bump
+      mesh = new THREE.Mesh(geo, surfMat(surfaces.wall.material, surfaces.wall.bump, { color }));
+    } else if (cfg.wallMaterial === "copper") {
       // COPPER play-face (worn) + PLASTIC backs/tips. Which long face is the PLAY side? world +Z face normal = (-dy,0,dx); the field
       // is inward (toward origin), so +Z is the play face when (-dy,-mx)·… i.e. (dy·mx - dx·my) > 0 at the wall midpoint.
       const { copper, plastic, copperDark } = wallMats(color);
@@ -566,7 +592,7 @@ export function makeRenderer(THREE, opts) {
       const mat = new THREE.MeshStandardMaterial({ color, metalness: 0.2, roughness: 0.6, emissive: new THREE.Color(color).multiplyScalar(neon ? 0.75 : 0.12) });
       mesh = new THREE.Mesh(geo, mat);
     }
-    const cy = hgt / 2 + hAt(R) - 0.05;
+    const cy = hgt / 2 + hAt(R) - 0.05 + (lift || 0);   // lift = the seam-nudge raise (0 when no override)
     mesh.position.set((a.x + b.x) / 2, cy, (a.y + b.y) / 2);
     mesh.rotation.y = -Math.atan2(dy, dx);
     root.add(mesh);
@@ -588,25 +614,29 @@ export function makeRenderer(THREE, opts) {
     const sideH = (typeof cfg.wallSideHeight === "number" && isFinite(cfg.wallSideHeight) && cfg.wallSideHeight > WALL_BASE_H) ? cfg.wallSideHeight : 0;
     const smooth = (t) => (t <= 0 ? 0 : t >= 1 ? 1 : t * t * (3 - 2 * t));      // smoothstep
     const taperProfile = (t) => { const r = 0.28; return Math.min(smooth(t / r), smooth((1 - t) / r)); };   // 0 at the ends, 1 across the middle plateau
-    for (const e of arena.edges) {
+    arena.edges.forEach((e, ei) => {
       const open = e.owner >= 0 && !closedSet.has(e.owner);
       const color = open ? SEAT_COLORS[e.owner % SEAT_COLORS.length] : 0x39456b;
       const segs = open ? e.walls : [{ a: e.a, b: e.b }];   // closed/non-goal edges are solid full-edge walls
+      // SEAM NUDGE (cfg.wallSeams): combine the global grow with this edge's per-edge override; applySeam returns IDENTITY when zero.
+      const se = seams.edges[ei] || {};
+      const es = { grow: seams.grow + (se.grow || 0), shiftIn: se.shiftIn || 0, lift: se.lift || 0 };
       // open goal edges stay at the base height (that's the field we must see into); only the side/closed edges get the tall taper.
       if (!open && sideH) {
         for (const w of segs) {
+          const nw = applySeam(w.a, w.b, es);   // nudge the segment endpoints BEFORE subdividing the taper
           const N = 12;   // sub-boxes along the edge; each at its own tapered height (small steps read as a smooth ramp)
           for (let i = 0; i < N; i++) {
             const t0 = i / N, t1 = (i + 1) / N, tm = (t0 + t1) / 2;
-            const a = { x: w.a.x + (w.b.x - w.a.x) * t0, y: w.a.y + (w.b.y - w.a.y) * t0 };
-            const b = { x: w.a.x + (w.b.x - w.a.x) * t1, y: w.a.y + (w.b.y - w.a.y) * t1 };
-            wallSeg(a, b, color, WALL_BASE_H + (sideH - WALL_BASE_H) * taperProfile(tm));
+            const a = { x: nw.a.x + (nw.b.x - nw.a.x) * t0, y: nw.a.y + (nw.b.y - nw.a.y) * t0 };
+            const b = { x: nw.a.x + (nw.b.x - nw.a.x) * t1, y: nw.a.y + (nw.b.y - nw.a.y) * t1 };
+            wallSeg(a, b, color, WALL_BASE_H + (sideH - WALL_BASE_H) * taperProfile(tm), nw.lift);
           }
         }
       } else {
-        for (const w of segs) wallSeg(w.a, w.b, color, WALL_BASE_H);
+        for (const w of segs) { const nw = applySeam(w.a, w.b, es); wallSeg(nw.a, nw.b, color, WALL_BASE_H, nw.lift); }
       }
-    }
+    });
   }
 
   // ── PROGRESSIVE WALL DENTS (constants DENT_BAND / DENT_DEPTH / wdClock are declared up by the build call to avoid a TDZ) ──────────
