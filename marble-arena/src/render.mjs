@@ -12,6 +12,7 @@ import { makeJuice3d } from "../vendor/juice3d.mjs";
 import { makeBallField } from "./ballbillboard.mjs";
 import { makeFlash } from "./flash.mjs";
 import { makeChargeTell } from "./chargetell.mjs";
+import { makeRailRender } from "./railrender.mjs";
 
 const DOME_H = 1.1;   // visual dome height (world units) — the floor mound; purely cosmetic, sim uses its own k_dome
 
@@ -171,6 +172,8 @@ export function makeRenderer(THREE, opts) {
   const _om = new THREE.Matrix4(), _oe = new THREE.Euler(), _oq = new THREE.Quaternion(), _op = new THREE.Vector3(), _os = new THREE.Vector3();
   const ZERO = new THREE.Vector3(0, 0, 0);
   if (Array.isArray(cfg.obstacles)) buildObstacles();
+  // RAIL wireforms (cfg.rails resolved to specs by the sim): draw each as a steel tube + neon edge. Opt-in → absent = no-op.
+  if (Array.isArray(cfg.rails) && cfg.rails.length) { try { makeRailRender(root, THREE, { rails: cfg.rails, floorHeightAt: hAt, neon }); } catch (_e) {} }
   function mkInst(geo, mat, count) { const m = new THREE.InstancedMesh(geo, mat, count); m.instanceMatrix.setUsage(THREE.StaticDrawUsage); m.frustumCulled = false; root.add(m); instancedTypes.push(m); return m; }
   function compose(x, y, z, sx, sy, sz, ry, rx) { _op.set(x, y, z); _oe.set(rx || 0, ry || 0, 0); _oq.setFromEuler(_oe); _os.set(sx, sy, sz); _om.compose(_op, _oq, _os); return _om; }
   function buildObstacles() {
@@ -585,6 +588,12 @@ export function makeRenderer(THREE, opts) {
       addTrauma(0.7);              // the table shakes when you over-nudge
     } else if (e.type === "nudge") {
       if (e.seat === seat) addTrauma(0.14);
+    } else if (e.type === "railEnter") {
+      juice.burst(e.x, hAt(Math.hypot(e.x, e.y)) + 0.3, e.y, { n: 10, color: "#6fe0ff", speed: 5, life: 0.4, gravity: -3 });   // caught by a rescue rail
+      addTrauma(0.16);
+    } else if (e.type === "railExit") {
+      juice.burst(e.x, hAt(Math.hypot(e.x, e.y)) + 0.3, e.y, { n: 14, color: "#6fe0ff", speed: 7, life: 0.5, gravity: -4 });   // dropped back onto the table
+      addTrauma(0.2);
     } else if (e.type === "win") {
       addTrauma(0.95);
       // WIN CELEBRATION: a ring of owner-colored neon fireworks + a white centre pop (reads in both themes; blooms in neon).

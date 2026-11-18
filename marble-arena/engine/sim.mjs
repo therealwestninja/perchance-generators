@@ -10,6 +10,8 @@
 import { makeConfig, MARBLE, LOZENGE_WIDTH_FRAC } from "./config.mjs";
 import { buildArena, domeAccel, tiltAccel } from "./geometry.mjs";
 import { sensorEffect } from "./sensors.mjs";   // pass-through / trigger furniture: gate (one-way), saucer (capture-eject), magnet
+import { makeRail, rideAdvance } from "./rails.mjs";       // pinball rail/wireform: a marble rides a centerline and is launched off
+import { railsForArena } from "./railgen.mjs";             // procedural rescue-rail specs (one per open seat → drop at center)
 
 function mulberry32(a) { return function () { a |= 0; a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
 
@@ -48,6 +50,19 @@ export function makeSim(cfgIn, opts) {
   const groups = (Array.isArray(cfg.seatGroups) && cfg.seatGroups.length === N) ? cfg.seatGroups.slice() : arena.seats.map((_, i) => i);
   const activeGroups = [...new Set(groups.filter((_, seat) => !closedSet.has(seat)))];  // a group with ≥1 open seat can win
   function groupCounts() { const per = counts(); const gc = {}; for (const g of activeGroups) gc[g] = 0; for (let s = 0; s < N; s++) if (!closedSet.has(s)) gc[groups[s]] += per[s]; return gc; }
+
+  // ── RAILS (opt-in, cfg.rails): pinball wireform tracks. cfg.rails is an explicit SPEC array, OR `true` to auto-generate RESCUE
+  // rails (one per open seat → drop at center) from railgen. A marble that ESCAPES the arena is caught by the nearest seat's
+  // rescue rail and RIDES it back to the drop point instead of being conceded as a capture. Default off → BYTE-IDENTICAL (no rail
+  // objects → the ride branch never fires + the backstop is unchanged). The resolved specs are written back to cfg.rails so the
+  // renderer can draw the wireforms. ──
+  const railSpecs = Array.isArray(cfg.rails) ? cfg.rails
+    : (cfg.rails ? railsForArena({ N, radius: arena.radius, seats: arena.seats, isClosed: (i) => closedSet.has(i) }, Object.assign({ seed: ((o.seed >>> 0) || 1) }, cfg.railOpts || {})) : []);
+  const railObjs = railSpecs.map(makeRail);
+  const railById = new Map(railObjs.map((r) => [r.id, r]));
+  const railBySeat = new Map();                 // seat index → its rescue rail (id "rescue{index}") for the escape-catch
+  for (const r of railObjs) { const mm = /^rescue(\d+)$/.exec(r.id || ""); if (mm) railBySeat.set(+mm[1], r); }
+  cfg.rails = railSpecs;                         // resolve the flag → the concrete specs (the renderer reads cfg.rails)
 
   // ── goalie paddles (opt-in, cfg.paddle). Per seat: pos (signed units along the edge from goal center), vel, input axis ──
   const paddlePos = new Array(N).fill(0), paddleVel = new Array(N).fill(0), paddleInput = new Array(N).fill(0);
@@ -462,6 +477,16 @@ export function makeSim(cfgIn, opts) {
     // integrate + walls + capture for every live marble
     for (const m of marbles) {
       if (m.state !== MARBLE.live) continue;
+      if (m._railId != null) {   // RIDING a rail: advance along the centerline each step, launch off at the exit (like the saucer, but along a path)
+        const rail = railById.get(m._railId);
+        if (rail) {
+          const rr = rideAdvance(m._railD || 0, rail, h);
+          m.x = rr.x; m.y = rr.y; m.vx = 0; m.vy = 0; m.spin = 0; m.settled = false; m._railD = rr.d;
+          if (rr.done) { m.vx = rr.dir.x * rail.exitSpeed; m.vy = rr.dir.y * rail.exitSpeed; m._railId = null; events.push({ type: "railExit", id: m.id, seat: m.owner, x: m.x, y: m.y }); }
+          continue;
+        }
+        m._railId = null;   // stale id → drop the ride, fall through to normal physics
+      }
       if (m._heldUntil) {   // captured in a saucer (sensors.mjs set the fields): frozen until release, then eject from the EDGE
         if (timeMs < m._heldUntil) { m.x = m._heldX; m.y = m._heldY; m.vx = 0; m.vy = 0; m.settled = false; continue; }
         const es = Math.hypot(m._ejectVx || 0, m._ejectVy || 0) || 1e-9, push = (m._heldR || 0) + cfg.marbleRadius + 0.05;
@@ -476,19 +501,23 @@ export function makeSim(cfgIn, opts) {
         const r = Math.hypot(m.x, m.y);
         if (r > escapeR) {
           const owner = nearestGoalOwner(m.x, m.y);
-          if (owner !== m.owner) cap = owner;
+          const rescue = railBySeat.get(owner);
+          if (rescue && rescue.length > 0) {   // a RESCUE rail catches the escaped marble → snap to its catch point + ride back to the drop (NO capture)
+            m._railId = rescue.id; m._railD = 0; m.x = rescue.entry.x; m.y = rescue.entry.y; m.vx = 0; m.vy = 0; m.spin = 0; m.settled = false;
+            events.push({ type: "railEnter", id: m.id, seat: m.owner, x: m.x, y: m.y });
+          } else if (owner !== m.owner) cap = owner;
           else { const k = (arena.radius * 0.88) / (r || 1e-6); m.x *= k; m.y *= k; const vn = (m.vx * m.x + m.vy * m.y) / (r * r || 1e-6); m.vx -= 2 * vn * m.x; m.vy -= 2 * vn * m.y; m.vx *= 0.4; m.vy *= 0.4; }
         }
       }
       if (cap >= 0) {
         const from = m.owner;
-        m.owner = cap; m.state = MARBLE.captured; m.vx = 0; m.vy = 0; m.spin = 0; m._heldUntil = 0; m.settled = true;
+        m.owner = cap; m.state = MARBLE.captured; m.vx = 0; m.vy = 0; m.spin = 0; m._heldUntil = 0; m._railId = null; m.settled = true;
         m.reserveAt = timeMs + cfg.reserveDelayMs;
         events.push({ type: "capture", id: m.id, from, to: cap, x: m.x, y: m.y });
       }
     }
-    // marble–marble collisions (equal mass, restitution) — live vs live
-    const live = marbles.filter((m) => m.state === MARBLE.live);
+    // marble–marble collisions (equal mass, restitution) — live vs live, EXCLUDING rail-riders (they're on a track, not in play-space)
+    const live = marbles.filter((m) => m.state === MARBLE.live && m._railId == null);
     for (let i = 0; i < live.length; i++) {
       for (let j = i + 1; j < live.length; j++) {
         const a = live[i], b = live[j];
@@ -544,7 +573,7 @@ export function makeSim(cfgIn, opts) {
       } else if (m.state === MARBLE.captured && timeMs >= m.reserveAt) {
         // re-serve into the new owner's stock
         const slot = marbles.filter((x) => x.owner === m.owner && x.state === MARBLE.inStock).length;
-        const p = stockPos(m.owner, slot); m.x = p.x; m.y = p.y; m.vx = m.vy = 0; m.spin = 0; m._heldUntil = 0;
+        const p = stockPos(m.owner, slot); m.x = p.x; m.y = p.y; m.vx = m.vy = 0; m.spin = 0; m._heldUntil = 0; m._railId = null;
         m.state = MARBLE.inStock; m.settled = true; m._restN = 0;
       }
     }
@@ -607,6 +636,7 @@ export function makeSim(cfgIn, opts) {
     groupOf: (s) => groups[s], activeGroups: () => activeGroups.slice(), isClosed: (s) => closedSet.has(s),
     isStunned: (s) => isStunned(s), isTilted: (s) => isTilted(s),   // goalie-down state (a bot capitalizes a stun by scoring through it)
     setCharge, chargeAt, charges: () => chargeTel.slice(),          // charge telegraph: attacker publishes, defender reads, render shows the tell
+    rails: () => railSpecs.slice(), ridersOn: () => marbles.filter((m) => m._railId != null).length,   // rail specs (render draws them) + a live rider count (tests)
     get marbles() { return marbles; }, get timeMs() { return timeMs; }, get winner() { return winner; },
     canFlick(seat) { return winner == null && timeMs >= seatCooldownUntil[seat]; } };
   seed();
@@ -1077,6 +1107,24 @@ if (typeof process !== "undefined" && process.argv?.[1]?.replace(/\\/g, "/").end
     for (let i = 0; i < 12; i++) { m.x = 2.6; m.y = 0; m.vx = 5; m.vy = 0; for (const e of s.step(16.7)) if (e.type === "bumper") count++; }
     ok(count <= 3, "bumper event debounced across overlapping frames (" + count + " in ~200ms, not ~12)"); }
 
+  // ── RESCUE RAILS (opt-in cfg.rails) — PROVE THE WIRE: an ESCAPED marble is CAUGHT by a rescue rail and ridden back to the
+  //    center, NOT conceded as a capture. Null control: without rails the SAME escape is conceded (owner changes). ──
+  { const mk = (rails) => makeSim({ N: 4, startStock: 3, radius: 12, paddle: true, rails }, { seed: 5 });
+    const setEscape = (s) => { const m = s.marbles.find((x) => x.owner === 2); m.state = 1; m.settled = false; m.x = 13; m.y = 13; m.vx = 4; m.vy = 4; return m; };   // well beyond the rim, heading further out (slips a corner → backstop)
+    const sr = mk(true), mr = setEscape(sr);
+    ok(sr.rails().length === 4, "rails(true) auto-generates one rescue rail per seat (" + sr.rails().length + ")");
+    let enter = false, exit = false, captured = false, rodeMax = 0;
+    for (let i = 0; i < 400; i++) { for (const e of sr.step(16.7)) { if (e.id === mr.id) { if (e.type === "railEnter") enter = true; if (e.type === "railExit") exit = true; if (e.type === "capture") captured = true; } } rodeMax = Math.max(rodeMax, sr.ridersOn()); if (exit) break; }
+    ok(enter, "rescue rail: the escaped marble fires railEnter (it was CAUGHT, not conceded)");
+    ok(rodeMax > 0, "rescue rail: the marble RODE the rail (ridersOn > 0 mid-ride)");
+    ok(exit, "rescue rail: it fires railExit (released at the drop)");
+    ok(!captured && sr.byId(mr.id).owner === 2, "rescue rail: NOT captured — still owned by seat 2 (rescued, not conceded)");
+    ok(Math.hypot(sr.byId(mr.id).x, sr.byId(mr.id).y) < 5, "rescue rail: dropped back near the CENTER (r=" + Math.hypot(sr.byId(mr.id).x, sr.byId(mr.id).y).toFixed(1) + ")");
+    const sn = mk(false), mn = setEscape(sn);
+    ok(sn.rails().length === 0, "rails off → no rails (byte-identical path)");
+    let nc = false; for (let i = 0; i < 80; i++) { for (const e of sn.step(16.7)) if (e.type === "capture" && e.id === mn.id) nc = true; if (nc) break; }
+    ok(nc && sn.byId(mn.id).owner !== 2, "NULL CONTROL: WITHOUT rails the same escape is conceded as a capture (owner changed away from 2)"); }
+
   if (fails) { console.log("sim.mjs: " + fails + " FAILED"); process.exit(1); }
-  console.log("sim.mjs self-test PASSED — conservation, capture, win, flick, no-escape, lozenge-containment, determinism, timer, goalie-paddle, closed-seats, win-by-group, rally-accel, stun-on-hit, pinball-bumper, physics pass, pivoting flippers, scoring+banks, nudge/tilt, keep-down (extend+cap), moving/timed deflector, + sensor furniture (gate/saucer/magnet), event debounce.");
+  console.log("sim.mjs self-test PASSED — conservation, capture, win, flick, no-escape, lozenge-containment, determinism, timer, goalie-paddle, closed-seats, win-by-group, rally-accel, stun-on-hit, pinball-bumper, physics pass, pivoting flippers, scoring+banks, nudge/tilt, keep-down (extend+cap), moving/timed deflector, + sensor furniture (gate/saucer/magnet), RESCUE RAILS (catch-ride-drop w/ null control), event debounce.");
 }

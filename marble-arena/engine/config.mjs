@@ -123,6 +123,9 @@ export const DEFAULTS = Object.freeze({
   gutterCatchEps: 0.8,     // only CATCH balls slower than this (a fast/mid shot bounces off the wall normally — no free drain)
   // ── pinball furniture (SPEC §2): a data-driven collider list so bumpers/hazards/spinners drop in as new types. See mines/ball-arena-genre.md ──
   obstacles: null,         // e.g. [{ type:"bumper", x, y, r, kick }] — circular bumper: reflect + an outward restitution kick
+  rails: null,             // pinball RAIL/wireform tracks (opt-in). A spec array [{id,path:[{x,y}],width,speed,exitSpeed,kind}], OR `true` to
+                           // auto-generate RESCUE rails (one per open seat → drop at center): an escaped marble is ridden back in, not conceded.
+  railOpts: null,          // options for the `rails:true` auto-generator (railgen.railsForArena): { width, speed, exitSpeed, bow, drop }
 });
 
 // Build a concrete ArenaConfig by merging overrides onto DEFAULTS. Clamps N to the supported set.
