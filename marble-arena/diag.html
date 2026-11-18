@@ -75,6 +75,7 @@
   <button id="lMarbles" class="on">Marbles</button>
   <button id="lStalls">Stalls</button>
   <button id="lFlags" class="on">Flags</button>
+  <button id="lTells" class="on" title="charge telegraphs (governed bots): lane + charge progress; red=real feint=amber (dev reveal)">Tells</button>
   <span id="status" style="margin-left:auto;color:var(--dim)"></span>
 </header>
 <div class="wrap">
@@ -120,7 +121,7 @@ const c = $("c"), ctx = c.getContext("2d");
 const histC = $("hist").getContext("2d"), roseC = $("rose").getContext("2d");
 const hex = (n) => "#" + ((n>>>0)&0xffffff).toString(16).padStart(6,"0");
 
-let sim, probe, bots = null, playing = true, layers = { Heat:true, Props:true, Marbles:true, Stalls:false, Flags:true };
+let sim, probe, bots = null, playing = true, layers = { Heat:true, Props:true, Marbles:true, Stalls:false, Flags:true, Tells:true };
 let fixFires = 0;   // unstick events seen (gutter is continuous, not evented)
 const presets = {
   h2h: () => headToHead({ flippers:true }),
@@ -274,6 +275,31 @@ function drawMarbles(toPx) {
   else if (snap.paddles) for (let seat=0; seat<snap.paddles.length; seat++) { const seg = sim.paddleSeg ? sim.paddleSeg(seat) : null; if (!seg) continue; const [ax,ay]=toPx(seg.ax,seg.ay),[bx,by]=toPx(seg.bx,seg.by); ctx.strokeStyle=hex(SEAT_COLORS[seat%SEAT_COLORS.length]); ctx.lineWidth=4; ctx.beginPath(); ctx.moveTo(ax,ay); ctx.lineTo(bx,by); ctx.stroke(); }
 }
 
+// CHARGE TELEGRAPHS (governed bots wind up a stun shot — a public LANE commit, then release or FEINT). Draw each active tell at
+// its committed lane point: a charge-progress ring + a lane line from the charging seat. DEV reveal: red=real stun, amber=feint
+// (the live game HUD deliberately never shows the real/feint bit; this is a diagnostics-only reveal for tuning the mind-game).
+let tellR = 0, tellF = 0;
+function drawTelegraph(toPx) {
+  tellR = 0; tellF = 0;
+  if (!sim.charges) return;
+  const charges = sim.charges(); const now = sim.timeMs || 0; const full = sim.cfg.chargeFullMs || 600;
+  for (let seat = 0; seat < charges.length; seat++) {
+    const t = charges[seat]; if (!t) continue;
+    if (now > (t.releaseAtMs || 0) + 500) continue;                       // stale (released + aged) — mirror sim.chargeAt
+    const gs = sim.arena.seats[t.goalSeat]; if (!gs || !gs.edge || !gs.edge.goal) continue;
+    const dir = gs.edge.goal.dir || { x: 0, y: 0 };
+    const lx = gs.goalCenter.x + dir.x * (t.lat || 0), ly = gs.goalCenter.y + dir.y * (t.lat || 0);
+    const [px, py] = toPx(lx, ly);
+    const prog = Math.max(0, Math.min(1, 1 - ((t.releaseAtMs || 0) - now) / full));
+    const col = t.real ? "#ff5252" : "#ffca28"; if (t.real) tellR++; else tellF++;
+    const cs = sim.arena.seats[seat];
+    if (cs && cs.goalCenter) { const [sx, sy] = toPx(cs.goalCenter.x, cs.goalCenter.y); ctx.strokeStyle = col + "55"; ctx.lineWidth = 1; ctx.setLineDash([2, 4]); ctx.beginPath(); ctx.moveTo(sx, sy); ctx.lineTo(px, py); ctx.stroke(); ctx.setLineDash([]); }
+    ctx.strokeStyle = col; ctx.lineWidth = 2.5; ctx.setLineDash(t.real ? [] : [3, 3]);
+    ctx.beginPath(); ctx.arc(px, py, 11, -Math.PI / 2, -Math.PI / 2 + prog * Math.PI * 2); ctx.stroke(); ctx.setLineDash([]);
+    ctx.fillStyle = col; ctx.beginPath(); ctx.arc(px, py, 2.5, 0, 7); ctx.fill();
+  }
+}
+
 // ── scripted attack: each seat flicks an available marble toward the opposite goal with spread ──
 let frame = 0;
 function drive() {
@@ -330,9 +356,11 @@ function draw() {
   drawTilt(toPx);
   if (layers.Props) drawProps(toPx);
   if (layers.Marbles) drawMarbles(toPx);
+  if (layers.Tells) drawTelegraph(toPx); else { tellR = 0; tellF = 0; }
   stats();
   const gov = (bots && bots.bots && bots.bots[0] && bots.bots[0].character) ? " · " + bots.bots.slice(0,4).map((b,i)=>"s"+i+" "+b.character+":"+b.strategy).join("  ") : "";
-  $("status").textContent = (playing?"running":"paused")+" · "+$("preset").options[$("preset").selectedIndex].text+" · "+$("drive").options[$("drive").selectedIndex].text+(bots&&sim.winner!=null?" · WON s"+sim.winner:"")+gov;
+  const tells = (layers.Tells && (tellR+tellF)) ? " · tells "+tellR+"R/"+tellF+"F" : "";
+  $("status").textContent = (playing?"running":"paused")+" · "+$("preset").options[$("preset").selectedIndex].text+" · "+$("drive").options[$("drive").selectedIndex].text+(bots&&sim.winner!=null?" · WON s"+sim.winner:"")+gov+tells;
 }
 function loop() { if (playing) drive(); draw(); requestAnimationFrame(loop); }
 
@@ -345,7 +373,7 @@ $("preset").onchange = () => { build(); draw(); };
 $("dome").onchange = () => { build(); draw(); };
 $("anti").onchange = () => { build(); draw(); };
 $("drive").onchange = () => { build(); draw(); };
-for (const L of ["Heat","Props","Marbles","Stalls","Flags"]) { const btn=$("l"+L); btn.onclick=()=>{ layers[L]=!layers[L]; btn.classList.toggle("on",layers[L]); draw(); }; }
+for (const L of ["Heat","Props","Marbles","Stalls","Flags","Tells"]) { const btn=$("l"+L); btn.onclick=()=>{ layers[L]=!layers[L]; btn.classList.toggle("on",layers[L]); draw(); }; }
 
 build(); loop();
 window.__diag = { get sim(){return sim;}, get probe(){return probe;}, drive, fast:(n)=>{for(let i=0;i<n;i++)drive();}, build };

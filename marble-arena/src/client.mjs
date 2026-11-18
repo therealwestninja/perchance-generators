@@ -10,6 +10,7 @@ import { makeInput } from "./input.mjs";
 import { makeHud } from "./hud.mjs";
 import { makeSfx } from "./sfx.mjs";
 import { makeScore } from "./score.mjs";
+import { attachNudge } from "./nudge.mjs";
 
 const vibrate = (ms) => { try { navigator.vibrate && navigator.vibrate(ms); } catch (_e) {} };
 
@@ -68,8 +69,14 @@ export function makeClient(THREE, opts) {
   const resumeAudio = () => { sfx.resume(); window.removeEventListener("pointerdown", resumeAudio); window.removeEventListener("keydown", resumeAudio); };
   window.addEventListener("pointerdown", resumeAudio); window.addEventListener("keydown", resumeAudio);
   // NUDGE (cfg.nudge): Space / N shoves the table toward the field to save a drain — over-use TILTS your defense (sim-gated).
-  function onNudgeKey(e) { if (core.nudge && (e.code === "Space" || e.code === "KeyN") && !e.repeat) { const s = core.arena.seats[seat], inw = s ? s.inward : { x: 0, y: 1 }; if (core.nudge(seat, inw.x, inw.y)) vibrate(18); } }
+  function nudgeInward() { if (!core.nudge) return; const s = core.arena.seats[seat], inw = s ? s.inward : { x: 0, y: 1 }; if (core.nudge(seat, inw.x, inw.y)) vibrate(18); }
+  function onNudgeKey(e) { if ((e.code === "Space" || e.code === "KeyN") && !e.repeat) nudgeInward(); }
   window.addEventListener("keydown", onNudgeKey);
+  // MOBILE: a phone SHAKE does the same save-nudge (the sim gates cooldown + tilt). Only local (nudge-over-wire is roadmap);
+  // DeviceMotion is armed on the first user gesture (iOS permission), and the binder is fail-open where motion is unavailable.
+  const shake = (!core.isNet && core.cfg.nudge) ? attachNudge({ onNudge: nudgeInward }) : null;
+  function armShake() { if (shake) shake.arm(); window.removeEventListener("pointerdown", armShake); }
+  if (shake) window.addEventListener("pointerdown", armShake);
 
   // flickable = marbles owned by ANY of your controlled seats, in stock or at rest
   const flickable = () => core.marbles().filter((m) => ctrlSet.has(m.owner) && (m.state === MARBLE.inStock || (m.state === MARBLE.live && m.settled !== false))).map((m) => ({ id: m.id, x: m.x, y: m.y, owner: m.owner }));
@@ -127,6 +134,7 @@ export function makeClient(THREE, opts) {
   function destroy() {
     stop(); input.detach(); hud.destroy(); window.removeEventListener("resize", fit);
     window.removeEventListener("pointerdown", resumeAudio); window.removeEventListener("keydown", resumeAudio); window.removeEventListener("keydown", onNudgeKey);
+    if (shake) { shake.detach(); window.removeEventListener("pointerdown", armShake); }
     sfx.dispose(); score.destroy();
     if (core.cfg.flippers) { window.removeEventListener("keydown", onKeyDown); window.removeEventListener("keyup", onKeyUp); canvas.removeEventListener("pointerdown", onFlipDown); window.removeEventListener("pointerup", onFlipUp); window.removeEventListener("pointercancel", onFlipUp); }
     if (core.net) core.net.close();
