@@ -35,6 +35,7 @@ export function makeRenderer(THREE, opts) {
   const BG = neon ? 0x000000 : 0x0a0e18;
   const emMul = neon ? 2.1 : 1;                             // emissive boost so props glow on black (and feed bloom)
   const NEON_PAL = [0x3a6cff, 0xff3ea5, 0xb14cff, 0xff8a2b, 0x8bff3a];   // the arcade palette: blue · pink · purple · orange · lime
+  const trimSegs = [];                                     // neon wall-trim edges {a,b,yt,yb,color} — fed to the running-lights chase
 
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: !minFx, alpha: false });
   renderer.setPixelRatio(Math.min(maxDpr, (typeof devicePixelRatio !== "undefined" ? devicePixelRatio : 1)));
@@ -69,6 +70,31 @@ export function makeRenderer(THREE, opts) {
   buildWalls();
   const pockets = buildGoalPockets();
   if (neon) buildSpots();  // narrow overhead spotlight beams pooling colored light on the floor (arcade ceiling lights)
+
+  // ── RUNNING LIGHTS (neon): bright additive dots that CHASE along the wall-trim edges (top + bottom), per segment, looping — the
+  // animated marquee/trim of an arcade cabinet. A single Points cloud; positions re-lerped each frame from trimSegs. ──
+  const R_PER = 2; let runT = 0, runners = null, runPos = null;
+  function buildRunners() {
+    const total = trimSegs.length * 2 * R_PER; if (!total) return;
+    runPos = new Float32Array(total * 3); const runCol = new Float32Array(total * 3);
+    let k = 0; const c = new THREE.Color();
+    for (const s of trimSegs) { c.setHex(s.color); for (let e = 0; e < 2; e++) for (let r = 0; r < R_PER; r++) { runCol[k * 3] = c.r; runCol[k * 3 + 1] = c.g; runCol[k * 3 + 2] = c.b; k++; } }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute("position", new THREE.BufferAttribute(runPos, 3));
+    g.setAttribute("color", new THREE.BufferAttribute(runCol, 3));
+    runners = new THREE.Points(g, new THREE.PointsMaterial({ size: 0.42, sizeAttenuation: true, vertexColors: true, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false }));
+    runners.frustumCulled = false; root.add(runners);
+  }
+  function updateRunners(dtMs) {
+    if (!runners) return;
+    runT = (runT + dtMs * 0.0011) % 1;   // chase phase
+    let k = 0;
+    for (const s of trimSegs) for (let e = 0; e < 2; e++) { const y = e === 0 ? s.yt : s.yb;
+      for (let r = 0; r < R_PER; r++) { const f = (runT + r / R_PER) % 1;
+        runPos[k * 3] = s.a.x + (s.b.x - s.a.x) * f; runPos[k * 3 + 1] = y; runPos[k * 3 + 2] = s.a.y + (s.b.y - s.a.y) * f; k++; } }
+    runners.geometry.attributes.position.needsUpdate = true;
+  }
+  if (neon) buildRunners();   // (after the state above is initialized — avoids a TDZ on the const/let)
 
   // ── overhead NARROW SPOTLIGHTS (neon): a ring of colored beams from above, each a real SpotLight (a colored pool on the dark
   // floor) + a faint additive cone for the visible shaft. Blue/pink/purple/orange/lime — the dim-room arcade ceiling. ──
@@ -185,6 +211,11 @@ export function makeRenderer(THREE, opts) {
       skirts.setMatrixAt(i, compose(o.x, fy + 0.05 + BD * 0.2, o.y, r, BD * 0.4, r, 0, 0));
       caps.setMatrixAt(i, compose(o.x, fy + 0.05 + BD * 0.55, o.y, r, BD * 0.5, r, 0, 0)); });
     caps.instanceMatrix.needsUpdate = true; skirts.instanceMatrix.needsUpdate = true;
+    // NEON RING (neon): a bright additive ring on the playfield CIRCLING each bumper's base — the lit pop-bumper insert.
+    if (neon) list.forEach((o) => { const r = o.r || 0.8, fy = hAt(Math.hypot(o.x, o.y));
+      const ring = new THREE.Mesh(new THREE.TorusGeometry(r * 1.15, Math.max(0.05, r * 0.09), 8, 28),
+        new THREE.MeshBasicMaterial({ color: 0xffd86b, transparent: true, opacity: 0.9, blending: THREE.AdditiveBlending, depthWrite: false }));
+      ring.rotation.x = -Math.PI / 2; ring.position.set(o.x, fy + 0.07, o.y); root.add(ring); });
   }
   function buildPosts(list) {
     const geo = new THREE.CylinderGeometry(1, 1, 1, 12);
@@ -208,6 +239,10 @@ export function makeRenderer(THREE, opts) {
     list.forEach((o, i) => { const ax = o.a.x, ay = o.a.y, bx = o.b.x, by = o.b.y; const len = Math.hypot(bx - ax, by - ay) || 0.1;
       const mx = (ax + bx) / 2, my = (ay + by) / 2; inst.setMatrixAt(i, compose(mx, hAt(Math.hypot(mx, my)) + 0.35, my, len, 1, 1, -Math.atan2(by - ay, bx - ax), 0)); });
     inst.instanceMatrix.needsUpdate = true;
+    // NEON EDGE (neon): a bright additive line tracing each slingshot/rail's kicker face, exactly along its a→b segment.
+    if (neon) list.forEach((o) => { const mx = (o.a.x + o.b.x) / 2, my = (o.a.y + o.b.y) / 2, fy = hAt(Math.hypot(mx, my)) + 0.62;
+      const eg = new THREE.BufferGeometry(); eg.setAttribute("position", new THREE.Float32BufferAttribute([o.a.x, fy, o.a.y, o.b.x, fy, o.b.y], 3));
+      root.add(new THREE.LineSegments(eg, new THREE.LineBasicMaterial({ color: col, transparent: true, opacity: 0.95, blending: THREE.AdditiveBlending, depthWrite: false }))); });
   }
   function buildSpinner(o) {
     const r = o.r || 0.8, fy = hAt(Math.hypot(o.x, o.y));
@@ -361,6 +396,7 @@ export function makeRenderer(THREE, opts) {
       const eg = new THREE.BufferGeometry();
       eg.setAttribute("position", new THREE.Float32BufferAttribute([a.x, yt, a.y, b.x, yt, b.y, a.x, yb, a.y, b.x, yb, b.y], 3));
       root.add(new THREE.LineSegments(eg, new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.95, blending: THREE.AdditiveBlending, depthWrite: false })));
+      trimSegs.push({ a: { x: a.x, y: a.y }, b: { x: b.x, y: b.y }, yt, yb, color });
     }
     return mesh;
   }
@@ -463,6 +499,7 @@ export function makeRenderer(THREE, opts) {
 
     // pinball furniture: spin the spinners (about the HORIZONTAL lane axle), hide dropped targets (instanced → scale to 0)
     for (const sm of spinnerMeshes) sm.mesh.rotation.x += dtMs * 0.004;
+    updateRunners(dtMs);   // chase the running-lights along the wall trim
     // hit-flash: decay + apply the one-scalar glow/pop to the individual furniture (spinner blades, saucer/magnet rings)
     flash.tick(dtMs);
     for (const fm of flashMeshes) { flash.applyEmissive(fm.mesh, fm.key, fm.baseHex, fm.baseMul); const s = flash.scaleOf(fm.key); fm.mesh.scale.setScalar(s); }
