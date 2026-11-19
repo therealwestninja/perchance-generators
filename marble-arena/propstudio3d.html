@@ -58,7 +58,7 @@
     <p class="sub">Place furniture on the real domed table, orbit to check it, then PLAY the layout in the actual renderer.</p>
     <div class="row"><button class="play" id="play">▶ PLAY layout</button></div>
     <div class="row" id="modeSel"><button id="mProps" class="on">Props</button><button id="mRails">Rails</button><button id="mEmit">Emitters</button></div>
-    <div class="row"><button id="mSurf">Surfaces</button><button id="mSeam">Seams</button><button id="mInd">Indicators</button></div>
+    <div class="row"><button id="mSurf">Surfaces</button><button id="mSeam">Seams</button><button id="mInd">Indicators</button><button id="mLight">Lights</button></div>
 
     <h3>Arena</h3>
     <div class="row"><select id="mode"><option value="pinball">2P pinball (lozenge)</option><option value="ffa4">FFA 4</option><option value="ffa6">FFA 6</option><option value="ffa8">FFA 8</option></select><button id="seed">load table</button></div>
@@ -249,6 +249,7 @@ function pickGizmo(ev, group) { setNdc(ev); const hits = ray.intersectObjects(gr
 // ── interaction — dispatched on editMode (props | rails | emitters); OrbitControls handles the empty-drag orbit ──
 canvas.addEventListener('pointerdown', (ev) => {
   if (editMode === 'surfaces') return;   // material picking is panel-only; let OrbitControls orbit
+  if (editMode === 'lights') { const g = pickGizmo(ev, lightGizmoGroup); if (g && g.gk === 'light') { dragging = { kind: 'light', which: g.which }; controls.enabled = false; return; } return; }   // drag the key/rim handles to re-aim
   if (editMode === 'seams') { const g = pickGizmo(ev, seamGizmoGroup); if (g) { selEdge = g.i; seamInspect(); rebuildSeamGizmos(); } return; }
   if (editMode === 'rails') {
     const g = pickGizmo(ev, railGizmoGroup);
@@ -283,6 +284,7 @@ canvas.addEventListener('pointermove', (ev) => {
     rebuildRails(); }
   else if (dragging.kind === 'emit') { const e = emitters[dragging.i]; if (!e) return; emitters[dragging.i] = Object.assign({}, e, { x: w.x, y: w.y }); rebuildEmitters(); }
   else if (dragging.kind === 'ind') { const e = indicators[dragging.i]; if (!e) return; indicators[dragging.i] = Object.assign({}, e, { x: w.x, y: w.y }); rebuildIndicators(); }
+  else if (dragging.kind === 'light') { const L = rig[dragging.which]; if (!L) return; rig = setPath(rig, dragging.which + '.pos', [w.x, L.pos[1], w.y]); lightOver = exportLighting(rig, baseRig).partial; applyLights(); refreshLightExport(); }   // re-aim: move the light's XZ, keep its height
 });
 window.addEventListener('pointerup', () => { if (dragging) { save(); dragging = null; controls.enabled = true; } });
 window.addEventListener('keydown', (ev) => { if (ev.target && /INPUT|SELECT|TEXTAREA/.test(ev.target.tagName)) return; if (ev.key !== 'Delete' && ev.key !== 'Backspace') return;
@@ -347,7 +349,9 @@ function applyLights() {
     const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(gz.pos[0], gz.pos[1], gz.pos[2]), new THREE.Vector3(gz.target[0], gz.target[1], gz.target[2])]), new THREE.LineBasicMaterial({ color: gz.color, transparent: true, opacity: 0.45 })); lightGizmoGroup.add(line);
     const pool = new THREE.Mesh(new THREE.RingGeometry(R * 0.08, R * 0.1, 20), new THREE.MeshBasicMaterial({ color: gz.color, transparent: true, opacity: 0.4, side: THREE.DoubleSide })); pool.rotation.x = -Math.PI / 2; pool.position.set(gz.target[0], gz.target[1] + 0.05, gz.target[2]); lightGizmoGroup.add(pool);
   }
-  for (const k of ['key', 'rim']) { const L = rig[k]; const s = new THREE.Mesh(new THREE.SphereGeometry(0.45, 10, 8), new THREE.MeshBasicMaterial({ color: k === 'key' ? 0xffffff : 0x88aaff, wireframe: true })); s.position.set(L.pos[0], L.pos[1], L.pos[2]); lightGizmoGroup.add(s); }
+  for (const k of ['key', 'rim']) { const L = rig[k]; const lit = editMode === 'lights'; const s = new THREE.Mesh(new THREE.SphereGeometry(lit ? 0.6 : 0.45, 12, 10), new THREE.MeshBasicMaterial({ color: k === 'key' ? 0xffffff : 0x88aaff, wireframe: !lit })); s.position.set(L.pos[0], L.pos[1], L.pos[2]); s.userData = { gk: 'light', which: k }; lightGizmoGroup.add(s);
+    // in Lights mode, draw a drop-line to the floor so the handle's XZ aim reads clearly
+    if (lit) lightGizmoGroup.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(L.pos[0], L.pos[1], L.pos[2]), new THREE.Vector3(L.pos[0], hAt(Math.hypot(L.pos[0], L.pos[2])), L.pos[2])]), new THREE.LineBasicMaterial({ color: k === 'key' ? 0xffffff : 0x88aaff, transparent: true, opacity: 0.4 }))); }
 }
 
 // ── RAILS: author rescue rails (railmodel) on the arena — a tube from the path + draggable from/to/bend handles. ──
@@ -464,11 +468,11 @@ function indInspect() {
 
 function setMode(m) {
   editMode = m; armed = null; armedEmit = null; armedInd = null; selRail = -1; selEmit = -1; selEdge = -1; selInd = -1;
-  const map = { props: 'mProps', rails: 'mRails', emitters: 'mEmit', surfaces: 'mSurf', seams: 'mSeam', indicators: 'mInd' };
+  const map = { props: 'mProps', rails: 'mRails', emitters: 'mEmit', surfaces: 'mSurf', seams: 'mSeam', indicators: 'mInd', lights: 'mLight' };
   for (const b of Object.values(map)) $(b).classList.remove('on'); if (map[m]) $(map[m]).classList.add('on');
-  $('armed').textContent = ''; [...$('palette').children].forEach((c) => c.classList.remove('on')); [...$('emitPalette').children].forEach((c) => c.classList.remove('on')); [...$('indPalette').children].forEach((c) => c.classList.remove('on'));
+  $('armed').textContent = m === 'lights' ? 'LIGHTS: drag the key/rim light handles to re-aim' : ''; [...$('palette').children].forEach((c) => c.classList.remove('on')); [...$('emitPalette').children].forEach((c) => c.classList.remove('on')); [...$('indPalette').children].forEach((c) => c.classList.remove('on'));
   railInspect(); emitInspect(); seamInspect(); indInspect();
-  rebuildProps(); rebuildRails(); rebuildEmitters(); rebuildSeamGizmos(); rebuildIndicators();
+  rebuildProps(); rebuildRails(); rebuildEmitters(); rebuildSeamGizmos(); rebuildIndicators(); applyLights();
 }
 
 // ── camera + loop ──
@@ -510,6 +514,7 @@ $('mProps').onclick = () => setMode('props');
 $('mSurf').onclick = () => setMode('surfaces');
 $('mSeam').onclick = () => setMode('seams');
 $('mInd').onclick = () => setMode('indicators');
+$('mLight').onclick = () => setMode('lights');
 $('indCopy').onclick = async () => { try { await navigator.clipboard.writeText(exportIndicators(indicators).text); $('indCopy').textContent = 'copied ✓'; setTimeout(() => $('indCopy').textContent = 'copy cfg.indicators', 1200); } catch (_e) {} };
 $('surfCopy').onclick = async () => { try { await navigator.clipboard.writeText(surfExport(surfState).text); $('surfCopy').textContent = 'copied ✓'; setTimeout(() => $('surfCopy').textContent = 'copy cfg.surfaces', 1200); } catch (_e) {} };
 $('surfReset').onclick = () => { surfState = surfDefault(); buildSurfaceControls(); save(); };
