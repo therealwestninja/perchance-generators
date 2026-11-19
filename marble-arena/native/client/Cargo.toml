@@ -3,12 +3,24 @@ name = "client"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "marble-arena-native client — a three-d/wgpu window that renders the sim and takes flick input (local play first; net next)."
+description = "marble-arena-native client — a three-d/wgpu window that renders the sim and takes flick input; local, host, or peer MP."
+
+[lib]
+name = "client"
+path = "src/lib.rs"
 
 [dependencies]
 sim = { path = "../sim" }
 proto = { path = "../proto" }
 three-d = "0.17"
+# sync WebSocket client (same 0.23 wire as the server's tokio-tungstenite); default features = ws:// (no TLS) + handshake.
+tungstenite = "0.23"
+serde_json = "1"
+
+[dev-dependencies]
+# the headless end-to-end net test drives the REAL server library through two REAL net clients on an ephemeral port
+server = { path = "../server" }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "macros", "time"] }
 
 [[bin]]
 name = "ma-client"

@@ -45,14 +45,29 @@ pub struct Rider {
 /// A decoded frame. Junk/wrong-build/short frames map to the `Bad*`/`Unknown`/`Corrupt` variants (never a panic).
 #[derive(Debug, Clone, PartialEq)]
 pub enum Frame {
-    Flick { marble_id: u16, imp_x: f32, imp_y: f32 },
-    PaddleTarget { pos: f32 },
+    Flick {
+        marble_id: u16,
+        imp_x: f32,
+        imp_y: f32,
+    },
+    PaddleTarget {
+        pos: f32,
+    },
     Tick,
     Paddles(Vec<(u8, f32)>),
-    MarbleState { marbles: Vec<MarbleWire>, riders: Vec<Rider> },
-    Capture { id: u16, from: u8, to: u8 },
+    MarbleState {
+        marbles: Vec<MarbleWire>,
+        riders: Vec<Rider>,
+    },
+    Capture {
+        id: u16,
+        from: u8,
+        to: u8,
+    },
     Counts(Vec<(u8, u16)>),
-    MatchOver { winner_seat: u8 },
+    MatchOver {
+        winner_seat: u8,
+    },
     Rejoin,
     BadBuild(u8),
     Unknown(u8),
@@ -62,11 +77,22 @@ pub enum Frame {
 // ── a tiny big-endian writer (mirrors the JS DataView default endianness) ───────────────────────
 struct W(Vec<u8>);
 impl W {
-    fn new(cap: usize) -> Self { W(Vec::with_capacity(cap)) }
-    fn u8(&mut self, v: u8) { self.0.push(v); }
-    fn u16(&mut self, v: u16) { self.0.extend_from_slice(&v.to_be_bytes()); }
-    fn f32(&mut self, v: f32) { self.0.extend_from_slice(&v.to_be_bytes()); }
-    fn head(&mut self, ty: u8) { self.u8(BUILD); self.u8(ty); }
+    fn new(cap: usize) -> Self {
+        W(Vec::with_capacity(cap))
+    }
+    fn u8(&mut self, v: u8) {
+        self.0.push(v);
+    }
+    fn u16(&mut self, v: u16) {
+        self.0.extend_from_slice(&v.to_be_bytes());
+    }
+    fn f32(&mut self, v: f32) {
+        self.0.extend_from_slice(&v.to_be_bytes());
+    }
+    fn head(&mut self, ty: u8) {
+        self.u8(BUILD);
+        self.u8(ty);
+    }
 }
 
 // ── client → server ─────────────────────────────────────────────────────────────────────────────
@@ -148,9 +174,16 @@ pub fn encode_match_over(winner_seat: u8) -> Vec<u8> {
 }
 
 // ── decode any binary frame → a tagged Frame (None for null/empty; Bad*/Unknown/Corrupt for junk) ─
-fn be_u16(b: &[u8], o: usize) -> Option<u16> { Some(u16::from_be_bytes([*b.get(o)?, *b.get(o + 1)?])) }
+fn be_u16(b: &[u8], o: usize) -> Option<u16> {
+    Some(u16::from_be_bytes([*b.get(o)?, *b.get(o + 1)?]))
+}
 fn be_f32(b: &[u8], o: usize) -> Option<f32> {
-    Some(f32::from_be_bytes([*b.get(o)?, *b.get(o + 1)?, *b.get(o + 2)?, *b.get(o + 3)?]))
+    Some(f32::from_be_bytes([
+        *b.get(o)?,
+        *b.get(o + 1)?,
+        *b.get(o + 2)?,
+        *b.get(o + 3)?,
+    ]))
 }
 
 pub fn decode_frame(u: &[u8]) -> Option<Frame> {
@@ -165,7 +198,11 @@ pub fn decode_frame(u: &[u8]) -> Option<Frame> {
     // closure returns None on any short read → mapped to Corrupt (never panics)
     let parsed = (|| -> Option<Frame> {
         Some(match ty {
-            t::FLICK => Frame::Flick { marble_id: be_u16(u, 2)?, imp_x: be_f32(u, 4)?, imp_y: be_f32(u, 8)? },
+            t::FLICK => Frame::Flick {
+                marble_id: be_u16(u, 2)?,
+                imp_x: be_f32(u, 4)?,
+                imp_y: be_f32(u, 8)?,
+            },
             t::PADDLE_TARGET => Frame::PaddleTarget { pos: be_f32(u, 2)? },
             t::TICK => Frame::Tick,
             t::REJOIN => Frame::Rejoin,
@@ -176,10 +213,17 @@ pub fn decode_frame(u: &[u8]) -> Option<Frame> {
                 for _ in 0..n {
                     let s = *u.get(o)? as usize;
                     let p = be_f32(u, o + 1)?;
-                    if s < v.len() { v[s] = p; }
+                    if s < v.len() {
+                        v[s] = p;
+                    }
                     o += 5;
                 }
-                Frame::Paddles(v.into_iter().enumerate().map(|(s, p)| (s as u8, p)).collect())
+                Frame::Paddles(
+                    v.into_iter()
+                        .enumerate()
+                        .map(|(s, p)| (s as u8, p))
+                        .collect(),
+                )
             }
             t::MARBLE_STATE => {
                 let n = be_u16(u, 2)? as usize;
@@ -203,14 +247,21 @@ pub fn decode_frame(u: &[u8]) -> Option<Frame> {
                     o += 2;
                     for _ in 0..rn as usize {
                         match (be_u16(u, o), be_u16(u, o + 2), be_f32(u, o + 4)) {
-                            (Some(id), Some(rail_idx), Some(d)) => { riders.push(Rider { id, rail_idx, d }); o += 8; }
+                            (Some(id), Some(rail_idx), Some(d)) => {
+                                riders.push(Rider { id, rail_idx, d });
+                                o += 8;
+                            }
                             _ => break,
                         }
                     }
                 }
                 Frame::MarbleState { marbles, riders }
             }
-            t::CAPTURE => Frame::Capture { id: be_u16(u, 2)?, from: *u.get(4)?, to: *u.get(5)? },
+            t::CAPTURE => Frame::Capture {
+                id: be_u16(u, 2)?,
+                from: *u.get(4)?,
+                to: *u.get(5)?,
+            },
             t::COUNTS => {
                 let n = *u.get(2)? as usize;
                 let mut counts = vec![0u16; n];
@@ -218,12 +269,22 @@ pub fn decode_frame(u: &[u8]) -> Option<Frame> {
                 for _ in 0..n {
                     let s = *u.get(o)? as usize;
                     let c = be_u16(u, o + 1)?;
-                    if s < counts.len() { counts[s] = c; }
+                    if s < counts.len() {
+                        counts[s] = c;
+                    }
                     o += 3;
                 }
-                Frame::Counts(counts.into_iter().enumerate().map(|(s, c)| (s as u8, c)).collect())
+                Frame::Counts(
+                    counts
+                        .into_iter()
+                        .enumerate()
+                        .map(|(s, c)| (s as u8, c))
+                        .collect(),
+                )
             }
-            t::MATCH_OVER => Frame::MatchOver { winner_seat: *u.get(2)? },
+            t::MATCH_OVER => Frame::MatchOver {
+                winner_seat: *u.get(2)?,
+            },
             other => Frame::Unknown(other),
         })
     })();
@@ -233,12 +294,18 @@ pub fn decode_frame(u: &[u8]) -> Option<Frame> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn near(a: f32, b: f32) -> bool { (a - b).abs() < 1e-3 }
+    fn near(a: f32, b: f32) -> bool {
+        (a - b).abs() < 1e-3
+    }
 
     #[test]
     fn flick_round_trips() {
         match decode_frame(&encode_flick(1234, -5.5, 12.25)) {
-            Some(Frame::Flick { marble_id, imp_x, imp_y }) => {
+            Some(Frame::Flick {
+                marble_id,
+                imp_x,
+                imp_y,
+            }) => {
                 assert_eq!(marble_id, 1234);
                 assert!(near(imp_x, -5.5) && near(imp_y, 12.25));
             }
@@ -249,8 +316,24 @@ mod tests {
     #[test]
     fn marble_state_round_trips_with_riders() {
         let marbles = vec![
-            MarbleWire { id: 1, owner: 0, x: 1.5, y: -2.25, vx: 3.0, vy: -4.0, state: 1 },
-            MarbleWire { id: 65535, owner: 7, x: -9.9, y: 9.9, vx: 0.0, vy: 0.0, state: 2 },
+            MarbleWire {
+                id: 1,
+                owner: 0,
+                x: 1.5,
+                y: -2.25,
+                vx: 3.0,
+                vy: -4.0,
+                state: 1,
+            },
+            MarbleWire {
+                id: 65535,
+                owner: 7,
+                x: -9.9,
+                y: 9.9,
+                vx: 0.0,
+                vy: 0.0,
+                state: 2,
+            },
         ];
         // no riders → empty riders vec
         match decode_frame(&encode_marble_state(&marbles, &[])) {
@@ -261,9 +344,23 @@ mod tests {
             f => panic!("marble_state decode: {f:?}"),
         }
         // with riders
-        let riders = vec![Rider { id: 1, rail_idx: 0, d: 4.5 }, Rider { id: 65535, rail_idx: 3, d: 11.75 }];
+        let riders = vec![
+            Rider {
+                id: 1,
+                rail_idx: 0,
+                d: 4.5,
+            },
+            Rider {
+                id: 65535,
+                rail_idx: 3,
+                d: 11.75,
+            },
+        ];
         match decode_frame(&encode_marble_state(&marbles, &riders)) {
-            Some(Frame::MarbleState { marbles: m, riders: r }) => {
+            Some(Frame::MarbleState {
+                marbles: m,
+                riders: r,
+            }) => {
                 assert_eq!(m, marbles);
                 assert_eq!(r, riders);
             }
@@ -273,12 +370,22 @@ mod tests {
 
     #[test]
     fn control_frames_round_trip() {
-        assert!(matches!(decode_frame(&encode_capture(42, 0, 3)), Some(Frame::Capture { id: 42, from: 0, to: 3 })));
+        assert!(matches!(
+            decode_frame(&encode_capture(42, 0, 3)),
+            Some(Frame::Capture {
+                id: 42,
+                from: 0,
+                to: 3
+            })
+        ));
         match decode_frame(&encode_counts(&[7, 3, 0, 9])) {
             Some(Frame::Counts(c)) => assert_eq!(c, vec![(0, 7), (1, 3), (2, 0), (3, 9)]),
             f => panic!("counts: {f:?}"),
         }
-        assert!(matches!(decode_frame(&encode_match_over(2)), Some(Frame::MatchOver { winner_seat: 2 })));
+        assert!(matches!(
+            decode_frame(&encode_match_over(2)),
+            Some(Frame::MatchOver { winner_seat: 2 })
+        ));
         assert!(matches!(decode_frame(&encode_tick()), Some(Frame::Tick)));
     }
 
@@ -287,13 +394,24 @@ mod tests {
         assert_eq!(decode_frame(&[]), None);
         assert_eq!(decode_frame(&[BUILD]), None);
         assert!(matches!(decode_frame(&[9, 9, 9]), Some(Frame::BadBuild(9))));
-        assert!(matches!(decode_frame(&[BUILD, 0x77]), Some(Frame::Unknown(0x77))));
+        assert!(matches!(
+            decode_frame(&[BUILD, 0x77]),
+            Some(Frame::Unknown(0x77))
+        ));
     }
 
     #[test]
     fn big_state_is_compact() {
         let marbles: Vec<_> = (0..60)
-            .map(|i| MarbleWire { id: i, owner: (i % 8) as u8, x: 0.0, y: 0.0, vx: 0.0, vy: 0.0, state: 1 })
+            .map(|i| MarbleWire {
+                id: i,
+                owner: (i % 8) as u8,
+                x: 0.0,
+                y: 0.0,
+                vx: 0.0,
+                vy: 0.0,
+                state: 1,
+            })
             .collect();
         assert!(encode_marble_state(&marbles, &[]).len() < 1300);
     }

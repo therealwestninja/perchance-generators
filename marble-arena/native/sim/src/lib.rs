@@ -13,7 +13,9 @@ use proto::MarbleWire;
 // ── deterministic RNG: mulberry32, bit-exact to the JS (Math.imul → u32 wrapping_mul, >>> → u32 shift) ──────────────────
 pub struct Rng(u32);
 impl Rng {
-    pub fn new(seed: u32) -> Self { Rng(seed) }
+    pub fn new(seed: u32) -> Self {
+        Rng(seed)
+    }
     pub fn next_f64(&mut self) -> f64 {
         self.0 = self.0.wrapping_add(0x6d2b79f5);
         let mut t = (self.0 ^ (self.0 >> 15)).wrapping_mul(1 | self.0);
@@ -24,7 +26,9 @@ impl Rng {
 
 // ── physics primitives (the proven ports) ───────────────────────────────────────────────────────────────────────────
 #[inline]
-fn hyp(dx: f64, dy: f64) -> f64 { (dx * dx + dy * dy).sqrt() }
+fn hyp(dx: f64, dy: f64) -> f64 {
+    (dx * dx + dy * dy).sqrt()
+}
 
 /// Closest point on segment a→b to (px,py), plus the clamped parameter t. Pure arithmetic (bit-exact JS↔Rust).
 #[inline]
@@ -41,8 +45,8 @@ fn closest_on_seg(px: f64, py: f64, ax: f64, ay: f64, bx: f64, by: f64) -> (f64,
 #[derive(Debug, Clone)]
 pub struct Config {
     pub marble_radius: f64,
-    pub dome: f64,      // center-pull strength (the bowl) — accel inward ∝ dome·position
-    pub drag: f64,      // velocity damping per second
+    pub dome: f64, // center-pull strength (the bowl) — accel inward ∝ dome·position
+    pub drag: f64, // velocity damping per second
     pub wall_rest: f64, // restitution
     pub rest_curve: f64,
     pub rest_min: f64,
@@ -76,7 +80,11 @@ impl Default for Config {
 pub const TICK: f64 = 1.0 / 120.0;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub enum State { InStock = 0, Live = 1, Settled = 2 }
+pub enum State {
+    InStock = 0,
+    Live = 1,
+    Settled = 2,
+}
 
 #[derive(Debug, Clone)]
 pub struct Marble {
@@ -139,7 +147,14 @@ impl Sim {
                 id += 1;
             }
         }
-        Sim { cfg, seats: n as u8, marbles, walls, _rng: rng, frame: 0 }
+        Sim {
+            cfg,
+            seats: n as u8,
+            marbles,
+            walls,
+            _rng: rng,
+            frame: 0,
+        }
     }
 
     /// Flick a marble: add an impulse to its velocity and make it live.
@@ -173,7 +188,12 @@ impl Sim {
             // wall collision — sequential push-out + velocity-dependent reflection + spin english (the proven resolveWalls)
             for i in 0..n_w {
                 let b = i * 4;
-                let (ax, ay, bx, by) = (self.walls[b], self.walls[b + 1], self.walls[b + 2], self.walls[b + 3]);
+                let (ax, ay, bx, by) = (
+                    self.walls[b],
+                    self.walls[b + 1],
+                    self.walls[b + 2],
+                    self.walls[b + 3],
+                );
                 let (cpx, cpy) = closest_on_seg(m.x, m.y, ax, ay, bx, by);
                 let nx = m.x - cpx;
                 let ny = m.y - cpy;
@@ -202,7 +222,8 @@ impl Sim {
                             let dvt = c.spin_grip * slip;
                             m.vx -= tx * dvt;
                             m.vy -= ty * dvt;
-                            m.spin = (m.spin + dvt / c.marble_radius).clamp(-c.spin_max, c.spin_max);
+                            m.spin =
+                                (m.spin + dvt / c.marble_radius).clamp(-c.spin_max, c.spin_max);
                         }
                     }
                 }
@@ -257,7 +278,13 @@ mod tests {
     use super::*;
 
     // hash a snapshot stream for determinism comparison (no external deps — a simple FNV over the bytes)
-    fn fingerprint(seats: u8, per: u16, seed: u32, frames: usize, flicks: &[(usize, u16, f64, f64)]) -> u64 {
+    fn fingerprint(
+        seats: u8,
+        per: u16,
+        seed: u32,
+        frames: usize,
+        flicks: &[(usize, u16, f64, f64)],
+    ) -> u64 {
         let mut s = Sim::new(seats, per, seed, Config::default());
         let mut h: u64 = 0xcbf29ce484222325;
         let mut fi = 0;
@@ -280,7 +307,11 @@ mod tests {
 
     #[test]
     fn deterministic_same_seed_same_stream() {
-        let flicks = [(0usize, 0u16, 8.0, -3.0), (30, 1, -6.0, 5.0), (90, 2, 4.0, 4.0)];
+        let flicks = [
+            (0usize, 0u16, 8.0, -3.0),
+            (30, 1, -6.0, 5.0),
+            (90, 2, 4.0, 4.0),
+        ];
         let a = fingerprint(4, 7, 1234, 600, &flicks);
         let b = fingerprint(4, 7, 1234, 600, &flicks);
         assert_eq!(a, b, "same seed + inputs → identical snapshot stream");
@@ -302,7 +333,11 @@ mod tests {
         for _ in 0..3000 {
             s.step();
             for m in &s.marbles {
-                assert!(hyp(m.x, m.y) <= limit, "marble escaped: r={}", hyp(m.x, m.y));
+                assert!(
+                    hyp(m.x, m.y) <= limit,
+                    "marble escaped: r={}",
+                    hyp(m.x, m.y)
+                );
             }
         }
     }
@@ -321,7 +356,10 @@ mod tests {
         for _ in 0..4000 {
             s.step();
         }
-        assert!(hyp(s.marbles[0].x, s.marbles[0].y) < s.cfg.arena_radius, "dome holds it inside the bowl");
+        assert!(
+            hyp(s.marbles[0].x, s.marbles[0].y) < s.cfg.arena_radius,
+            "dome holds it inside the bowl"
+        );
     }
 
     #[test]
@@ -332,6 +370,9 @@ mod tests {
         assert_eq!(s.counts().iter().sum::<u16>(), 20);
         // round-trips through the wire protocol
         let bytes = proto::encode_marble_state(&snap, &[]);
-        assert!(matches!(proto::decode_frame(&bytes), Some(proto::Frame::MarbleState { .. })));
+        assert!(matches!(
+            proto::decode_frame(&bytes),
+            Some(proto::Frame::MarbleState { .. })
+        ));
     }
 }
