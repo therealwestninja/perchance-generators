@@ -13,7 +13,7 @@
 // `gravity` accelerates it -Y. Position is analytic in the particle's age (p = v0·t + ½·(-g)·t²·ŷ) so it's exactly reproducible.
 
 import { mulberry32 } from "./rng.mjs";
-import { finiteOr, clampN as clampNum } from "./num.mjs";
+import { finiteOr, clampNum } from "./num.mjs";
 
 const TAU = Math.PI * 2;
 

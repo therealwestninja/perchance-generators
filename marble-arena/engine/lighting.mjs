@@ -8,7 +8,7 @@
 // R that the renderer multiplies (it owns R at draw time, so a saved rig stays R-independent).
 
 // The full rig for a given radius R and neon flag. Values copied verbatim from render.mjs (neon branch first, else = non-neon).
-import { finiteOr as numOr, clampN as clampNum } from "./num.mjs";
+import { finiteOr as numOr, clampNum } from "./num.mjs";
 
 export function defaultRig({ R, neon }) {
   return {

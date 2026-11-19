@@ -19,7 +19,7 @@
 // always valid, so clamping is applied ONLY to override values.
 
 // Merge one per-edge override entry over the zero default, clamping each field; junk entry → all zeros.
-import { clampN as clampNum } from "./num.mjs";
+import { clampNum } from "./num.mjs";
 
 function mergeEdge(o) {
   const src = (o && typeof o === "object") ? o : {};

@@ -11,7 +11,7 @@
 // Frame: x,y = sim-plane position (render maps sim x→local X, sim y→local Z). aim = azimuth in radians. color/size are visual.
 
 // The baseline indicator: every field the renderer reads, at a sane stock-readout default.
-import { finiteOr, clampN as clampNum } from "./num.mjs";
+import { finiteOr, clampNum } from "./num.mjs";
 
 export const DEFAULT_INDICATOR = { kind: "stock", x: 0, y: 0, seat: 0, max: 7, aim: 0, len: 3, color: 0x4fc3f7, size: 0.25, speed: 1 };
 
