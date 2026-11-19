@@ -1,0 +1,42 @@
+{
+  "schema": "rust-anything/bridge@1",
+  "root": "C:\\Users\\Fish\\Documents\\GitHub\\perchance-generators\\marble-arena",
+  "unit": "engine/collide.mjs",
+  "language": "ts",
+  "kind": "napi",
+  "crate_name": "collide-rs",
+  "exports": [
+    {
+      "name": "resolveWalls",
+      "file": "engine/collide.mjs",
+      "line": 15,
+      "params": [
+        {
+          "name": "m",
+          "ts_type": "unknown",
+          "optional": false,
+          "rest": false
+        },
+        {
+          "name": "c",
+          "ts_type": "unknown",
+          "optional": false,
+          "rest": false
+        },
+        {
+          "name": "walls",
+          "ts_type": "unknown",
+          "optional": false,
+          "rest": false
+        }
+      ],
+      "returns": "unknown",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false
+    }
+  ],
+  "classes": [],
+  "js_only": []
+}
