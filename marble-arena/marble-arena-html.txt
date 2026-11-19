@@ -950,6 +950,60 @@ const __mod_engine_segment_mjs = 0;
 return { closestOnSeg, hyp, __mod_engine_segment_mjs };
 })();
 
+// ===== engine/collide.mjs =====
+const { resolveWalls, __mod_engine_collide_mjs } = (() => {
+// marble-arena/engine/collide.mjs — resolveWalls: the containment-wall collision loop, extracted VERBATIM from sim.mjs's
+// inner loop so it can be ported to Rust as a BATCH — one call resolves a marble against ALL wall segments with the scan
+// loop kept in Rust (where a single napi crossing does real O(N) work, unlike a per-segment leaf). Pure given its inputs
+// and mutation-free to the caller: it returns the new marble state + the bounce positions (the caller wraps them into the
+// events it already emits). SEQUENTIAL and order-exact: each push-out moves the marble BEFORE the next segment is tested,
+// exactly as the inline loop did — so a marble touching two walls in one step resolves identically. Uses hyp (the reset)
+// → bit-exact across JS/Rust. restad (velocity-dependent restitution) and applyEnglish (spin friction) are inlined here so
+// the whole resolution is one self-contained portable unit; no transcendentals (Math.abs is correctly-rounded).
+//
+// m: { x, y, vx, vy, spin }.  c: { radius, wallRest, restCurve, restMin, spin, spinGrip, spinMax }.
+// walls: a FLAT array [a0x,a0y,b0x,b0y, a1x,a1y,b1x,b1y, …] (the caller selects which walls + their order).
+// → { x, y, vx, vy, spin, bounces:[bx0,by0,bx1,by1,…] }.
+function resolveWalls(m, c, walls) {
+  let x = m.x, y = m.y, vx = m.vx, vy = m.vy, spin = m.spin;
+  const bounces = [];
+  const n = (walls.length / 4) | 0;
+  for (let i = 0; i < n; i++) {
+    const b = i * 4;
+    const cp = closestOnSeg(x, y, walls[b], walls[b + 1], walls[b + 2], walls[b + 3]);
+    const nx = x - cp.x, ny = y - cp.y;
+    const dist = hyp(nx, ny);
+    if (dist < c.radius && dist > 1e-9) {
+      const ux = nx / dist, uy = ny / dist;
+      const pen = c.radius - dist;
+      x += ux * pen; y += uy * pen;                              // push out of the wall
+      const vn = vx * ux + vy * uy;
+      if (vn < 0) {
+        // restad(c.wallRest, vn): velocity-dependent restitution, clamped to [restMin, wallRest].
+        let e;
+        if (!c.restCurve) e = c.wallRest;
+        else { e = c.wallRest - c.restCurve * Math.abs(vn); e = e < c.restMin ? c.restMin : (e > c.wallRest ? c.wallRest : e); }
+        const j = -(1 + e) * vn; vx += j * ux; vy += j * uy;     // reflect along the normal
+        // applyEnglish(ux, uy): friction trades tangential slip with spin (reads the post-reflection velocity).
+        if (c.spin) {
+          const tx = -uy, ty = ux;
+          const vt = vx * tx + vy * ty;
+          const slip = vt - spin * c.radius;
+          const dvt = c.spinGrip * slip;
+          vx -= tx * dvt; vy -= ty * dvt;
+          spin += dvt / c.radius;
+          if (spin > c.spinMax) spin = c.spinMax; else if (spin < -c.spinMax) spin = -c.spinMax;
+        }
+        bounces.push(x, y);                                       // a bounce at the pushed-out position
+      }
+    }
+  }
+  return { x, y, vx, vy, spin, bounces };
+}
+const __mod_engine_collide_mjs = 0;
+return { resolveWalls, __mod_engine_collide_mjs };
+})();
+
 // ===== engine/sim.mjs =====
 const { makeSim, __mod_engine_sim_mjs } = (() => {
 // marble-arena/engine/sim.mjs — the AUTHORITATIVE 2D marble simulation (SPEC §4). Pure/deterministic (injected rng),
@@ -1369,20 +1423,21 @@ function makeSim(cfgIn, opts) {
       // capture takes priority over walls (the goal is a gap in the wall)
       const cap = captureCheck(m);
       if (cap >= 0) { return cap; }
+      // WALL COLLISION — the batch-port boundary. Flatten the selected wall segments (a closed goal is one solid wall; else
+      // its sub-walls), then resolveWalls does the whole sequential push-out + velocity-dependent reflect + spin-english loop
+      // in ONE call — identical math + order to the old inline loop (so byte-identical), and the unit the Rust batch replaces.
+      const wallsFlat = [];
       for (const e of arena.edges) {
-        const walls = (e.owner >= 0 && closedSet.has(e.owner)) ? [{ a: e.a, b: e.b }] : e.walls;   // a closed goal is a solid wall
-        for (const w of walls) {
-          const cp = closestOnSeg(m.x, m.y, w.a.x, w.a.y, w.b.x, w.b.y);
-          const nx = m.x - cp.x, ny = m.y - cp.y; const dist = hyp(nx, ny);
-          if (dist < cfg.marbleRadius && dist > 1e-9) {
-            const ux = nx / dist, uy = ny / dist;
-            const pen = cfg.marbleRadius - dist;
-            m.x += ux * pen; m.y += uy * pen;                        // push out of the wall
-            const vn = m.vx * ux + m.vy * uy;
-            if (vn < 0) { const j = -(1 + restad(cfg.wallRestitution, vn)) * vn; m.vx += j * ux; m.vy += j * uy; applyEnglish(m, ux, uy); events.push({ type: "bounce", id: m.id, x: m.x, y: m.y }); }
-          }
-        }
+        const walls = (e.owner >= 0 && closedSet.has(e.owner)) ? [{ a: e.a, b: e.b }] : e.walls;
+        for (const w of walls) wallsFlat.push(w.a.x, w.a.y, w.b.x, w.b.y);
       }
+      const rw = resolveWalls(
+        { x: m.x, y: m.y, vx: m.vx, vy: m.vy, spin: m.spin },
+        { radius: cfg.marbleRadius, wallRest: cfg.wallRestitution, restCurve: cfg.restitutionCurve, restMin: cfg.restitutionMin, spin: cfg.spin, spinGrip: cfg.spinGrip, spinMax: cfg.spinMax },
+        wallsFlat,
+      );
+      m.x = rw.x; m.y = rw.y; m.vx = rw.vx; m.vy = rw.vy; m.spin = rw.spin;
+      for (let bi = 0; bi < rw.bounces.length; bi += 2) events.push({ type: "bounce", id: m.id, x: rw.bounces[bi], y: rw.bounces[bi + 1] });
     }
     return -1;
   }
@@ -3960,6 +4015,60 @@ const __mod_engine_segment_mjs = 0;
 return { closestOnSeg, hyp, __mod_engine_segment_mjs };
 })();
 
+// ===== engine/collide.mjs =====
+const { resolveWalls, __mod_engine_collide_mjs } = (() => {
+// marble-arena/engine/collide.mjs — resolveWalls: the containment-wall collision loop, extracted VERBATIM from sim.mjs's
+// inner loop so it can be ported to Rust as a BATCH — one call resolves a marble against ALL wall segments with the scan
+// loop kept in Rust (where a single napi crossing does real O(N) work, unlike a per-segment leaf). Pure given its inputs
+// and mutation-free to the caller: it returns the new marble state + the bounce positions (the caller wraps them into the
+// events it already emits). SEQUENTIAL and order-exact: each push-out moves the marble BEFORE the next segment is tested,
+// exactly as the inline loop did — so a marble touching two walls in one step resolves identically. Uses hyp (the reset)
+// → bit-exact across JS/Rust. restad (velocity-dependent restitution) and applyEnglish (spin friction) are inlined here so
+// the whole resolution is one self-contained portable unit; no transcendentals (Math.abs is correctly-rounded).
+//
+// m: { x, y, vx, vy, spin }.  c: { radius, wallRest, restCurve, restMin, spin, spinGrip, spinMax }.
+// walls: a FLAT array [a0x,a0y,b0x,b0y, a1x,a1y,b1x,b1y, …] (the caller selects which walls + their order).
+// → { x, y, vx, vy, spin, bounces:[bx0,by0,bx1,by1,…] }.
+function resolveWalls(m, c, walls) {
+  let x = m.x, y = m.y, vx = m.vx, vy = m.vy, spin = m.spin;
+  const bounces = [];
+  const n = (walls.length / 4) | 0;
+  for (let i = 0; i < n; i++) {
+    const b = i * 4;
+    const cp = closestOnSeg(x, y, walls[b], walls[b + 1], walls[b + 2], walls[b + 3]);
+    const nx = x - cp.x, ny = y - cp.y;
+    const dist = hyp(nx, ny);
+    if (dist < c.radius && dist > 1e-9) {
+      const ux = nx / dist, uy = ny / dist;
+      const pen = c.radius - dist;
+      x += ux * pen; y += uy * pen;                              // push out of the wall
+      const vn = vx * ux + vy * uy;
+      if (vn < 0) {
+        // restad(c.wallRest, vn): velocity-dependent restitution, clamped to [restMin, wallRest].
+        let e;
+        if (!c.restCurve) e = c.wallRest;
+        else { e = c.wallRest - c.restCurve * Math.abs(vn); e = e < c.restMin ? c.restMin : (e > c.wallRest ? c.wallRest : e); }
+        const j = -(1 + e) * vn; vx += j * ux; vy += j * uy;     // reflect along the normal
+        // applyEnglish(ux, uy): friction trades tangential slip with spin (reads the post-reflection velocity).
+        if (c.spin) {
+          const tx = -uy, ty = ux;
+          const vt = vx * tx + vy * ty;
+          const slip = vt - spin * c.radius;
+          const dvt = c.spinGrip * slip;
+          vx -= tx * dvt; vy -= ty * dvt;
+          spin += dvt / c.radius;
+          if (spin > c.spinMax) spin = c.spinMax; else if (spin < -c.spinMax) spin = -c.spinMax;
+        }
+        bounces.push(x, y);                                       // a bounce at the pushed-out position
+      }
+    }
+  }
+  return { x, y, vx, vy, spin, bounces };
+}
+const __mod_engine_collide_mjs = 0;
+return { resolveWalls, __mod_engine_collide_mjs };
+})();
+
 // ===== engine/sim.mjs =====
 const { makeSim, __mod_engine_sim_mjs } = (() => {
 // marble-arena/engine/sim.mjs — the AUTHORITATIVE 2D marble simulation (SPEC §4). Pure/deterministic (injected rng),
@@ -4379,20 +4488,21 @@ function makeSim(cfgIn, opts) {
       // capture takes priority over walls (the goal is a gap in the wall)
       const cap = captureCheck(m);
       if (cap >= 0) { return cap; }
+      // WALL COLLISION — the batch-port boundary. Flatten the selected wall segments (a closed goal is one solid wall; else
+      // its sub-walls), then resolveWalls does the whole sequential push-out + velocity-dependent reflect + spin-english loop
+      // in ONE call — identical math + order to the old inline loop (so byte-identical), and the unit the Rust batch replaces.
+      const wallsFlat = [];
       for (const e of arena.edges) {
-        const walls = (e.owner >= 0 && closedSet.has(e.owner)) ? [{ a: e.a, b: e.b }] : e.walls;   // a closed goal is a solid wall
-        for (const w of walls) {
-          const cp = closestOnSeg(m.x, m.y, w.a.x, w.a.y, w.b.x, w.b.y);
-          const nx = m.x - cp.x, ny = m.y - cp.y; const dist = hyp(nx, ny);
-          if (dist < cfg.marbleRadius && dist > 1e-9) {
-            const ux = nx / dist, uy = ny / dist;
-            const pen = cfg.marbleRadius - dist;
-            m.x += ux * pen; m.y += uy * pen;                        // push out of the wall
-            const vn = m.vx * ux + m.vy * uy;
-            if (vn < 0) { const j = -(1 + restad(cfg.wallRestitution, vn)) * vn; m.vx += j * ux; m.vy += j * uy; applyEnglish(m, ux, uy); events.push({ type: "bounce", id: m.id, x: m.x, y: m.y }); }
-          }
-        }
+        const walls = (e.owner >= 0 && closedSet.has(e.owner)) ? [{ a: e.a, b: e.b }] : e.walls;
+        for (const w of walls) wallsFlat.push(w.a.x, w.a.y, w.b.x, w.b.y);
       }
+      const rw = resolveWalls(
+        { x: m.x, y: m.y, vx: m.vx, vy: m.vy, spin: m.spin },
+        { radius: cfg.marbleRadius, wallRest: cfg.wallRestitution, restCurve: cfg.restitutionCurve, restMin: cfg.restitutionMin, spin: cfg.spin, spinGrip: cfg.spinGrip, spinMax: cfg.spinMax },
+        wallsFlat,
+      );
+      m.x = rw.x; m.y = rw.y; m.vx = rw.vx; m.vy = rw.vy; m.spin = rw.spin;
+      for (let bi = 0; bi < rw.bounces.length; bi += 2) events.push({ type: "bounce", id: m.id, x: rw.bounces[bi], y: rw.bounces[bi + 1] });
     }
     return -1;
   }

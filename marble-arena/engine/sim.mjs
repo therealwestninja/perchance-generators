@@ -15,6 +15,7 @@ import { makeRail, rideAdvance } from "./rails.mjs";       // pinball rail/wiref
 import { makeRailFx } from "./railfx.mjs";                 // per-segment rail effects: boost/brake (ride speed) + launch (exit speed) + surface class
 import { railsForArena } from "./railgen.mjs";             // procedural rescue-rail specs (one per open seat → drop at center)
 import { closestOnSeg, hyp } from "./segment.mjs";
+import { resolveWalls } from "./collide.mjs";
 
 // closest point on segment a→b to point p, plus the parametric t (clamped 0..1)
 
@@ -427,20 +428,21 @@ export function makeSim(cfgIn, opts) {
       // capture takes priority over walls (the goal is a gap in the wall)
       const cap = captureCheck(m);
       if (cap >= 0) { return cap; }
+      // WALL COLLISION — the batch-port boundary. Flatten the selected wall segments (a closed goal is one solid wall; else
+      // its sub-walls), then resolveWalls does the whole sequential push-out + velocity-dependent reflect + spin-english loop
+      // in ONE call — identical math + order to the old inline loop (so byte-identical), and the unit the Rust batch replaces.
+      const wallsFlat = [];
       for (const e of arena.edges) {
-        const walls = (e.owner >= 0 && closedSet.has(e.owner)) ? [{ a: e.a, b: e.b }] : e.walls;   // a closed goal is a solid wall
-        for (const w of walls) {
-          const cp = closestOnSeg(m.x, m.y, w.a.x, w.a.y, w.b.x, w.b.y);
-          const nx = m.x - cp.x, ny = m.y - cp.y; const dist = hyp(nx, ny);
-          if (dist < cfg.marbleRadius && dist > 1e-9) {
-            const ux = nx / dist, uy = ny / dist;
-            const pen = cfg.marbleRadius - dist;
-            m.x += ux * pen; m.y += uy * pen;                        // push out of the wall
-            const vn = m.vx * ux + m.vy * uy;
-            if (vn < 0) { const j = -(1 + restad(cfg.wallRestitution, vn)) * vn; m.vx += j * ux; m.vy += j * uy; applyEnglish(m, ux, uy); events.push({ type: "bounce", id: m.id, x: m.x, y: m.y }); }
-          }
-        }
+        const walls = (e.owner >= 0 && closedSet.has(e.owner)) ? [{ a: e.a, b: e.b }] : e.walls;
+        for (const w of walls) wallsFlat.push(w.a.x, w.a.y, w.b.x, w.b.y);
       }
+      const rw = resolveWalls(
+        { x: m.x, y: m.y, vx: m.vx, vy: m.vy, spin: m.spin },
+        { radius: cfg.marbleRadius, wallRest: cfg.wallRestitution, restCurve: cfg.restitutionCurve, restMin: cfg.restitutionMin, spin: cfg.spin, spinGrip: cfg.spinGrip, spinMax: cfg.spinMax },
+        wallsFlat,
+      );
+      m.x = rw.x; m.y = rw.y; m.vx = rw.vx; m.vy = rw.vy; m.spin = rw.spin;
+      for (let bi = 0; bi < rw.bounces.length; bi += 2) events.push({ type: "bounce", id: m.id, x: rw.bounces[bi], y: rw.bounces[bi + 1] });
     }
     return -1;
   }
