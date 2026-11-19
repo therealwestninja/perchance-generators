@@ -58,7 +58,7 @@
     <p class="sub">Place furniture on the real domed table, orbit to check it, then PLAY the layout in the actual renderer.</p>
     <div class="row"><button class="play" id="play">▶ PLAY layout</button></div>
     <div class="row" id="modeSel"><button id="mProps" class="on">Props</button><button id="mRails">Rails</button><button id="mEmit">Emitters</button></div>
-    <div class="row"><button id="mSurf">Surfaces</button><button id="mSeam">Seams</button></div>
+    <div class="row"><button id="mSurf">Surfaces</button><button id="mSeam">Seams</button><button id="mInd">Indicators</button></div>
 
     <h3>Arena</h3>
     <div class="row"><select id="mode"><option value="pinball">2P pinball (lozenge)</option><option value="ffa4">FFA 4</option><option value="ffa6">FFA 6</option><option value="ffa8">FFA 8</option></select><button id="seed">load table</button></div>
@@ -106,6 +106,12 @@
     <div id="seamCtl" class="meta">switch to Seams mode, click an edge handle, nudge it closed</div>
     <div class="readout" id="seamExport" style="max-height:70px">no seam nudges</div>
     <div class="row"><button id="seamCopy">copy cfg.wallSeams</button><button id="seamReset">reset</button></div>
+
+    <h3 id="hInd">Indicators</h3>
+    <div class="palette" id="indPalette"></div>
+    <div id="indInsp" class="meta">switch to Indicators mode, pick a kind, click the table to place</div>
+    <div class="readout" id="indExport" style="max-height:80px">no indicators</div>
+    <div class="row"><button id="indCopy">copy cfg.indicators</button></div>
   </div>
 </div>
 
@@ -124,6 +130,7 @@ import { RAIL_KINDS, makeRail, toSpec, railHandles, setBowFromHandle, validate a
 import { EMITTER_KINDS, EMITTER_ORDER, EMITTER_PARAMS, makeEmitter, aimVector, validate as validateEmitters, exportEmitters } from './tools/emittermodel.mjs';
 import { MATERIAL_OPTIONS, SURFACE_CONTROLS, defaultState as surfDefault, getPath as surfGet, setPath as surfSet, exportConfig as surfExport } from './tools/surfacemodel.mjs';
 import { SEAM_PARAMS, GLOBAL_PARAM, defaultState as seamDefault, edgeSeam, setEdge, setGlobal, seamHandles, exportSeams } from './tools/seammodel.mjs';
+import { INDICATOR_KINDS, INDICATOR_ORDER, INDICATOR_PARAMS, makeIndicator, aimVector as indAim, validate as validateIndicators, exportIndicators } from './tools/indicatormodel.mjs';
 
 const DOME_H = 1.1;                                   // matches render.mjs (visual dome height)
 const $ = (id) => document.getElementById(id);
@@ -138,6 +145,7 @@ let editMode = 'props';                           // props | rails | emitters (l
 let rails = [], selRail = -1, railGizmoGroup;     // rail AUTHORING objects (railmodel) + their drag gizmos
 let emitters = [], selEmit = -1, armedEmit = null, emitGizmoGroup;
 let surfState = surfDefault(), seamState = seamDefault(), selEdge = -1, seamGizmoGroup;   // material picker + wall-seam nudge state
+let indicators = [], selInd = -1, armedInd = null, indGizmoGroup;   // on-table stock/chase indicators
 let dragging = null;                                  // { i } while moving a prop
 let playClient = null;
 const LS = 'marble-propstudio3d-v1';
@@ -168,7 +176,8 @@ function buildScene() {
   railGizmoGroup = new THREE.Group(); scene.add(railGizmoGroup);
   emitGizmoGroup = new THREE.Group(); scene.add(emitGizmoGroup);
   seamGizmoGroup = new THREE.Group(); scene.add(seamGizmoGroup);
-  rebuildStatic(); rebuildProps(); buildLightControls(); applyLights(); buildEmitPalette(); rebuildRails(); rebuildEmitters(); buildSurfaceControls(); rebuildSeamGizmos(); seamInspect(); resetView();
+  indGizmoGroup = new THREE.Group(); scene.add(indGizmoGroup);
+  rebuildStatic(); rebuildProps(); buildLightControls(); applyLights(); buildEmitPalette(); rebuildRails(); rebuildEmitters(); buildSurfaceControls(); rebuildSeamGizmos(); seamInspect(); buildIndPalette(); rebuildIndicators(); resetView();
   window.addEventListener('resize', onResize); onResize();
   if (!raf) animate();
 }
@@ -252,6 +261,12 @@ canvas.addEventListener('pointerdown', (ev) => {
     if (armedEmit) { const w = pickFloor(ev); if (w) { emitters.push(makeEmitter(armedEmit, w.x, w.y)); selEmit = emitters.length - 1; save(); emitInspect(); rebuildEmitters(); } return; }
     selEmit = -1; emitInspect(); rebuildEmitters(); return;
   }
+  if (editMode === 'indicators') {
+    const g = pickGizmo(ev, indGizmoGroup);
+    if (g) { selInd = g.i; dragging = { kind: 'ind', i: g.i }; controls.enabled = false; indInspect(); rebuildIndicators(); return; }
+    if (armedInd) { const w = pickFloor(ev); if (w) { indicators.push(makeIndicator(armedInd, w.x, w.y)); selInd = indicators.length - 1; save(); indInspect(); rebuildIndicators(); } return; }
+    selInd = -1; indInspect(); rebuildIndicators(); return;
+  }
   // props mode
   const i = pickProp(ev);
   if (i >= 0) { sel = i; dragging = { kind: 'prop', i }; controls.enabled = false; rebuildProps(); return; }
@@ -267,12 +282,14 @@ canvas.addEventListener('pointermove', (ev) => {
     else rails[dragging.i] = setBowFromHandle(a, w.x, w.y);
     rebuildRails(); }
   else if (dragging.kind === 'emit') { const e = emitters[dragging.i]; if (!e) return; emitters[dragging.i] = Object.assign({}, e, { x: w.x, y: w.y }); rebuildEmitters(); }
+  else if (dragging.kind === 'ind') { const e = indicators[dragging.i]; if (!e) return; indicators[dragging.i] = Object.assign({}, e, { x: w.x, y: w.y }); rebuildIndicators(); }
 });
 window.addEventListener('pointerup', () => { if (dragging) { save(); dragging = null; controls.enabled = true; } });
 window.addEventListener('keydown', (ev) => { if (ev.target && /INPUT|SELECT|TEXTAREA/.test(ev.target.tagName)) return; if (ev.key !== 'Delete' && ev.key !== 'Backspace') return;
   if (editMode === 'props' && sel >= 0) del();
   else if (editMode === 'rails' && selRail >= 0) { rails.splice(selRail, 1); selRail = -1; save(); railInspect(); rebuildRails(); }
   else if (editMode === 'emitters' && selEmit >= 0) { emitters.splice(selEmit, 1); selEmit = -1; save(); emitInspect(); rebuildEmitters(); }
+  else if (editMode === 'indicators' && selInd >= 0) { indicators.splice(selInd, 1); selInd = -1; save(); indInspect(); rebuildIndicators(); }
 });
 
 function place(type, x, y) { if (symmetryOn() && N === 2 && y > 0) y = -y; const p = makeProp(type, x, y, R, arena); if (!p) return; props.push(p); sel = props.length - 1; save(); rebuildProps(); }
@@ -420,13 +437,38 @@ function seamInspect() {
   for (const p of SEAM_PARAMS) { const row = document.createElement('div'); row.className = 'f'; row.innerHTML = `<span class="l">${p.label}</span>`; const inp = document.createElement('input'); inp.type = 'range'; inp.min = p.min; inp.max = p.max; inp.step = p.step; inp.value = es[p.k]; const v = document.createElement('span'); v.className = 'v'; v.textContent = (+es[p.k]).toFixed(2); inp.oninput = () => { seamState = setEdge(seamState, selEdge, p.k, +inp.value); v.textContent = (+inp.value).toFixed(2); refreshSeam(); save(); }; row.appendChild(inp); row.appendChild(v); host.appendChild(row); }
 }
 
+// ── INDICATORS: place + aim stock-readout / chase-strip indicators (indicatormodel); gizmo = a marker + a chase aim line ──
+function buildIndPalette() { const host = $('indPalette'); host.textContent = ''; for (const k of INDICATOR_ORDER) { const def = INDICATOR_KINDS[k]; const b = document.createElement('button'); b.innerHTML = `<span class="sw" style="background:${'#' + (((def.color | 0) >>> 0) & 0xffffff).toString(16).padStart(6, '0')}"></span>${def.label}`; b.onclick = () => { armedInd = armedInd === k ? null : k; [...host.children].forEach((c) => c.classList.remove('on')); if (armedInd) b.classList.add('on'); $('armed').textContent = armedInd ? 'ARMED indicator: ' + def.label + ' — click the table' : ''; }; host.appendChild(b); } }
+function rebuildIndicators() {
+  if (!indGizmoGroup) return; clearGroup(indGizmoGroup);
+  indicators.forEach((ind, i) => {
+    const sel = i === selInd, base = (ind.color | 0) & 0xffffff;
+    const m = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.6, 0.6), new THREE.MeshBasicMaterial({ color: sel ? 0xffffff : base })); m.position.copy(to3(ind.x, ind.y, 0.4)); m.userData = { gk: 'ind', i }; indGizmoGroup.add(m);
+    if (ind.kind === 'chase') { const d = indAim(ind), p0 = to3(ind.x, ind.y, 0.4), L = ind.len || 3, p1 = new THREE.Vector3(p0.x + d.x * L, p0.y, p0.z + d.z * L); indGizmoGroup.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints([p0, p1]), new THREE.LineBasicMaterial({ color: base }))); }
+  });
+  refreshIndExport();
+}
+function refreshIndExport() { const ex = exportIndicators(indicators); $('indExport').textContent = indicators.length ? ex.text : 'no indicators'; }
+function indInspect() {
+  const ins = $('indInsp');
+  if (selInd < 0 || !indicators[selInd]) { ins.className = 'meta'; ins.textContent = editMode === 'indicators' ? 'pick a kind, click the table to place' : 'switch to Indicators mode'; return; }
+  ins.className = ''; const e = indicators[selInd]; let h = `<div class="f"><b>${(INDICATOR_KINDS[e.kind] || {}).label || e.kind}</b><span class="l">#${selInd}</span></div>`;
+  for (const p of INDICATOR_PARAMS) { const val = e[p.k];
+    if (p.kind === 'color') h += `<div class="f"><span class="l">${p.label}</span><input type="color" data-k="${p.k}" value="${'#' + (((val | 0) >>> 0) & 0xffffff).toString(16).padStart(6, '0')}" style="width:38px;height:20px;padding:0;border:1px solid var(--line);background:none"></div>`;
+    else h += `<div class="f"><span class="l">${p.label}</span><input type="range" data-k="${p.k}" min="${p.min}" max="${p.max}" step="${p.step}" value="${val}"><span class="v" data-v="${p.k}">${(+val).toFixed(2)}</span></div>`; }
+  ins.innerHTML = h;
+  const upd = (k, v) => { indicators[selInd] = Object.assign({}, indicators[selInd], { [k]: v }); rebuildIndicators(); save(); };
+  ins.querySelectorAll('input[type=range]').forEach((el) => el.oninput = () => { upd(el.dataset.k, +el.value); ins.querySelector(`[data-v="${el.dataset.k}"]`).textContent = (+el.value).toFixed(2); });
+  ins.querySelectorAll('input[type=color]').forEach((el) => el.oninput = () => upd(el.dataset.k, parseInt(el.value.slice(1), 16)));
+}
+
 function setMode(m) {
-  editMode = m; armed = null; armedEmit = null; selRail = -1; selEmit = -1; selEdge = -1;
-  const map = { props: 'mProps', rails: 'mRails', emitters: 'mEmit', surfaces: 'mSurf', seams: 'mSeam' };
+  editMode = m; armed = null; armedEmit = null; armedInd = null; selRail = -1; selEmit = -1; selEdge = -1; selInd = -1;
+  const map = { props: 'mProps', rails: 'mRails', emitters: 'mEmit', surfaces: 'mSurf', seams: 'mSeam', indicators: 'mInd' };
   for (const b of Object.values(map)) $(b).classList.remove('on'); if (map[m]) $(map[m]).classList.add('on');
-  $('armed').textContent = ''; [...$('palette').children].forEach((c) => c.classList.remove('on')); [...$('emitPalette').children].forEach((c) => c.classList.remove('on'));
-  railInspect(); emitInspect(); seamInspect();
-  rebuildProps(); rebuildRails(); rebuildEmitters(); rebuildSeamGizmos();
+  $('armed').textContent = ''; [...$('palette').children].forEach((c) => c.classList.remove('on')); [...$('emitPalette').children].forEach((c) => c.classList.remove('on')); [...$('indPalette').children].forEach((c) => c.classList.remove('on'));
+  railInspect(); emitInspect(); seamInspect(); indInspect();
+  rebuildProps(); rebuildRails(); rebuildEmitters(); rebuildSeamGizmos(); rebuildIndicators();
 }
 
 // ── camera + loop ──
@@ -437,14 +479,14 @@ function animate() { raf = requestAnimationFrame(animate); if (!playClient) { co
 // ── PLAY: launch the real renderer with the current layout so you can test it ──
 function togglePlay() {
   if (playClient) { playClient.destroy(); playClient = null; $('glplay').style.display = 'none'; $('gl3d').style.display = 'block'; $('play').textContent = '▶ PLAY layout'; $('play').classList.remove('on'); return; }
-  const playCfg = Object.assign({}, cfg, { obstacles: fullSet(), lighting: exportLighting(rig, baseRig).partial, rails: exportRails(rails).specs, emitters: exportEmitters(emitters).array }, surfExport(surfState).partial, { wallSeams: exportSeams(seamState).partial });
+  const playCfg = Object.assign({}, cfg, { obstacles: fullSet(), lighting: exportLighting(rig, baseRig).partial, rails: exportRails(rails).specs, emitters: exportEmitters(emitters).array, indicators: exportIndicators(indicators).array }, surfExport(surfState).partial, { wallSeams: exportSeams(seamState).partial });
   $('gl3d').style.display = 'none'; $('glplay').style.display = 'block';
   playClient = makeClient(THREE, { canvas: $('glplay'), hudMount: document.createElement('div'), cfg: playCfg, seat: 0, vsBots: true, difficulty: 'normal', governed: true, seed: (Date.now() & 0xffff), theme: 'neon' });
   playClient.start(); $('play').textContent = '■ STOP (back to edit)'; $('play').classList.add('on');
 }
 
 // ── persistence + seed ──
-function save() { try { localStorage.setItem(LS, JSON.stringify({ modeKey: $('mode').value, symOn: symmetryOn(), symMode, props, lightOver, rails, emitters, surfState, seamState })); } catch (_e) {} }
+function save() { try { localStorage.setItem(LS, JSON.stringify({ modeKey: $('mode').value, symOn: symmetryOn(), symMode, props, lightOver, rails, emitters, surfState, seamState, indicators })); } catch (_e) {} }
 function seed() {
   if ($('mode').value === 'pinball') { const mode = cfg.symmetry === 'mirror' ? 'mirror' : 'flip'; symMode = mode === 'flip' ? 'flip' : 'mirror'; $('symMode').value = symMode; const full = headToHeadObstacles(R, mode); props = symmetryOn() ? full.filter(inFundamental) : full; }
   else { const full = makeObstacles(cfg, { seed: 7 }); props = symmetryOn() ? full.filter(inFundamental) : full; }
@@ -467,6 +509,8 @@ $('lreset').onclick = () => { lightOver = {}; rig = resolveRig({ lighting: {} },
 $('mProps').onclick = () => setMode('props');
 $('mSurf').onclick = () => setMode('surfaces');
 $('mSeam').onclick = () => setMode('seams');
+$('mInd').onclick = () => setMode('indicators');
+$('indCopy').onclick = async () => { try { await navigator.clipboard.writeText(exportIndicators(indicators).text); $('indCopy').textContent = 'copied ✓'; setTimeout(() => $('indCopy').textContent = 'copy cfg.indicators', 1200); } catch (_e) {} };
 $('surfCopy').onclick = async () => { try { await navigator.clipboard.writeText(surfExport(surfState).text); $('surfCopy').textContent = 'copied ✓'; setTimeout(() => $('surfCopy').textContent = 'copy cfg.surfaces', 1200); } catch (_e) {} };
 $('surfReset').onclick = () => { surfState = surfDefault(); buildSurfaceControls(); save(); };
 $('seamCopy').onclick = async () => { try { await navigator.clipboard.writeText(exportSeams(seamState).text); $('seamCopy').textContent = 'copied ✓'; setTimeout(() => $('seamCopy').textContent = 'copy cfg.wallSeams', 1200); } catch (_e) {} };
@@ -482,7 +526,7 @@ $('emitCopy').onclick = async () => { try { await navigator.clipboard.writeText(
 (function boot() {
   let saved = null; try { saved = JSON.parse(localStorage.getItem(LS) || 'null'); } catch (_e) {}
   const modeKey = (saved && saved.modeKey) || 'pinball'; if (saved && saved.lightOver && typeof saved.lightOver === 'object') lightOver = saved.lightOver; $('mode').value = modeKey; setArena(modeKey);
-  if (saved) { $('symOn').checked = !!saved.symOn; symMode = saved.symMode || 'mirror'; $('symMode').value = symMode; props = Array.isArray(saved.props) ? saved.props : []; rails = Array.isArray(saved.rails) ? saved.rails : []; emitters = Array.isArray(saved.emitters) ? saved.emitters : []; if (saved.surfState && typeof saved.surfState === 'object') surfState = saved.surfState; if (saved.seamState && typeof saved.seamState === 'object') seamState = saved.seamState; }
+  if (saved) { $('symOn').checked = !!saved.symOn; symMode = saved.symMode || 'mirror'; $('symMode').value = symMode; props = Array.isArray(saved.props) ? saved.props : []; rails = Array.isArray(saved.rails) ? saved.rails : []; emitters = Array.isArray(saved.emitters) ? saved.emitters : []; if (saved.surfState && typeof saved.surfState === 'object') surfState = saved.surfState; if (saved.seamState && typeof saved.seamState === 'object') seamState = saved.seamState; indicators = Array.isArray(saved.indicators) ? saved.indicators : []; }
   buildPalette(); buildScene();
 })();
 
