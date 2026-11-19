@@ -7,6 +7,8 @@
 // THREE is INJECTED (esm.sh in the browser, null/stub in node). CSP-safe: no DOM/network/eval, no globals,
 // importing the module does nothing. `node src/flash.mjs` self-tests the pure parts without a WebGL context.
 
+import { num } from "./renderutil.mjs";   // the finite guard (W4: was the local `function num` copy)
+
 /**
  * makeFlash(THREE, { decayPerSec=4, popScale=0.35, emissiveBoost=1.6 })
  *   .hit(key, amount=1)                    — re-light a key: scalar = min(1, max(current, amount))
@@ -72,8 +74,6 @@ export function makeFlash(THREE, opts) {
 
   return { hit, tick, get, scaleOf, applyEmissive, clear };
 }
-
-function num(v, d) { return (typeof v === "number" && isFinite(v)) ? v : d; }
 
 // ── guarded self-test — `node src/flash.mjs` (pure decay/pop/emissive math; glow proven in the browser pane) ──
 if (typeof process !== "undefined" && process.argv?.[1]?.replace(/\\/g, "/").endsWith("src/flash.mjs")) {

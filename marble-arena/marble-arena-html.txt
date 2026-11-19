@@ -509,7 +509,7 @@ return { sensorEffect, __mod_engine_sensors_mjs };
 })();
 
 // ===== engine/num.mjs =====
-const { clamp3, numOr, isFiniteNum, finiteOr, clampN: clampN___mod_engine_num_mjs, __mod_engine_num_mjs } = (() => {
+const { clamp3, numOr, isFiniteNum, finiteOr, clampNum, __mod_engine_num_mjs } = (() => {
 // marble-arena/engine/num.mjs — the canonical numeric guards (clamp + finite coercion), extracted from ~36 byte-identical
 // copies scattered across the engine. Each export reproduces the EXACT expression every copy used, so consolidation moves
 // the DEFINITION, not the math — the determinism snapshot hash is untouched (proven by the fingerprint gate). Consumers
@@ -530,13 +530,13 @@ const finiteOr = (v, def) => (typeof v === "number" && Number.isFinite(v)) ? v :
 
 // clamp a finite number into [lo,hi], junk→def, optional integer rounding — the 4-copy `clampNum`. The 4-arg call sites
 // pass no `int` (undefined→falsy→no rounding), so this single 5-arg form is identical to both local shapes.
-function clampN(v, def, lo, hi, int) {
+function clampNum(v, def, lo, hi, int) {
   if (typeof v !== "number" || !Number.isFinite(v)) return def;
   let x = v < lo ? lo : (v > hi ? hi : v);
   return int ? Math.round(x) : x;
 }
 const __mod_engine_num_mjs = 0;
-return { clamp3, numOr, isFiniteNum, finiteOr, clampN, __mod_engine_num_mjs };
+return { clamp3, numOr, isFiniteNum, finiteOr, clampNum, __mod_engine_num_mjs };
 })();
 
 // ===== engine/rails.mjs =====
@@ -3508,7 +3508,7 @@ return { sensorEffect, __mod_engine_sensors_mjs };
 })();
 
 // ===== engine/num.mjs =====
-const { clamp3, numOr, isFiniteNum, finiteOr, clampN: clampN___mod_engine_num_mjs, __mod_engine_num_mjs } = (() => {
+const { clamp3, numOr, isFiniteNum, finiteOr, clampNum, __mod_engine_num_mjs } = (() => {
 // marble-arena/engine/num.mjs — the canonical numeric guards (clamp + finite coercion), extracted from ~36 byte-identical
 // copies scattered across the engine. Each export reproduces the EXACT expression every copy used, so consolidation moves
 // the DEFINITION, not the math — the determinism snapshot hash is untouched (proven by the fingerprint gate). Consumers
@@ -3529,13 +3529,13 @@ const finiteOr = (v, def) => (typeof v === "number" && Number.isFinite(v)) ? v :
 
 // clamp a finite number into [lo,hi], junk→def, optional integer rounding — the 4-copy `clampNum`. The 4-arg call sites
 // pass no `int` (undefined→falsy→no rounding), so this single 5-arg form is identical to both local shapes.
-function clampN(v, def, lo, hi, int) {
+function clampNum(v, def, lo, hi, int) {
   if (typeof v !== "number" || !Number.isFinite(v)) return def;
   let x = v < lo ? lo : (v > hi ? hi : v);
   return int ? Math.round(x) : x;
 }
 const __mod_engine_num_mjs = 0;
-return { clamp3, numOr, isFiniteNum, finiteOr, clampN, __mod_engine_num_mjs };
+return { clamp3, numOr, isFiniteNum, finiteOr, clampNum, __mod_engine_num_mjs };
 })();
 
 // ===== engine/rails.mjs =====
@@ -5729,7 +5729,7 @@ const { defaultRig, resolveRig, __mod_engine_lighting_mjs } = (() => {
 // R that the renderer multiplies (it owns R at draw time, so a saved rig stays R-independent).
 
 // The full rig for a given radius R and neon flag. Values copied verbatim from render.mjs (neon branch first, else = non-neon).
-const numOr = finiteOr; const clampNum = clampN;
+const numOr = finiteOr;
 function defaultRig({ R, neon }) {
   return {
     bg: neon ? 0x000000 : 0x0a0e18,                         // scene background + fog color
@@ -5832,7 +5832,7 @@ const { DEFAULT_EMITTER, resolveEmitters, makeEmitterSim, __mod_engine_emitters_
 // half-angle `spread` about +Y; the whole cone is LEANED by `tilt` from vertical toward azimuth `aim` (rad) in the X/Z plane;
 // `gravity` accelerates it -Y. Position is analytic in the particle's age (p = v0·t + ½·(-g)·t²·ŷ) so it's exactly reproducible.
 
-const clampNum = clampN;
+
 const TAU = Math.PI * 2;
 
 // deterministic PRNG — mulberry32 (same family used across the game's seeded systems; copied from engine/procgen.mjs).
@@ -6126,7 +6126,7 @@ const { resolveSeams, applySeam, __mod_engine_wallseams_mjs } = (() => {
 // always valid, so clamping is applied ONLY to override values.
 
 // Merge one per-edge override entry over the zero default, clamping each field; junk entry → all zeros.
-const clampNum = clampN;
+
 function mergeEdge(o) {
   const src = (o && typeof o === "object") ? o : {};
   return {
@@ -6204,7 +6204,6 @@ const { DEFAULT_INDICATOR, resolveIndicators, __mod_engine_indicators_mjs } = ((
 // Frame: x,y = sim-plane position (render maps sim x→local X, sim y→local Z). aim = azimuth in radians. color/size are visual.
 
 // The baseline indicator: every field the renderer reads, at a sane stock-readout default.
-const clampNum = clampN;
 const DEFAULT_INDICATOR = { kind: "stock", x: 0, y: 0, seat: 0, max: 7, aim: 0, len: 3, color: 0x4fc3f7, size: 0.25, speed: 1 };
 
 const KINDS = ["stock", "chase"];
@@ -6243,6 +6242,56 @@ function resolveIndicators(cfg) {
 }
 const __mod_engine_indicators_mjs = 0;
 return { DEFAULT_INDICATOR, resolveIndicators, __mod_engine_indicators_mjs };
+})();
+
+// ===== src/renderutil.mjs =====
+const { num, fin, hex, hexToRgb01, seatColor, segMid, segAngle, toThree, __mod_src_renderutil_mjs } = (() => {
+// marble-arena/src/renderutil.mjs — the shared RENDER-LAYER primitives (consolidation wave W4). Pure math + palette + the
+// sim→world coordinate mapping, extracted from the 5-copy finite guard + the open-coded hex/seat/segment/toThree duplicates
+// that had accreted across the src/ render modules. Behavior-preserving: every helper reproduces its call-sites' EXACT ops in
+// the EXACT order, so no rendered position shifts by even one ULP.
+//
+// PURITY CONTRACT: THREE is NEVER imported here; any helper that needs it takes it as a parameter (none here do — these are
+// pure number/string/array helpers). `document` is never referenced (DOM helpers live in src/domutil.mjs). The only import is the
+// frozen SEAT_COLORS palette (pure data, side-effect-free), exactly as render.mjs + hud.mjs already read it. So importing this
+// module does nothing — `node src/<x>.mjs` self-tests of the consumers stay headless + side-effect-free.
+
+// num(v,d): "coerce to a finite number or fall back to d" — chargetell.mjs:39, railrender.mjs:17, flash.mjs:76, fxlab.mjs:22 (_num).
+const num = (v, d) => (typeof v === "number" && isFinite(v)) ? v : d;
+// fin(v): the bare PREDICATE "is v a finite number?" — scutoidrender.mjs:43 (fin). Distinct from num (no fallback value).
+const fin = (v) => typeof v === "number" && isFinite(v);
+
+// ── color helpers ──
+// hex(n): int → "#rrggbb". hud.mjs:7 + render.mjs:879 (hexs) use exactly this form; score.mjs:11 open-codes an equivalent
+// ((n>>>0)&0xffffff).toString(16).padStart(6,"0") — byte-identical output for all inputs (the self-test proves it across a
+// battery incl. n > 0xffffff and negative n), so all three collapse onto this one.
+const hex = (n) => "#" + (n >>> 0).toString(16).padStart(6, "0").slice(-6);
+// hexToRgb01(n): int → {r,g,b} each in [0,1]. render.mjs:537's open-coded ((col>>16)&255)/255,… (signed >> matches the original).
+const hexToRgb01 = (n) => ({ r: ((n >> 16) & 255) / 255, g: ((n >> 8) & 255) / 255, b: (n & 255) / 255 });
+
+// ── palette ──
+// seatColor(i): the owner color for seat/owner index i, wrapping. SEAT_COLORS[i % SEAT_COLORS.length] — ~14 sites (render + hud).
+const seatColor = (i) => SEAT_COLORS[i % SEAT_COLORS.length];
+
+// ── 2D segment helpers (sim plane {x,y}) ──
+// segMid(a,b): midpoint + length + delta of the segment a→b. len = raw Math.hypot(dx,dy) (NO "|| fallback" — a site that needs a
+// degenerate-length floor keeps its own `|| 0.1` and stays inline, so this never changes a guarded length).
+const segMid = (a, b) => {
+  const dx = b.x - a.x, dy = b.y - a.y;
+  return { mx: (a.x + b.x) / 2, my: (a.y + b.y) / 2, len: Math.hypot(dx, dy), dx, dy };
+};
+// segAngle(a,b): the world-Y rotation that aligns +X with the segment a→b. Preserves the leading MINUS sign exactly.
+const segAngle = (a, b) => -Math.atan2(b.y - a.y, b.x - a.x);
+
+// ── THE sim→world coordinate mapping (THE headline) ──
+// toThree(hAt, x, y, lift): sim (x,y) → world [x, hAt(hypot(x,y)) + lift, y], with +Y up. `hAt` (the floor-height-at-radius
+// function) is INJECTED — never a global. Operation-identical to the inline `[x, hAt(Math.hypot(x,y)) + Δ, y]` it replaces:
+// same hypot, same hAt call, same add, same order. Spread into a .set()/compose()/burst()/push() argument list at each site.
+// NOTE: a site that wraps the height in a num()-guard, caches the hypot, adds a per-point z-offset, or returns a THREE.Vector3
+// (railrender's worldPt, chargetell's position) is NOT this exact op sequence and is deliberately left inline.
+const toThree = (hAt, x, y, lift = 0) => [x, hAt(Math.hypot(x, y)) + lift, y];
+const __mod_src_renderutil_mjs = 0;
+return { num, fin, hex, hexToRgb01, seatColor, segMid, segAngle, toThree, __mod_src_renderutil_mjs };
 })();
 
 // ===== vendor/ease.mjs =====
@@ -6605,6 +6654,7 @@ const { makeFlash, __mod_src_flash_mjs } = (() => {
 // THREE is INJECTED (esm.sh in the browser, null/stub in node). CSP-safe: no DOM/network/eval, no globals,
 // importing the module does nothing. `node src/flash.mjs` self-tests the pure parts without a WebGL context.
 
+
 /**
  * makeFlash(THREE, { decayPerSec=4, popScale=0.35, emissiveBoost=1.6 })
  *   .hit(key, amount=1)                    — re-light a key: scalar = min(1, max(current, amount))
@@ -6670,8 +6720,6 @@ function makeFlash(THREE, opts) {
 
   return { hit, tick, get, scaleOf, applyEmissive, clear };
 }
-
-function num(v, d) { return (typeof v === "number" && isFinite(v)) ? v : d; }
 const __mod_src_flash_mjs = 0;
 return { makeFlash, __mod_src_flash_mjs };
 })();
@@ -6696,6 +6744,7 @@ const { chargeLaneXY, chargeProgress, makeChargeTell, __mod_src_chargetell_mjs }
 // Fail-open: null scene/THREE, absent sim.charges, or an empty telegraph → a silent no-op; it never throws into the render loop and
 // adds no visual when nothing is charging (OFF ⇒ byte-identical to the base view). Render-only: it never calls a sim mutator.
 
+
 // Pure: the committed lane world-XY for a charge aimed at goalSeat with lateral offset `lat`. Equals releaseCharge's g + tang*lat.
 function chargeLaneXY(arena, goalSeat, lat) {
   const seats = arena && arena.seats;
@@ -6716,7 +6765,6 @@ function chargeProgress(timeMs, releaseAtMs, chargeFullMs) {
   return p;
 }
 
-const num = (v, d) => (typeof v === "number" && isFinite(v)) ? v : d;
 const NOOP = { update() {}, dispose() {} };
 
 /**
@@ -6884,7 +6932,6 @@ const { makeRailRender, __mod_src_railrender_mjs } = (() => {
 //
 // FROZEN SPEC (read-only input): { id, path:[{x,y}…], width, speed, exitSpeed?, kind?:"rescue"|"feed" }.
 
-const num = (v, d) => (typeof v === "number" && isFinite(v)) ? v : d;
 const finitePt = (p) => p && isFinite(p.x) && isFinite(p.y);
 const NOOP = { dispose() {} };
 
@@ -7854,6 +7901,9 @@ const resolveMaterial = material;
 
 
 
+
+// deterministic PRNG (match the engine modules) — used for the per-cell crumple jitter.
+
 // CRUMPLE the normals PER CELL: give each cell's whole run one seeded random tilt (scaled by `amt`), so the skin reads as creased
 // faceted foil under an env reflection (coherent per-cell facets, not per-vertex noise). Operates on the geometry's normal attribute.
 function crumpleNormals(geo, cells, amt, seed) {
@@ -7873,7 +7923,6 @@ function crumpleNormals(geo, cells, amt, seed) {
 }
 
 const NOOP = { mesh: null, carve: () => false, carveAt: () => -1, damageAt: () => 0, destroyAt: () => 0, explode: () => {}, reset: () => {}, update: () => false, setEnvMap: () => {}, setAge: () => {}, dentScale: 1, get exploding() { return false; }, dispose() {} };
-const fin = (v) => typeof v === "number" && isFinite(v);
 function makeScutoidSkin(scene, THREE, tissue, opts = {}) {
   // fail-open: no usable THREE or no geometry -> a safe no-op handle (headless self-test, or a degenerate tissue).
   if (!THREE || !tissue || !Array.isArray(tissue.positions) || tissue.positions.length < 9) return NOOP;
@@ -8372,7 +8421,7 @@ function makeRenderer(THREE, opts) {
     const out = [];
     for (const s of arena.seats) {
       if (closedSet.has(s.index)) continue;   // closed seats have no paddle
-      const g = s.edge.goal; const color = SEAT_COLORS[s.index % SEAT_COLORS.length];
+      const g = s.edge.goal; const color = seatColor(s.index);
       const len = (cfg.paddleHalfLenFrac * 2) * g.width;
       const r = 0.32;
       const mat = new THREE.MeshStandardMaterial({ color, metalness: 0.45, roughness: 0.3, emissive: new THREE.Color(color).multiplyScalar(s.index === seat ? 0.5 : 0.22) });
@@ -8410,7 +8459,7 @@ function makeRenderer(THREE, opts) {
     const out = [];
     for (const s of arena.seats) {
       if (closedSet.has(s.index)) continue;
-      const g = s.edge.goal, color = SEAT_COLORS[s.index % SEAT_COLORS.length];
+      const g = s.edge.goal, color = seatColor(s.index);
       const gw = g.width, len = cfg.flipperLenFrac * gw, pivotOff = cfg.flipperPivotFrac * gw;
       for (let si = 0; si < 2; si++) {
         const sd = si === 0 ? -1 : 1;
@@ -8485,7 +8534,7 @@ function makeRenderer(THREE, opts) {
         geo.setAttribute("position", new THREE.BufferAttribute(new Float32Array(cap * 3), 3));
         geo.setAttribute("color", new THREE.BufferAttribute(new Float32Array(cap * 3), 3));
         geo.setDrawRange(0, 0);
-        const grp = new THREE.Group(); grp.position.set(e.x, hAt(Math.hypot(e.x, e.y)) + 0.1, e.y); root.add(grp);
+        const grp = new THREE.Group(); grp.position.set(...toThree(hAt, e.x, e.y, 0.1)); root.add(grp);
         const pts = new THREE.Points(geo, new THREE.PointsMaterial({ size: e.size, sizeAttenuation: true, vertexColors: true, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false }));
         pts.frustumCulled = false; grp.add(pts);
         emitterDraws.push({ geo, cap, col: new THREE.Color(e.color) });
@@ -8573,7 +8622,7 @@ function makeRenderer(THREE, opts) {
   function buildGate(o) {
     const ax = o.a.x, ay = o.a.y, bx = o.b.x, by = o.b.y, len = Math.hypot(bx - ax, by - ay) || 0.1;
     const mesh = new THREE.Mesh(new THREE.BoxGeometry(len, 0.5, 0.08), new THREE.MeshStandardMaterial({ color: 0xbfe0ff, metalness: 0.2, roughness: 0.4, transparent: true, opacity: 0.5, emissive: new THREE.Color(0x4488cc).multiplyScalar(0.3), side: THREE.DoubleSide }));
-    const mx = (ax + bx) / 2, my = (ay + by) / 2; mesh.position.set(mx, hAt(Math.hypot(mx, my)) + 0.3, my); mesh.rotation.y = -Math.atan2(by - ay, bx - ax);
+    const mx = (ax + bx) / 2, my = (ay + by) / 2; mesh.position.set(...toThree(hAt, mx, my, 0.3)); mesh.rotation.y = segAngle(o.a, o.b);
     root.add(mesh);
   }
   // saucer (cyan) / magnet (pink): a glowing floor ring + faint disc; flash-pulsed on a hit
@@ -8620,7 +8669,7 @@ function makeRenderer(THREE, opts) {
     const geo = new THREE.BoxGeometry(1, 0.6, 0.3);   // unit-length box, scaled along X to the segment length
     const inst = mkInst(geo, new THREE.MeshStandardMaterial({ color: col, metalness: 0.3, roughness: 0.5, emissive: new THREE.Color(col).multiplyScalar(0.2) }), list.length);
     list.forEach((o, i) => { const ax = o.a.x, ay = o.a.y, bx = o.b.x, by = o.b.y; const len = Math.hypot(bx - ax, by - ay) || 0.1;
-      const mx = (ax + bx) / 2, my = (ay + by) / 2; inst.setMatrixAt(i, compose(mx, hAt(Math.hypot(mx, my)) + 0.35, my, len, 1, 1, -Math.atan2(by - ay, bx - ax), 0)); });
+      const mx = (ax + bx) / 2, my = (ay + by) / 2; inst.setMatrixAt(i, compose(...toThree(hAt, mx, my, 0.35), len, 1, 1, segAngle(o.a, o.b), 0)); });
     inst.instanceMatrix.needsUpdate = true;
     // NEON EDGE (neon): a bright additive line tracing each slingshot/rail's kicker face, exactly along its a→b segment.
     if (neon) list.forEach((o) => { const mx = (o.a.x + o.b.x) / 2, my = (o.a.y + o.b.y) / 2, fy = hAt(Math.hypot(mx, my)) + 0.62;
@@ -8689,7 +8738,7 @@ function makeRenderer(THREE, opts) {
         if (s >= maxSeg) break;
         const o0 = (i - 1) * 4, o1 = i * 4;
         const dx = h[o1] - h[o0], dz = h[o1 + 2] - h[o0 + 2]; if (dx * dx + dz * dz > jump2) continue;   // skip a capture/re-serve teleport
-        const col = SEAT_COLORS[h[o1 + 3] % SEAT_COLORS.length]; _tc.r = ((col >> 16) & 255) / 255; _tc.g = ((col >> 8) & 255) / 255; _tc.b = (col & 255) / 255;
+        const _rgb = hexToRgb01(seatColor(h[o1 + 3])); _tc.r = _rgb.r; _tc.g = _rgb.g; _tc.b = _rgb.b;
         const f0 = ((i - 1) / (pts - 1)) * 0.9, f1 = (i / (pts - 1)) * 0.9, base = s * 6;
         trailPos[base] = h[o0]; trailPos[base + 1] = h[o0 + 1]; trailPos[base + 2] = h[o0 + 2];
         trailPos[base + 3] = h[o1]; trailPos[base + 4] = h[o1 + 1]; trailPos[base + 5] = h[o1 + 2];
@@ -8748,7 +8797,7 @@ function makeRenderer(THREE, opts) {
   function buildGrid() {
     const RINGS = 7, SEG = Math.max(56, arena.N * 16), SPOKES = Math.max(16, arena.N * 4), SUB = RINGS * 4;
     const pos = [];
-    const push = (x1, z1, x2, z2) => { pos.push(x1, hAt(Math.hypot(x1, z1)) + 0.04, z1, x2, hAt(Math.hypot(x2, z2)) + 0.04, z2); };
+    const push = (x1, z1, x2, z2) => { pos.push(...toThree(hAt, x1, z1, 0.04), ...toThree(hAt, x2, z2, 0.04)); };
     for (let ri = 1; ri <= RINGS; ri++) { const rr = (ri / RINGS) * R; let px = null, pz = null;
       for (let si = 0; si <= SEG; si++) { const a = (si / SEG) * Math.PI * 2, x = Math.cos(a) * rr, z = Math.sin(a) * rr; if (px !== null) push(px, pz, x, z); px = x; pz = z; } }
     for (let k = 0; k < SPOKES; k++) { const a = (k / SPOKES) * Math.PI * 2, cx = Math.cos(a), cz = Math.sin(a); let px = null, pz = null;
@@ -8787,7 +8836,7 @@ function makeRenderer(THREE, opts) {
     }
     const cy = hgt / 2 + hAt(R) - 0.05 + (lift || 0);   // lift = the seam-nudge raise (0 when no override)
     mesh.position.set((a.x + b.x) / 2, cy, (a.y + b.y) / 2);
-    mesh.rotation.y = -Math.atan2(dy, dx);
+    mesh.rotation.y = segAngle(a, b);
     root.add(mesh);
     // NEON TRIM (neon): bright additive running-light tubes along the wall's TOP and BOTTOM edges, in the wall's color.
     if (neon) {
@@ -8809,7 +8858,7 @@ function makeRenderer(THREE, opts) {
     const taperProfile = (t) => { const r = 0.28; return Math.min(smooth(t / r), smooth((1 - t) / r)); };   // 0 at the ends, 1 across the middle plateau
     arena.edges.forEach((e, ei) => {
       const open = e.owner >= 0 && !closedSet.has(e.owner);
-      const color = open ? SEAT_COLORS[e.owner % SEAT_COLORS.length] : 0x39456b;
+      const color = open ? seatColor(e.owner) : 0x39456b;
       const segs = open ? e.walls : [{ a: e.a, b: e.b }];   // closed/non-goal edges are solid full-edge walls
       // SEAM NUDGE (cfg.wallSeams): combine the global grow with this edge's per-edge override; applySeam returns IDENTITY when zero.
       const se = seams.edges[ei] || {};
@@ -8905,7 +8954,7 @@ function makeRenderer(THREE, opts) {
     const out = [];
     for (const e of arena.edges) {
       if (e.owner < 0 || closedSet.has(e.owner)) continue;
-      const g = e.goal; const color = SEAT_COLORS[e.owner % SEAT_COLORS.length];
+      const g = e.goal; const color = seatColor(e.owner);
       const geo = new THREE.BoxGeometry(g.width, 0.08, cfg.captureBandDepth * 1.6);
       const mat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.55 });
       const mesh = new THREE.Mesh(geo, mat);
@@ -8946,13 +8995,13 @@ function makeRenderer(THREE, opts) {
       const flash = (fx && fx.flash && fx.flash.amt > 0) ? fx.flash.amt : 0;
       if (field) {
         const sc = fx && fx.scale ? Math.max(fx.scale.x, fx.scale.y) : 1;      // billboards are uniform-scaled
-        field.setInstance(inst, m.x, yTop, yFloor, m.y, sc, SEAT_COLORS[m.owner % SEAT_COLORS.length], flash);
+        field.setInstance(inst, m.x, yTop, yFloor, m.y, sc, seatColor(m.owner), flash);
       } else {
         _v.set(m.x, yTop, m.y);
         const sc = fx && fx.scale ? fx.scale : { x: 1, y: 1, z: 1 };
         _s.set(sc.x, sc.y, sc.z);
         _m4.compose(_v, _q, _s); marbles.setMatrixAt(inst, _m4);
-        _c.setHex(SEAT_COLORS[m.owner % SEAT_COLORS.length]);
+        _c.setHex(seatColor(m.owner));
         if (flash > 0) _c.lerp(new THREE.Color(0xffffff), flash);
         if (marbles.instanceColor) marbles.setColorAt(inst, _c);
       }
@@ -8973,7 +9022,7 @@ function makeRenderer(THREE, opts) {
         const stun = snap.stunned && snap.stunned[p.seat];
         const ptlt = snap.tilted && snap.tilted[p.seat];
         p.mesh.rotation.z = stun ? 1.1 : 0;
-        if (p.mat && p.mat.emissive) p.mat.emissive.setHex(SEAT_COLORS[p.seat % SEAT_COLORS.length]).multiplyScalar((stun || ptlt) ? 0.05 : (p.seat === seat ? 0.5 : 0.22));
+        if (p.mat && p.mat.emissive) p.mat.emissive.setHex(seatColor(p.seat)).multiplyScalar((stun || ptlt) ? 0.05 : (p.seat === seat ? 0.5 : 0.22));
         // goalie skin: advance an active explosion; when a burst finishes, REFORM the intact skin. `_pos` feeds the hit→(u,v) map in onEvent.
         p._pos = pos;
         if (p.skin) { p.skin.update(dtMs); if (p._wasExploding && !p.skin.exploding) p.skin.reset(); p._wasExploding = p.skin.exploding; }
@@ -8992,7 +9041,7 @@ function makeRenderer(THREE, opts) {
         fl.pivot.position.set(px, hAt(arena.radius) + 0.25, py);
         fl.pivot.rotation.y = -Math.atan2(ay, ax);
         const ftlt = snap.tilted && snap.tilted[fl.seat];
-        if (fl.mat.emissive) fl.mat.emissive.setHex(SEAT_COLORS[fl.seat % SEAT_COLORS.length]).multiplyScalar(ftlt ? 0.05 : (fl.seat === seat ? 0.5 : 0.22));
+        if (fl.mat.emissive) fl.mat.emissive.setHex(seatColor(fl.seat)).multiplyScalar(ftlt ? 0.05 : (fl.seat === seat ? 0.5 : 0.22));
       }
     }
 
@@ -9031,8 +9080,6 @@ function makeRenderer(THREE, opts) {
     camera.lookAt(0, camState.lookY, 0);
   }
 
-  const hexs = (n) => "#" + (n >>> 0).toString(16).padStart(6, "0").slice(-6);
-
   // ── trauma-based camera shake (Pummel Party CameraShake): one trauma scalar, shake ∝ trauma², linear decay. Small knocks stay
   // subtle, big ones punch. Replaces per-call magnitude stacking; juice3d still does the particle bursts/flashes. ──
   let trauma = 0;
@@ -9052,64 +9099,63 @@ function makeRenderer(THREE, opts) {
   function onEvent(e) {
     if (e.x != null && (e.type === "spinner" || e.type === "saucer" || e.type === "magnet")) flash.hit(posKey(e.x, e.y));   // pulse the furniture
     if (e.type === "capture") {
-      const color = hexs(SEAT_COLORS[e.to % SEAT_COLORS.length]);
-      const yy = hAt(Math.hypot(e.x, e.y)) + 0.3;
-      juice.burst(e.x, yy, e.y, { n: 24, color, speed: 7, life: 0.7, gravity: -5 });
+      const color = hex(seatColor(e.to));
+      juice.burst(...toThree(hAt, e.x, e.y, 0.3), { n: 24, color, speed: 7, life: 0.7, gravity: -5 });
       addTrauma(0.4);
       juice.flashTarget("m" + e.id, { color: "#ffffff", hold: 0.06, fade: 0.3 });
       // CONCEDE → the beaten goalie's skin blows apart (reforms when the burst ends, in update). e.to = the conceding seat's goal.
       if (cfg.goalieExplode) { const pp = paddleBySeat.get(e.to); if (pp && pp.skin && !pp.skin.exploding) pp.skin.explode({ speed: 9, up: 6, gravity: 20, ms: 1100 }); }
     } else if (e.type === "stun") {
-      juice.burst(e.x, hAt(Math.hypot(e.x, e.y)) + 0.3, e.y, { n: 20, color: "#fff2a8", speed: 7, life: 0.6, gravity: -4 });
+      juice.burst(...toThree(hAt, e.x, e.y, 0.3), { n: 20, color: "#fff2a8", speed: 7, life: 0.6, gravity: -4 });
       addTrauma(e.seat === seat ? 0.6 : 0.3);
       goalieHit(e.seat, e.x, e.y, 0.7);        // a knockout crushes the skin harder (toward holes)
     } else if (e.type === "paddle") {
-      const color = hexs(SEAT_COLORS[e.seat % SEAT_COLORS.length]);
-      juice.burst(e.x, hAt(Math.hypot(e.x, e.y)) + 0.25, e.y, { n: 10, color, speed: 5, life: 0.4, gravity: -5 });
+      const color = hex(seatColor(e.seat));
+      juice.burst(...toThree(hAt, e.x, e.y, 0.25), { n: 10, color, speed: 5, life: 0.4, gravity: -5 });
       if (e.seat === seat) addTrauma(0.22);
       goalieHit(e.seat, e.x, e.y, 0.35);       // a deflection dents the skin a little (progressive battle damage)
     } else if (e.type === "flipper") {
-      const color = hexs(SEAT_COLORS[e.seat % SEAT_COLORS.length]);
-      juice.burst(e.x, hAt(Math.hypot(e.x, e.y)) + 0.25, e.y, { n: 12, color, speed: 6, life: 0.4, gravity: -5 });
+      const color = hex(seatColor(e.seat));
+      juice.burst(...toThree(hAt, e.x, e.y, 0.25), { n: 12, color, speed: 6, life: 0.4, gravity: -5 });
       if (e.seat === seat) addTrauma(0.26);
     } else if (e.type === "bumper") {
-      juice.burst(e.x, hAt(Math.hypot(e.x, e.y)) + 0.3, e.y, { n: 14, color: "#ffd35c", speed: 6, life: 0.4, gravity: -5 });
+      juice.burst(...toThree(hAt, e.x, e.y, 0.3), { n: 14, color: "#ffd35c", speed: 6, life: 0.4, gravity: -5 });
       addTrauma(0.18);
     } else if (e.type === "slingshot") {
-      juice.burst(e.x, hAt(Math.hypot(e.x, e.y)) + 0.3, e.y, { n: 14, color: "#ff6ec7", speed: 7, life: 0.4, gravity: -5 });
+      juice.burst(...toThree(hAt, e.x, e.y, 0.3), { n: 14, color: "#ff6ec7", speed: 7, life: 0.4, gravity: -5 });
       addTrauma(0.16);
     } else if (e.type === "spinner") {
-      juice.burst(e.x, hAt(Math.hypot(e.x, e.y)) + 0.25, e.y, { n: 6, color: "#4fe3ff", speed: 3, life: 0.3, gravity: -3 });
+      juice.burst(...toThree(hAt, e.x, e.y, 0.25), { n: 6, color: "#4fe3ff", speed: 3, life: 0.3, gravity: -3 });
     } else if (e.type === "saucer") {
-      juice.burst(e.x, hAt(Math.hypot(e.x, e.y)) + 0.3, e.y, { n: 18, color: "#4fe3ff", speed: 6, life: 0.6, gravity: -4 });
+      juice.burst(...toThree(hAt, e.x, e.y, 0.3), { n: 18, color: "#4fe3ff", speed: 6, life: 0.6, gravity: -4 });
       addTrauma(0.22);
     } else if (e.type === "magnet") {
-      juice.burst(e.x, hAt(Math.hypot(e.x, e.y)) + 0.2, e.y, { n: 4, color: "#ff4fa3", speed: 2, life: 0.3, gravity: -2 });
+      juice.burst(...toThree(hAt, e.x, e.y, 0.2), { n: 4, color: "#ff4fa3", speed: 2, life: 0.3, gravity: -2 });
     } else if (e.type === "target") {
-      juice.burst(e.x, hAt(Math.hypot(e.x, e.y)) + 0.3, e.y, { n: 12, color: "#ff5252", speed: 5, life: 0.4, gravity: -5 });
+      juice.burst(...toThree(hAt, e.x, e.y, 0.3), { n: 12, color: "#ff5252", speed: 5, life: 0.4, gravity: -5 });
       addTrauma(0.12);
     } else if (e.type === "post") {
-      juice.burst(e.x, hAt(Math.hypot(e.x, e.y)) + 0.2, e.y, { n: 4, color: "#cfe0ff", speed: 3, life: 0.2, gravity: -4 });
+      juice.burst(...toThree(hAt, e.x, e.y, 0.2), { n: 4, color: "#cfe0ff", speed: 3, life: 0.2, gravity: -4 });
     } else if (e.type === "bounce") {
-      juice.burst(e.x, hAt(Math.hypot(e.x, e.y)) + 0.2, e.y, { n: 4, color: "#ffffff", speed: 3, life: 0.22, gravity: -4 });
+      juice.burst(...toThree(hAt, e.x, e.y, 0.2), { n: 4, color: "#ffffff", speed: 3, life: 0.22, gravity: -4 });
     } else if (e.type === "bankComplete") {
-      const color = hexs(SEAT_COLORS[(e.by || 0) % SEAT_COLORS.length]);
-      juice.burst(e.x, hAt(Math.hypot(e.x, e.y)) + 0.4, e.y, { n: 28, color, speed: 8, life: 0.8, gravity: -4 });
+      const color = hex(seatColor(e.by || 0));
+      juice.burst(...toThree(hAt, e.x, e.y, 0.4), { n: 28, color, speed: 8, life: 0.8, gravity: -4 });
       addTrauma(0.45);
     } else if (e.type === "tilt") {
       addTrauma(0.7);              // the table shakes when you over-nudge
     } else if (e.type === "nudge") {
       if (e.seat === seat) addTrauma(0.14);
     } else if (e.type === "railEnter") {
-      juice.burst(e.x, hAt(Math.hypot(e.x, e.y)) + 0.3, e.y, { n: 10, color: "#6fe0ff", speed: 5, life: 0.4, gravity: -3 });   // caught by a rescue rail
+      juice.burst(...toThree(hAt, e.x, e.y, 0.3), { n: 10, color: "#6fe0ff", speed: 5, life: 0.4, gravity: -3 });   // caught by a rescue rail
       addTrauma(0.16);
     } else if (e.type === "railExit") {
-      juice.burst(e.x, hAt(Math.hypot(e.x, e.y)) + 0.3, e.y, { n: 14, color: "#6fe0ff", speed: 7, life: 0.5, gravity: -4 });   // dropped back onto the table
+      juice.burst(...toThree(hAt, e.x, e.y, 0.3), { n: 14, color: "#6fe0ff", speed: 7, life: 0.5, gravity: -4 });   // dropped back onto the table
       addTrauma(0.2);
     } else if (e.type === "win") {
       addTrauma(0.95);
       // WIN CELEBRATION: a ring of owner-colored neon fireworks + a white centre pop (reads in both themes; blooms in neon).
-      const wc = hexs(SEAT_COLORS[(e.seat != null ? e.seat : 0) % SEAT_COLORS.length]);
+      const wc = hex(seatColor(e.seat != null ? e.seat : 0));
       for (let k = 0; k < 6; k++) { const a = (k / 6) * Math.PI * 2; juice.burst(Math.cos(a) * R * 0.33, hAt(0) + 0.6, Math.sin(a) * R * 0.33, { n: 26, color: wc, speed: 11, life: 1.2, gravity: -3 }); }
       juice.burst(0, hAt(0) + 0.8, 0, { n: 40, color: "#ffffff", speed: 9, life: 1.0, gravity: -2 });
     }
@@ -9253,13 +9299,28 @@ const __mod_src_input_mjs = 0;
 return { makeInput, __mod_src_input_mjs };
 })();
 
+// ===== src/domutil.mjs =====
+const { makeEl, __mod_src_domutil_mjs } = (() => {
+// marble-arena/src/domutil.mjs — the shared DOM helper for the CSP-safe overlays (consolidation wave W4). One factory, the
+// byte-identical copies at hud.mjs:16 + score.mjs:57.
+//
+// PURITY CONTRACT: no THREE, no top-level `document` — the owning `document` is INJECTED via makeEl(doc). So importing this
+// module does nothing (score.mjs self-tests headlessly via `node src/score.mjs`; the import must stay side-effect-free).
+
+// makeEl(doc) → (tag, css) => element. Uses setAttribute("style", css) DELIBERATELY (not el.style.cssText) to dodge Perchance's
+// brace/bracket-word parser in the inline style string — keep it exactly as the overlays had it.
+function makeEl(doc) {
+  return (tag, css) => { const e = doc.createElement(tag); if (css) e.setAttribute("style", css); return e; };
+}
+const __mod_src_domutil_mjs = 0;
+return { makeEl, __mod_src_domutil_mjs };
+})();
+
 // ===== src/hud.mjs =====
 const { makeHud, __mod_src_hud_mjs } = (() => {
 // marble-arena/src/hud.mjs — the minimal in-play HUD (SPEC §3): your remaining marble count (big, bottom), opponents' counts
 // as small color pips around the top, an optional match timer, and a win banner. Built with createElement (no innerHTML with
 // braces) to stay clear of Perchance's brace/bracket-word parser. Pure DOM; colors come from the engine palette.
-
-const hex = (n) => "#" + (n >>> 0).toString(16).padStart(6, "0").slice(-6);
 function makeHud(opts) {
   const o = opts || {}; const mount = o.mount, seat = o.seat == null ? 0 : o.seat, N = o.N;
   const mineSeats = (o.mineSeats && o.mineSeats.length) ? o.mineSeats : [].concat(seat);   // seats whose counts sum into "yours"
@@ -9267,7 +9328,7 @@ function makeHud(opts) {
   const closedSet = new Set(o.closedSeats || []);                                  // closed (walled) seats show no pip
   const mineSet = new Set(mineSeats);
   const doc = mount.ownerDocument || document;
-  const el = (tag, css) => { const e = doc.createElement(tag); if (css) e.setAttribute("style", css); return e; };
+  const el = makeEl(doc);
 
   const wrap = el("div", "position:absolute;inset:0;pointer-events:none;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#eef;user-select:none;-webkit-user-select:none;");
   // opponent pips (top)
@@ -9277,7 +9338,7 @@ function makeHud(opts) {
   for (let s = 0; s < N; s++) {
     if (mineSet.has(s) || closedSet.has(s)) continue;   // skip your own seats + closed (walled) seats
     const pip = el("div", "display:flex;align-items:center;gap:5px;background:rgba(10,14,24,.55);border-radius:999px;padding:4px 10px 4px 5px;font-weight:600;font-size:14px;");
-    const dot = el("span", "width:14px;height:14px;border-radius:50%;background:" + hex(SEAT_COLORS[s % SEAT_COLORS.length]) + ";box-shadow:0 0 8px " + hex(SEAT_COLORS[s % SEAT_COLORS.length]) + ";");
+    const dot = el("span", "width:14px;height:14px;border-radius:50%;background:" + hex(seatColor(s)) + ";box-shadow:0 0 8px " + hex(seatColor(s)) + ";");
     const num = el("span"); num.textContent = "0";
     pip.appendChild(dot); pip.appendChild(num); pipRow.appendChild(pip); pips.push({ seat: s, num, pip });
   }
@@ -9287,7 +9348,7 @@ function makeHud(opts) {
   // your count (bottom)
   const mine = el("div", "position:absolute;bottom:max(14px,env(safe-area-inset-bottom));left:0;right:0;text-align:center;");
   const mineDot = el("div", "display:inline-flex;align-items:center;gap:10px;background:rgba(10,14,24,.5);border-radius:14px;padding:8px 18px;");
-  const mineBig = el("span", "font-size:34px;font-weight:800;color:" + hex(SEAT_COLORS[seat % SEAT_COLORS.length]) + ";text-shadow:0 0 14px " + hex(SEAT_COLORS[seat % SEAT_COLORS.length]) + "88;");
+  const mineBig = el("span", "font-size:34px;font-weight:800;color:" + hex(seatColor(seat)) + ";text-shadow:0 0 14px " + hex(seatColor(seat)) + "88;");
   mineBig.textContent = "0";
   const mineLbl = el("span", "font-size:13px;opacity:.7;text-transform:uppercase;letter-spacing:1px;");
   mineLbl.textContent = "yours · empty to win";
@@ -9314,7 +9375,7 @@ function makeHud(opts) {
       banner.style.display = "flex";
       const won = snap.winner === myGroup;   // winner is a GROUP id (== seat in a normal match)
       bannerBig.textContent = won ? "YOU WIN" : "SEAT " + (snap.winner + 1) + " WINS";
-      bannerBig.style.color = hex(SEAT_COLORS[snap.winner % SEAT_COLORS.length]);
+      bannerBig.style.color = hex(seatColor(snap.winner));
       bannerSub.textContent = won ? "stock emptied" : "better luck next flick";
     } else banner.style.display = "none";
   }
@@ -9482,7 +9543,8 @@ const COMBO_CAP = 9;          // local combo multiplier caps here
 const COMBO_WINDOW_MS = 2500; // a local scoring hit refreshes this timer; on expiry the combo falls to 1
 const BANK_COMBO_BUMP = 2;    // a local bankComplete is a "strong" bump — advances the combo by this much
 
-const hex = (n) => "#" + ((n >>> 0) & 0xffffff).toString(16).padStart(6, "0");
+
+
 const comma = (n) => String(n | 0).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
 
 // scoring-relevant hit types that pay out to e.by (combo-eligible for the local seat).
@@ -9527,7 +9589,7 @@ function makeScore(opts) {
   const rows = [];   // { seat, scoreEl, comboEl|null }
   if (live) {
     const doc = mount.ownerDocument || document;
-    const el = (tag, css) => { const e = doc.createElement(tag); if (css) e.setAttribute("style", css); return e; };
+    const el = makeEl(doc);
     wrap = el("div", "position:absolute;top:max(10px,env(safe-area-inset-top));right:max(12px,env(safe-area-inset-right));pointer-events:none;user-select:none;-webkit-user-select:none;display:flex;flex-direction:column;align-items:flex-end;gap:5px;text-align:right;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;");
     // seat order: local first, then the rest ascending — only the local seat when !allSeats
     const order = allSeats ? [seat, ...Array.from({ length: N }, (_, i) => i).filter((i) => i !== seat)] : [seat];

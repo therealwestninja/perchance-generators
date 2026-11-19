@@ -46,6 +46,8 @@ const SUITES = [
   "engine/symmetry.mjs",
   "engine/probe.mjs",
   "engine/sensors.mjs",
+  "src/renderutil.mjs",
+  "src/domutil.mjs",
   "src/ballbillboard.mjs",
   "src/sfx.mjs",
   "src/score.mjs",

@@ -14,7 +14,7 @@
 //
 // FROZEN SPEC (read-only input): { id, path:[{x,y}…], width, speed, exitSpeed?, kind?:"rescue"|"feed" }.
 
-const num = (v, d) => (typeof v === "number" && isFinite(v)) ? v : d;
+import { num } from "./renderutil.mjs";   // the finite guard (W4: was the local `const num` copy)
 const finitePt = (p) => p && isFinite(p.x) && isFinite(p.y);
 const NOOP = { dispose() {} };
 

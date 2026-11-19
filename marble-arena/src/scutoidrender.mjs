@@ -18,6 +18,7 @@ import { material as resolveMaterial, agedMaterial } from "../engine/skinmateria
 import { buildSkinBacking } from "../engine/skinbacking.mjs";
 import { buildFruitInterior } from "../engine/fruitinterior.mjs";
 import { mulberry32 } from "../engine/rng.mjs";
+import { fin } from "./renderutil.mjs";   // the finite PREDICATE (W4: was the local `const fin` copy)
 
 // deterministic PRNG (match the engine modules) — used for the per-cell crumple jitter.
 
@@ -40,7 +41,6 @@ function crumpleNormals(geo, cells, amt, seed) {
 }
 
 const NOOP = { mesh: null, carve: () => false, carveAt: () => -1, damageAt: () => 0, destroyAt: () => 0, explode: () => {}, reset: () => {}, update: () => false, setEnvMap: () => {}, setAge: () => {}, dentScale: 1, get exploding() { return false; }, dispose() {} };
-const fin = (v) => typeof v === "number" && isFinite(v);
 
 export function makeScutoidSkin(scene, THREE, tissue, opts = {}) {
   // fail-open: no usable THREE or no geometry -> a safe no-op handle (headless self-test, or a degenerate tissue).

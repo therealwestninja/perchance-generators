@@ -8,7 +8,9 @@ const COMBO_CAP = 9;          // local combo multiplier caps here
 const COMBO_WINDOW_MS = 2500; // a local scoring hit refreshes this timer; on expiry the combo falls to 1
 const BANK_COMBO_BUMP = 2;    // a local bankComplete is a "strong" bump — advances the combo by this much
 
-const hex = (n) => "#" + ((n >>> 0) & 0xffffff).toString(16).padStart(6, "0");
+import { hex } from "./renderutil.mjs";   // W4: was the local `const hex` (masked form; byte-identical output, proven in renderutil's self-test)
+import { makeEl } from "./domutil.mjs";    // W4: was the local `const el` createElement helper
+
 const comma = (n) => String(n | 0).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
 
 // scoring-relevant hit types that pay out to e.by (combo-eligible for the local seat).
@@ -54,7 +56,7 @@ export function makeScore(opts) {
   const rows = [];   // { seat, scoreEl, comboEl|null }
   if (live) {
     const doc = mount.ownerDocument || document;
-    const el = (tag, css) => { const e = doc.createElement(tag); if (css) e.setAttribute("style", css); return e; };
+    const el = makeEl(doc);
     wrap = el("div", "position:absolute;top:max(10px,env(safe-area-inset-top));right:max(12px,env(safe-area-inset-right));pointer-events:none;user-select:none;-webkit-user-select:none;display:flex;flex-direction:column;align-items:flex-end;gap:5px;text-align:right;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;");
     // seat order: local first, then the rest ascending — only the local seat when !allSeats
     const order = allSeats ? [seat, ...Array.from({ length: N }, (_, i) => i).filter((i) => i !== seat)] : [seat];

@@ -16,6 +16,8 @@
 // Fail-open: null scene/THREE, absent sim.charges, or an empty telegraph → a silent no-op; it never throws into the render loop and
 // adds no visual when nothing is charging (OFF ⇒ byte-identical to the base view). Render-only: it never calls a sim mutator.
 
+import { num } from "./renderutil.mjs";   // the finite guard (W4: was the local `const num` copy)
+
 // Pure: the committed lane world-XY for a charge aimed at goalSeat with lateral offset `lat`. Equals releaseCharge's g + tang*lat.
 export function chargeLaneXY(arena, goalSeat, lat) {
   const seats = arena && arena.seats;
@@ -36,7 +38,6 @@ export function chargeProgress(timeMs, releaseAtMs, chargeFullMs) {
   return p;
 }
 
-const num = (v, d) => (typeof v === "number" && isFinite(v)) ? v : d;
 const NOOP = { update() {}, dispose() {} };
 
 /**

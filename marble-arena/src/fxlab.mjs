@@ -18,8 +18,8 @@
 import { makeJuicePlayer, sanitizeProfile, defaultProfile, JUICE_PRIMITIVES, JUICE_EVENTS, JUICE_PRIMITIVE_NAMES } from "../vendor/juiceprofile.mjs";
 import { makeJuiceStage } from "../vendor/juicestage.mjs";
 import { makeJuice3d } from "../vendor/juice3d.mjs";
+import { num as _num } from "./renderutil.mjs";   // the finite guard (W4: was the local `const _num` copy)
 
-const _num = (v, d) => (typeof v === "number" && isFinite(v)) ? v : d;
 const _clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
 // deep clone a plain profile (pure data; no functions survive — sanitizeProfile re-validates anyway). Fail-open → null.
 function _clone(p) { try { return p == null ? null : JSON.parse(JSON.stringify(p)); } catch (_e) { return null; } }
