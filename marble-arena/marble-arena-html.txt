@@ -8961,7 +8961,7 @@ function makeRenderer(THREE, opts) {
       const cx = g.center.x + g.outward.x * cfg.captureBandDepth * 0.6, cy = g.center.y + g.outward.y * cfg.captureBandDepth * 0.6;
       mesh.position.set(cx, hAt(R) + 0.02, cy);
       mesh.rotation.y = -Math.atan2(g.outward.y, g.outward.x) + Math.PI / 2;
-      mesh.userData.base = 0.45; root.add(mesh); out.push({ mesh, seat: e.owner });
+      root.add(mesh); out.push({ mesh, seat: e.owner });
     }
     return out;
   }
@@ -9227,7 +9227,7 @@ function makeInput(opts) {
     const dx = s.bx - s.ax, dy = s.by - s.ay; const L2 = dx * dx + dy * dy || 1e-9;
     let t = ((sim.x - s.ax) * dx + (sim.y - s.ay) * dy) / L2; t = t < 0 ? 0 : t > 1 ? 1 : t;
     const cx = s.ax + dx * t, cy = s.ay + dy * t;
-    return Math.hypot(sim.x - cx, sim.y - cy) <= (grabRadius + (s.hl || 0) * 0.0);
+    return Math.hypot(sim.x - cx, sim.y - cy) <= (grabRadius);
   }
 
   function clientToNdc(cx, cy) { const r = el.getBoundingClientRect(); return { x: ((cx - r.left) / r.width) * 2 - 1, y: -(((cy - r.top) / r.height) * 2 - 1) }; }

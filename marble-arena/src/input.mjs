@@ -25,7 +25,7 @@ export function makeInput(opts) {
     const dx = s.bx - s.ax, dy = s.by - s.ay; const L2 = dx * dx + dy * dy || 1e-9;
     let t = ((sim.x - s.ax) * dx + (sim.y - s.ay) * dy) / L2; t = t < 0 ? 0 : t > 1 ? 1 : t;
     const cx = s.ax + dx * t, cy = s.ay + dy * t;
-    return Math.hypot(sim.x - cx, sim.y - cy) <= (grabRadius + (s.hl || 0) * 0.0);
+    return Math.hypot(sim.x - cx, sim.y - cy) <= (grabRadius);
   }
 
   function clientToNdc(cx, cy) { const r = el.getBoundingClientRect(); return { x: ((cx - r.left) / r.width) * 2 - 1, y: -(((cy - r.top) / r.height) * 2 - 1) }; }

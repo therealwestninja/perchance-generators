@@ -757,7 +757,7 @@ export function makeRenderer(THREE, opts) {
       const cx = g.center.x + g.outward.x * cfg.captureBandDepth * 0.6, cy = g.center.y + g.outward.y * cfg.captureBandDepth * 0.6;
       mesh.position.set(cx, hAt(R) + 0.02, cy);
       mesh.rotation.y = -Math.atan2(g.outward.y, g.outward.x) + Math.PI / 2;
-      mesh.userData.base = 0.45; root.add(mesh); out.push({ mesh, seat: e.owner });
+      root.add(mesh); out.push({ mesh, seat: e.owner });
     }
     return out;
   }
