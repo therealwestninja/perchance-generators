@@ -42,6 +42,23 @@ pub fn resolve_walls(m: String, c: String, walls: String) -> napi::Result<String
     })
 }
 
+/// `resolveWallsBatch` — the FLAT, zero-copy path (hand-written, not rust-anything-generated). Resolves EVERY marble
+/// against the walls in ONE crossing over Float64Array views (no JSON, no per-value serialization). `marbles`
+/// ([x,y,vx,vy,spin]×N) is mutated in place to the resolved state; `bounces` ([mi,bx,by]×cap) is filled; returns the
+/// bounce count. This is the interface the per-marble JSON path could not provide — the real perf test.
+#[napi(js_name = "resolveWallsBatch")]
+pub fn resolve_walls_batch(
+    mut marbles: napi::bindgen_prelude::Float64Array,
+    cfg: napi::bindgen_prelude::Float64Array,
+    walls: napi::bindgen_prelude::Float64Array,
+    mut bounces: napi::bindgen_prelude::Float64Array,
+) -> f64 {
+    // SAFETY: the call is synchronous; JS does not touch these buffers until it returns.
+    let m = unsafe { marbles.as_mut() };
+    let bo = unsafe { bounces.as_mut() };
+    port::resolve_walls_batch(m, &cfg, &walls, bo)
+}
+
 // ---- the binary wire ------------------------------------------------------------------------
 
 type WireBuffers = (

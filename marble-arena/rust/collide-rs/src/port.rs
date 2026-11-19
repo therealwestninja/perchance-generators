@@ -123,3 +123,93 @@ pub fn resolve_walls(
         "bounces": Value::Array(bounces),
     }))
 }
+
+/// FLAT BATCH port of resolveWalls: resolves EVERY marble against the walls in one call, over plain f64 slices
+/// (zero-copy Float64Array views — no JSON). `marbles` is [x,y,vx,vy,spin]×N, MUTATED IN PLACE to the resolved state.
+/// `cfg` is [radius, wallRest, restCurve, restMin, spin(0/1), spinGrip, spinMax]. `walls` is [ax,ay,bx,by]×M. `bounces`
+/// is an out buffer [marbleIndex, bx, by]×cap. Returns the number of bounces written. Bit-exact with resolveWallsBatch (JS).
+pub fn resolve_walls_batch(marbles: &mut [f64], cfg: &[f64], walls: &[f64], bounces: &mut [f64]) -> f64 {
+    let radius = cfg[0];
+    let wall_rest = cfg[1];
+    let rest_curve = cfg[2];
+    let rest_min = cfg[3];
+    let spin_on = cfg[4] != 0.0;
+    let spin_grip = cfg[5];
+    let spin_max = cfg[6];
+    let n_w = walls.len() / 4;
+    let n_m = marbles.len() / 5;
+    let cap = bounces.len() / 3;
+    let mut nb: usize = 0;
+    for mi in 0..n_m {
+        let o = mi * 5;
+        let mut x = marbles[o];
+        let mut y = marbles[o + 1];
+        let mut vx = marbles[o + 2];
+        let mut vy = marbles[o + 3];
+        let mut spin = marbles[o + 4];
+        for i in 0..n_w {
+            let b = i * 4;
+            let (ax, ay, bx, by) = (walls[b], walls[b + 1], walls[b + 2], walls[b + 3]);
+            let dx = bx - ax;
+            let dy = by - ay;
+            let s = dx * dx + dy * dy;
+            let l2 = if s == 0.0 || s.is_nan() { 1e-9 } else { s };
+            let t = (((x - ax) * dx + (y - ay) * dy) / l2).clamp(0.0, 1.0);
+            let nx = x - (ax + dx * t);
+            let ny = y - (ay + dy * t);
+            let dist = (nx * nx + ny * ny).sqrt();
+            if dist < radius && dist > 1e-9 {
+                let ux = nx / dist;
+                let uy = ny / dist;
+                let pen = radius - dist;
+                x += ux * pen;
+                y += uy * pen;
+                let vn = vx * ux + vy * uy;
+                if vn < 0.0 {
+                    let e = if rest_curve == 0.0 || rest_curve.is_nan() {
+                        wall_rest
+                    } else {
+                        let e = wall_rest - rest_curve * vn.abs();
+                        if e < rest_min {
+                            rest_min
+                        } else if e > wall_rest {
+                            wall_rest
+                        } else {
+                            e
+                        }
+                    };
+                    let j = -(1.0 + e) * vn;
+                    vx += j * ux;
+                    vy += j * uy;
+                    if spin_on {
+                        let tx = -uy;
+                        let ty = ux;
+                        let vt = vx * tx + vy * ty;
+                        let slip = vt - spin * radius;
+                        let dvt = spin_grip * slip;
+                        vx -= tx * dvt;
+                        vy -= ty * dvt;
+                        spin += dvt / radius;
+                        if spin > spin_max {
+                            spin = spin_max;
+                        } else if spin < -spin_max {
+                            spin = -spin_max;
+                        }
+                    }
+                    if nb < cap {
+                        bounces[nb * 3] = mi as f64;
+                        bounces[nb * 3 + 1] = x;
+                        bounces[nb * 3 + 2] = y;
+                        nb += 1;
+                    }
+                }
+            }
+        }
+        marbles[o] = x;
+        marbles[o + 1] = y;
+        marbles[o + 2] = vx;
+        marbles[o + 3] = vy;
+        marbles[o + 4] = spin;
+    }
+    nb as f64
+}
