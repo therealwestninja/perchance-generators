@@ -1,0 +1,14 @@
+# marble-arena-native — the Rust-native split of marble-arena (Perchance/JS is now LEGACY, frozen under ../).
+# Workspace: proto (wire protocol), server (authoritative sim + lobby/rooms), sim (headless physics, next), client (next).
+[workspace]
+resolver = "2"
+members = ["proto", "server"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[profile.release]
+opt-level = 3
+lto = "thin"

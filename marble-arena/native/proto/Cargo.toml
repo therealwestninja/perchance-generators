@@ -1,0 +1,8 @@
+[package]
+name = "proto"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "marble-arena-native wire protocol — the binary MP channel, ported from the legacy net/protocol.mjs."
+
+[dependencies]
