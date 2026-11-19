@@ -5629,6 +5629,559 @@ const __mod_engine_bots_mjs = 0;
 return { makeBot, makeBots, __mod_engine_bots_mjs };
 })();
 
+// ===== engine/lighting.mjs =====
+const { defaultRig, resolveRig, __mod_engine_lighting_mjs } = (() => {
+// marble-arena/engine/lighting.mjs — the "light rig": every lighting constant src/render.mjs used to hardcode, centralized
+// into ONE resolvable rig so an editor can override it via cfg.lighting. Pure, no THREE/DOM/RNG, node-testable.
+//
+// Rotate-45: the renderer stays the consumer of plain numbers (hex ints, world units, fractions) — this module just decides
+// WHICH numbers. defaultRig reproduces today's constants EXACTLY (so with no override the render is byte-identical), and
+// resolveRig deep-merges a PARTIAL cfg.lighting over the defaults, clamping each override to a sane range and failing OPEN
+// to the default on any junk. Positions / fog are ABSOLUTE world units (already ×R); the "Frac" spot fields are fractions of
+// R that the renderer multiplies (it owns R at draw time, so a saved rig stays R-independent).
+
+// The full rig for a given radius R and neon flag. Values copied verbatim from render.mjs (neon branch first, else = non-neon).
+function defaultRig({ R, neon }) {
+  return {
+    bg: neon ? 0x000000 : 0x0a0e18,                         // scene background + fog color
+    fog: { near: neon ? R * 3.0 : R * 2.4, far: neon ? R * 6.8 : R * 5.2 },   // ABSOLUTE world units
+    ambient: neon ? { color: 0x1a2744, intensity: 0.45 } : { color: 0x6677aa, intensity: 0.7 },
+    key: { color: 0xffffff, intensity: neon ? 0.55 : 0.95, pos: [R * 0.6, R * 2.0, R * 0.8] },   // pos ABSOLUTE
+    rim: { color: 0x88aaff, intensity: neon ? 0.3 : 0.4, pos: [-R, R, -R] },                      // pos ABSOLUTE
+    grid: 0x3a6cff,                                         // neon grid color
+    emMul: neon ? 2.1 : 1,                                  // emissive multiplier
+    neonPalette: [0x3a6cff, 0xff3ea5, 0xb14cff, 0xff8a2b, 0x8bff3a],
+    spots: { count: 4, ringFrac: 0.66, topYFrac: 2.6, angle: 0.085, intensity: 0.45, distFrac: 4.5, penumbra: 0.8, decay: 1.6, coneOpacity: 0.012, angleOffset: 0.5 },
+    trim: { perSeg: 2, size: 0.42, chaseSpeed: 0.0011 },
+    bloom: { strength: 1.05, radius: 0.6, threshold: 0.62 },
+  };
+}
+
+// Clamp a single numeric OVERRIDE field: a NaN / non-number falls back to the default; otherwise clamp to [lo,hi] (and round
+// when `int`). Defaults are always valid, so clamping is applied ONLY to override values — never to defaultRig's own numbers.
+function clampNum(v, def, lo, hi, int) {
+  if (typeof v !== "number" || !Number.isFinite(v)) return def;   // junk → fall open to the default
+  let x = v < lo ? lo : (v > hi ? hi : v);
+  return int ? Math.round(x) : x;
+}
+
+// A hex-int / passthrough override field: accept a finite number (a color or raw int), else keep the default.
+function numOr(v, def) { return (typeof v === "number" && Number.isFinite(v)) ? v : def; }
+
+// Merge an override color+intensity light block (ambient/key/rim) over its default, clamping intensity ≥ 0 and ≤ ~5.
+function mergeLight(o, def, hasPos) {
+  const src = (o && typeof o === "object") ? o : {};
+  const out = { color: numOr(src.color, def.color), intensity: clampNum(src.intensity, def.intensity, 0, 5, false) };
+  if (hasPos) {
+    const p = Array.isArray(src.pos) && src.pos.length === 3 ? src.pos : def.pos;
+    out.pos = [numOr(p[0], def.pos[0]), numOr(p[1], def.pos[1]), numOr(p[2], def.pos[2])];
+  }
+  return out;
+}
+
+// Deep-merge cfg.lighting (a PARTIAL override; may be undefined/null/non-object/junk) over defaultRig, clamp numeric fields to
+// sane ranges, fail OPEN to defaults on any junk, and return a NEW plain object. Never mutates cfg. Siblings left untouched.
+function resolveRig(cfg, { R, neon }) {
+  const d = defaultRig({ R, neon });
+  const o = (cfg && typeof cfg === "object" && cfg.lighting && typeof cfg.lighting === "object") ? cfg.lighting : {};
+
+  const fogO = (o.fog && typeof o.fog === "object") ? o.fog : {};
+  const spO = (o.spots && typeof o.spots === "object") ? o.spots : {};
+  const trO = (o.trim && typeof o.trim === "object") ? o.trim : {};
+  const blO = (o.bloom && typeof o.bloom === "object") ? o.bloom : {};
+
+  // neonPalette: accept a length-5 array of finite numbers (each color falls back per-slot), else keep the default.
+  let palette = d.neonPalette;
+  if (Array.isArray(o.neonPalette) && o.neonPalette.length === 5) {
+    palette = d.neonPalette.map((def, i) => numOr(o.neonPalette[i], def));
+  }
+
+  return {
+    bg: numOr(o.bg, d.bg),
+    fog: { near: clampNum(fogO.near, d.fog.near, 0, 1e9, false), far: clampNum(fogO.far, d.fog.far, 0, 1e9, false) },
+    ambient: mergeLight(o.ambient, d.ambient, false),
+    key: mergeLight(o.key, d.key, true),
+    rim: mergeLight(o.rim, d.rim, true),
+    grid: numOr(o.grid, d.grid),
+    emMul: clampNum(o.emMul, d.emMul, 0, 5, false),
+    neonPalette: palette,
+    spots: {
+      count: clampNum(spO.count, d.spots.count, 0, 12, true),
+      ringFrac: clampNum(spO.ringFrac, d.spots.ringFrac, 0, 6, false),
+      topYFrac: clampNum(spO.topYFrac, d.spots.topYFrac, 0, 6, false),
+      angle: clampNum(spO.angle, d.spots.angle, 0.02, 0.5, false),
+      intensity: clampNum(spO.intensity, d.spots.intensity, 0, 5, false),
+      distFrac: clampNum(spO.distFrac, d.spots.distFrac, 0, 6, false),
+      penumbra: clampNum(spO.penumbra, d.spots.penumbra, 0, 1, false),
+      decay: clampNum(spO.decay, d.spots.decay, 0, 5, false),
+      coneOpacity: clampNum(spO.coneOpacity, d.spots.coneOpacity, 0, 1, false),
+      angleOffset: clampNum(spO.angleOffset, d.spots.angleOffset, 0, 6, false),
+    },
+    trim: {
+      perSeg: clampNum(trO.perSeg, d.trim.perSeg, 0, 12, true),
+      size: clampNum(trO.size, d.trim.size, 0, 6, false),
+      chaseSpeed: clampNum(trO.chaseSpeed, d.trim.chaseSpeed, 0, 1e9, false),
+    },
+    bloom: {
+      strength: clampNum(blO.strength, d.bloom.strength, 0, 5, false),
+      radius: clampNum(blO.radius, d.bloom.radius, 0, 5, false),
+      threshold: clampNum(blO.threshold, d.bloom.threshold, 0, 1, false),
+    },
+  };
+}
+const __mod_engine_lighting_mjs = 0;
+return { defaultRig, resolveRig, __mod_engine_lighting_mjs };
+})();
+
+// ===== engine/emitters.mjs =====
+const { DEFAULT_EMITTER, resolveEmitters, makeEmitterSim, __mod_engine_emitters_mjs } = (() => {
+// marble-arena/engine/emitters.mjs — persistent DECORATIVE particle emitters for the table (fountains / sparks / smoke / jets).
+// Pure, no THREE/DOM/RNG-global, node-testable. src/render.mjs is the consumer (build-perchance.mjs auto-bundles it).
+//
+// Rotate-45: the sim snapshot stays untouched — emitters are RENDER-ONLY eye-candy, never gameplay state. But "visual" must
+// not mean "noisy": a given cfg must render the SAME every time (net-sync, replays, byte-identical shakedown), so the particle
+// motion is DETERMINISTIC — a mulberry32 seeded per-emitter (opts.seed + index), no Math.random. The renderer owns the world:
+// particles live in the emitter's LOCAL frame (emitter at origin, UP = +Y) and render adds the emitter world position + floor
+// height. resolveEmitters deep-merges + clamps a partial cfg.emitters array over DEFAULT_EMITTER and FAILS OPEN on junk; a junk
+// emitter no-ops (defaults in, zero NaN out) rather than throwing.
+//
+// Frame: x,y = sim-plane position (render maps sim x→local X, sim y→local Z); up = 3D +Y. A particle launches in a cone of
+// half-angle `spread` about +Y; the whole cone is LEANED by `tilt` from vertical toward azimuth `aim` (rad) in the X/Z plane;
+// `gravity` accelerates it -Y. Position is analytic in the particle's age (p = v0·t + ½·(-g)·t²·ŷ) so it's exactly reproducible.
+
+const TAU = Math.PI * 2;
+
+// deterministic PRNG — mulberry32 (same family used across the game's seeded systems; copied from engine/procgen.mjs).
+function mulberry32(a) {
+  return function () {
+    a |= 0; a = (a + 0x6D2B79F5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+// The baseline emitter: every field the renderer reads, at a sane fountain default.
+const DEFAULT_EMITTER = { kind: "fountain", x: 0, y: 0, rate: 40, speed: 6, spread: 0.5, tilt: 0, aim: 0, life: 1.2, size: 0.18, color: 0x4fc3f7, gravity: 9 };
+
+const KINDS = ["fountain", "spark", "smoke", "jet"];
+
+// Clamp a single numeric OVERRIDE field: NaN / non-number falls back to the default; else clamp to [lo,hi]. Defaults are valid.
+function clampNum(v, def, lo, hi) {
+  if (typeof v !== "number" || !Number.isFinite(v)) return def;
+  return v < lo ? lo : (v > hi ? hi : v);
+}
+
+// A finite passthrough (no range) field: accept any finite number, else the default. (aim: angle, wraps naturally downstream.)
+function finiteOr(v, def) { return (typeof v === "number" && Number.isFinite(v)) ? v : def; }
+
+// Deep-merge ONE raw emitter entry over DEFAULT_EMITTER, clamp every field to a sane range, fail OPEN to the default on junk,
+// and return a NEW plain object (never mutates the input). A non-object entry → a pure default (with its index id).
+function clampEmitter(raw, index) {
+  const o = (raw && typeof raw === "object") ? raw : {};
+  const d = DEFAULT_EMITTER;
+  const kind = (typeof o.kind === "string" && KINDS.indexOf(o.kind) >= 0) ? o.kind : d.kind;
+  const id = (typeof o.id === "string") ? o.id : String(index);
+  return {
+    id,
+    kind,
+    x: finiteOr(o.x, d.x),
+    y: finiteOr(o.y, d.y),
+    rate: clampNum(o.rate, d.rate, 0, 200),
+    speed: clampNum(o.speed, d.speed, 0, 30),
+    spread: clampNum(o.spread, d.spread, 0, Math.PI),
+    tilt: clampNum(o.tilt, d.tilt, -Math.PI / 2, Math.PI / 2),
+    aim: finiteOr(o.aim, d.aim),
+    life: clampNum(o.life, d.life, 0.1, 6),
+    size: clampNum(o.size, d.size, 0.02, 1.5),
+    color: finiteOr(o.color, d.color),
+    gravity: clampNum(o.gravity, d.gravity, -5, 40),   // negative = ANTI-gravity (particles RISE) — the smoke preset is -1; floor matches the editor slider (-5)
+  };
+}
+
+// Resolve cfg.emitters (undefined / null / non-array / junk → []) into a clamped array of emitter specs. Never mutates cfg.
+function resolveEmitters(cfg) {
+  const arr = (cfg && typeof cfg === "object" && Array.isArray(cfg.emitters)) ? cfg.emitters : null;
+  if (!arr) return [];
+  return arr.map((e, i) => clampEmitter(e, i));
+}
+
+// Rodrigues-rotate direction d by `tilt` about the axis k=(sin aim, 0, -cos aim) — this is the up(+Y)→leaned-up rotation, so
+// the WHOLE cone leans toward azimuth `aim` in the X/Z plane. tilt=0 → identity (cone points straight up).
+function leanDir(dx, dy, dz, tilt, aim) {
+  if (!tilt) return { x: dx, y: dy, z: dz };
+  const ct = Math.cos(tilt), st = Math.sin(tilt);
+  const kx = Math.sin(aim), ky = 0, kz = -Math.cos(aim);     // unit rotation axis (up × aimHoriz)
+  const dot = kx * dx + ky * dy + kz * dz;                   // k·d
+  const cx = ky * dz - kz * dy, cy = kz * dx - kx * dz, cz = kx * dy - ky * dx;   // k×d
+  return {
+    x: dx * ct + cx * st + kx * dot * (1 - ct),
+    y: dy * ct + cy * st + ky * dot * (1 - ct),
+    z: dz * ct + cz * st + kz * dot * (1 - ct),
+  };
+}
+
+// Build a DETERMINISTIC simulator for a set of emitters. opts.seed (int, default 1). Returns { step(dtMs), reset() }.
+// step advances every emitter and returns one draw record per emitter; reset re-seeds + clears (reproducible from frame 0).
+function makeEmitterSim(emitters, opts) {
+  const seed = (opts && Number.isFinite(opts.seed)) ? (opts.seed | 0) : 1;
+  const src = Array.isArray(emitters) ? emitters : [];
+  // each emitter gets its own clamped spec + its own rng stream (seed + index) + a fractional spawn accumulator + live particles.
+  const mk = () => src.map((e, i) => {
+    const spec = clampEmitter(e, i);
+    return { spec, rng: mulberry32((seed + i) | 0), acc: 0, parts: [] };
+  });
+  let states = mk();
+
+  // spawn one particle in the emitter's local frame: a cone dir about +Y, leaned by tilt→aim, scaled by speed. All-finite.
+  const spawn = (st) => {
+    const s = st.spec;
+    const u1 = st.rng(), u2 = st.rng();                      // fixed consumption order → determinism
+    const phi = u1 * TAU;
+    const cosMax = Math.cos(s.spread);                       // uniform on the cone cap: cosθ ∈ [cos(spread), 1]
+    const cosT = 1 - u2 * (1 - cosMax);
+    const sinT = Math.sqrt(Math.max(0, 1 - cosT * cosT));
+    const d = leanDir(sinT * Math.cos(phi), cosT, sinT * Math.sin(phi), s.tilt, s.aim);
+    let vx = d.x * s.speed, vy = d.y * s.speed, vz = d.z * s.speed;
+    if (!Number.isFinite(vx)) vx = 0;
+    if (!Number.isFinite(vy)) vy = 0;
+    if (!Number.isFinite(vz)) vz = 0;
+    return { age: 0, vx, vy, vz };
+  };
+
+  const step = (dtMs) => {
+    const dt = (typeof dtMs === "number" && Number.isFinite(dtMs) && dtMs > 0) ? dtMs / 1000 : 0;
+    const out = [];
+    for (const st of states) {
+      const s = st.spec, g = s.gravity, life = s.life;
+      // age existing particles, cull the retired (keep order → stable, byte-identical arrays)
+      const alive = [];
+      for (const p of st.parts) { p.age += dt; if (p.age < life) alive.push(p); }
+      // spawn at `rate`/sec via the fractional accumulator (so rate<1 still emits over time); cap per-step as a safety rail.
+      st.acc += s.rate * dt;
+      let guard = 0;
+      while (st.acc >= 1 && guard++ < 100000) { st.acc -= 1; alive.push(spawn(st)); }
+      st.parts = alive;
+
+      const count = alive.length;
+      const positions = new Float32Array(count * 3);
+      const alphas = new Float32Array(count);
+      for (let i = 0; i < count; i++) {
+        const p = alive[i], t = p.age;
+        let x = p.vx * t, y = p.vy * t - 0.5 * g * t * t, z = p.vz * t;
+        if (!Number.isFinite(x)) x = 0;
+        if (!Number.isFinite(y)) y = 0;
+        if (!Number.isFinite(z)) z = 0;
+        positions[i * 3] = x; positions[i * 3 + 1] = y; positions[i * 3 + 2] = z;
+        let a = 1 - t / life;
+        alphas[i] = a < 0 ? 0 : (a > 1 ? 1 : a);
+      }
+      out.push({ id: s.id, color: s.color, size: s.size, count, positions, alphas });
+    }
+    return out;
+  };
+
+  const reset = () => { states = mk(); };
+
+  return { step, reset };
+}
+const __mod_engine_emitters_mjs = 0;
+return { DEFAULT_EMITTER, resolveEmitters, makeEmitterSim, __mod_engine_emitters_mjs };
+})();
+
+// ===== engine/skinmaterial.mjs =====
+const { MATERIALS, MATERIAL_NAMES, material, agedMaterial, __mod_engine_skinmaterial_mjs } = (() => {
+// marble-arena/engine/skinmaterial.mjs — MATERIAL presets for the scutoid skin (scutoidskin/scutoidrender), so an object reads as a
+// real material: a crumpled TIN-FOIL ball, a COPPER plate that patinas + dents over a match, steel, gold, plastic, or organic FLESH
+// (the strawberry). Pure DATA only (no THREE, no DOM) — the renderer interprets these into a MeshStandardMaterial + an env reflection
+// + a per-cell crumple + an interior colour. A separate `agedMaterial(name, age)` ages a material over a match (copper roughens,
+// darkens to patina, and dents deeper). Deterministic, fail-open.
+//
+// A preset:
+//   color          base albedo (hex). For a METAL this is the reflectance tint; for a dielectric it's the diffuse colour.
+//   metalness      0 dielectric … 1 metal. Metals NEED an env map to read (reflections carry the look) — the renderer supplies one.
+//   roughness      0 mirror … 1 fully diffuse.
+//   crumple        0 smooth … 1 heavily creased: per-cell normal/vertex jitter the renderer bakes in (the tin-foil crinkle).
+//   vertexColors   keep the scutoid dermal palette (organic) or ignore it for a uniform material (metals).
+//   envIntensity   reflection strength multiplier.
+//   interiorColor  the colour of a cell's EXPOSED inside (revealed by a dent/hole) — darker for metal, fleshy for organic.
+//   interiorRough  roughness of that interior.
+//   seamColor      the grout BETWEEN cells (fills the seams so they don't read as black voids).
+//   organic        true → the renderer gives the interior the strawberry look (Voronoi flesh relief + a wet juice sheen).
+//   juice          0..1 wetness/sheen on exposed interior (clear-coat-ish). metals use a faint value (oily), flesh a high one.
+//   aged           optional { roughness, color, crumple, dentScale } — the fully-aged (age=1) target the match wears toward.
+//   dentScale      a multiplier the damage system reads to deepen dents for this material (foil crushes easily; steel resists).
+
+const _hex = (v, d) => (typeof v === "number" && isFinite(v) && v >= 0) ? (v >>> 0) : d;
+const _01 = (v, d) => { const x = +v; return Number.isFinite(x) ? (x < 0 ? 0 : x > 1 ? 1 : x) : d; };
+const MATERIALS = {
+  // a crumpled aluminium/tin-foil ball: full metal, mid roughness, HEAVY crumple; the cell faceting + creases + reflections do the work.
+  foil: { color: 0xdfe4ea, metalness: 1.0, roughness: 0.34, crumple: 0.7, vertexColors: false, envIntensity: 1.1, interiorColor: 0x6d737e, interiorRough: 0.55, seamColor: 0x3a3e46, organic: false, juice: 0.08, dentScale: 1.4,
+    aged: { roughness: 0.46, color: 0xcdd2da, crumple: 0.95, dentScale: 1.7 } },        // more crushed + a little duller as it takes hits
+  // copper: metal, warmer, patinas green + roughens + dents MORE as a match progresses.
+  copper: { color: 0xc07a3e, metalness: 1.0, roughness: 0.44, crumple: 0.22, vertexColors: false, envIntensity: 0.95, interiorColor: 0x5a3822, interiorRough: 0.6, seamColor: 0x2e2015, organic: false, juice: 0.05, dentScale: 1.0,
+    aged: { roughness: 0.66, color: 0x5f8f74, crumple: 0.5, dentScale: 1.5 } },          // oxidised teal patina, rougher, more dinged
+  // brushed steel: tougher (resists denting), cooler, less crumple.
+  steel: { color: 0xb7c0cc, metalness: 1.0, roughness: 0.38, crumple: 0.12, vertexColors: false, envIntensity: 1.0, interiorColor: 0x6a7079, interiorRough: 0.5, seamColor: 0x343a44, organic: false, juice: 0.04, dentScale: 0.6,
+    aged: { roughness: 0.52, color: 0xa7b0bc, crumple: 0.22, dentScale: 0.7 } },
+  gold: { color: 0xd4af37, metalness: 1.0, roughness: 0.36, crumple: 0.18, vertexColors: false, envIntensity: 1.05, interiorColor: 0x7a6320, interiorRough: 0.5, seamColor: 0x3a2f12, organic: false, juice: 0.05, dentScale: 1.1,
+    aged: { roughness: 0.42, color: 0xc8a533, crumple: 0.28, dentScale: 1.2 } },
+  // a dielectric plastic (the goalie as a toy): no env dependence, flat colour, no crumple.
+  plastic: { color: 0x3a8fff, metalness: 0.0, roughness: 0.42, crumple: 0.0, vertexColors: false, envIntensity: 0.4, interiorColor: 0x163a66, interiorRough: 0.5, seamColor: 0x0c2546, organic: false, juice: 0.15, dentScale: 1.0,
+    aged: { roughness: 0.55, color: 0x357fe0, crumple: 0.05, dentScale: 1.0 } },
+  // organic FLESH (the strawberry): keep the dermal palette, subsurface-soft, wet; the interior is the strawberry (Voronoi flesh + seeds).
+  flesh: { color: 0xd8504e, metalness: 0.0, roughness: 0.66, crumple: 0.0, vertexColors: true, envIntensity: 0.3, interiorColor: 0xc23a38, interiorRough: 0.7, seamColor: 0x6a2420, organic: true, juice: 0.7, dentScale: 1.3,
+    aged: { roughness: 0.78, color: 0xb84240, crumple: 0.0, dentScale: 1.4 } },          // bruises/softens
+};
+const MATERIAL_NAMES = Object.keys(MATERIALS);
+
+// resolve a preset by name (or pass a preset object through), normalized + fail-open to `foil`.
+function material(name) {
+  const base = (name && typeof name === "object") ? name : MATERIALS[name];
+  const p = base || MATERIALS.foil;
+  return {
+    color: _hex(p.color, 0xdfe4ea), metalness: _01(p.metalness, 1), roughness: _01(p.roughness, 0.4), crumple: _01(p.crumple, 0),
+    vertexColors: !!p.vertexColors, envIntensity: Math.max(0, +p.envIntensity || 0), interiorColor: _hex(p.interiorColor, 0x555b63),
+    interiorRough: _01(p.interiorRough, 0.55), seamColor: _hex(p.seamColor, 0x303640), organic: !!p.organic, juice: _01(p.juice, 0),
+    dentScale: Math.max(0, +p.dentScale || 1), aged: p.aged || null,
+  };
+}
+
+// lerp two hex colours in sRGB-ish byte space (good enough for a tint ramp).
+function _mixHex(a, b, t) {
+  const ar = (a >> 16) & 255, ag = (a >> 8) & 255, ab = a & 255;
+  const br = (b >> 16) & 255, bg = (b >> 8) & 255, bb = b & 255;
+  const r = Math.round(ar + (br - ar) * t), g = Math.round(ag + (bg - ag) * t), bl = Math.round(ab + (bb - ab) * t);
+  return ((r & 255) << 16) | ((g & 255) << 8) | (bl & 255);
+}
+
+// age a material over a match: age 0 = pristine, age 1 = fully worn. Interpolates roughness/colour/crumple/dentScale toward `aged`.
+// No `aged` block ⇒ the pristine material unchanged (so aging is a safe no-op for materials that don't wear).
+function agedMaterial(name, age) {
+  const p = material(name);
+  const a = _01(age, 0);
+  if (!p.aged || a <= 0) return p;
+  const t = p.aged;
+  return Object.assign({}, p, {
+    roughness: _01(p.roughness + (_01(t.roughness, p.roughness) - p.roughness) * a, p.roughness),
+    crumple: _01(p.crumple + (_01(t.crumple, p.crumple) - p.crumple) * a, p.crumple),
+    color: _mixHex(p.color, _hex(t.color, p.color), a),
+    dentScale: Math.max(0, p.dentScale + ((+t.dentScale || p.dentScale) - p.dentScale) * a),   // clamp >= 0 (match material()'s invariant)
+    age: a,
+  });
+}
+const __mod_engine_skinmaterial_mjs = 0;
+return { MATERIALS, MATERIAL_NAMES, material, agedMaterial, __mod_engine_skinmaterial_mjs };
+})();
+
+// ===== engine/surfaces.mjs =====
+const { DEFAULT_SURFACES, resolveSurfaces, hasOverride, __mod_engine_surfaces_mjs } = (() => {
+// marble-arena/engine/surfaces.mjs — a PURE per-surface MATERIAL OVERRIDE resolver. src/render.mjs reads this so an editor can
+// swap the material (and add a procedural "bump") on individual surfaces — the WALLS, the FLOOR, and the PROPS — WITHOUT changing
+// today's look when no override is present. Pure, no THREE/DOM/RNG, node-testable. (build-perchance.mjs auto-bundles it.)
+//
+// Rotate-45: the renderer stays the consumer of plain fields — this module just decides WHICH material (if any) and HOW MUCH bump.
+// The whole point of the OVERRIDE design is BYTE-IDENTITY: with no cfg.surfaces, every field is null/0 and render applies NOTHING
+// (the existing wall/floor/prop materials stay EXACTLY as they are). resolveSurfaces deep-merges a PARTIAL cfg.surfaces over
+// DEFAULT_SURFACES, validates each material name against skinmaterial's MATERIAL_NAMES (unknown/absent → null = no override),
+// clamps bump to [0,1] (NaN/junk → 0), returns a NEW plain object, never mutates cfg, and FAILS OPEN to the defaults on junk.
+const DEFAULT_SURFACES = {
+  wall: { material: null, bump: 0 },
+  floor: { material: null, bump: 0 },
+  props: { material: null, bump: 0 },
+};
+
+const SURFACE_KEYS = ["wall", "floor", "props"];
+
+// validate a material-name OVERRIDE: a string IN MATERIAL_NAMES passes through; anything else (unknown name, absent, junk) → null.
+function materialOr(v) {
+  return (typeof v === "string" && MATERIAL_NAMES.indexOf(v) >= 0) ? v : null;
+}
+
+// clamp a bump OVERRIDE to [0,1]: a finite number clamps; NaN / non-number → 0 (no bump).
+function bump01(v) {
+  const x = +v;
+  return Number.isFinite(x) ? (x < 0 ? 0 : (x > 1 ? 1 : x)) : 0;
+}
+
+// resolve ONE raw surface entry over the DEFAULT_SURFACES default (always null/0), fail OPEN to the default on junk.
+function resolveOne(raw) {
+  const o = (raw && typeof raw === "object") ? raw : {};
+  return { material: materialOr(o.material), bump: bump01(o.bump) };
+}
+
+// Deep-merge cfg.surfaces (a PARTIAL override; may be undefined/null/non-object/junk) over DEFAULT_SURFACES, validate materials,
+// clamp bump, fail OPEN to the defaults on any junk, and return a NEW plain object. Never mutates cfg. Siblings left untouched.
+function resolveSurfaces(cfg) {
+  const o = (cfg && typeof cfg === "object" && cfg.surfaces && typeof cfg.surfaces === "object") ? cfg.surfaces : {};
+  const out = {};
+  for (const k of SURFACE_KEYS) out[k] = resolveOne(o[k]);
+  return out;
+}
+
+// true if ANY surface carries a real override (a non-null material OR bump > 0), so render can skip all override work when false.
+function hasOverride(surfaces) {
+  if (!surfaces || typeof surfaces !== "object") return false;
+  for (const k of SURFACE_KEYS) {
+    const s = surfaces[k];
+    if (s && typeof s === "object" && (s.material != null || (+s.bump > 0))) return true;
+  }
+  return false;
+}
+const __mod_engine_surfaces_mjs = 0;
+return { DEFAULT_SURFACES, resolveSurfaces, hasOverride, __mod_engine_surfaces_mjs };
+})();
+
+// ===== engine/wallseams.mjs =====
+const { resolveSeams, applySeam, __mod_engine_wallseams_mjs } = (() => {
+// marble-arena/engine/wallseams.mjs — the "wall seam nudge" resolver: src/render.mjs builds each wall as a BoxGeometry
+// along a segment from endpoint `a` to `b` (sim-plane points {x,y}); where segments meet at arena corners / goal-mouth ends
+// there can be a visible GAP or overlap. This module lets an editor NUDGE those seams closed — extend a wall's ends along its
+// length, shift it along its inward normal, and raise it — per arena edge, plus a global amount. Pure, no THREE/DOM/RNG.
+//
+// OVERRIDE/IDENTITY design (byte-identity guarantee): with no `cfg.wallSeams`, every value is 0 and applySeam returns the
+// endpoints UNCHANGED (deep-equal, lift 0). resolveSeams merges a PARTIAL cfg.wallSeams over zero defaults, clamps each
+// override, and fails OPEN to all-zero on junk; it never mutates cfg. All amounts are world units.
+//
+// INWARD-NORMAL CONVENTION: for the direction a→b, the inward normal is the LEFT-HAND perpendicular, (-dy, dx)/len. So for a
+// segment running along +x (a→b), the inward normal is (0, +1): a positive shiftIn moves both points toward +y.
+//
+// Caller (render.mjs) combines global + per-edge like so, per edge i:
+//   applySeam(a, b, { grow: resolved.grow + (resolved.edges[i]?.grow || 0),
+//                     shiftIn: resolved.edges[i]?.shiftIn || 0,
+//                     lift:    resolved.edges[i]?.lift    || 0 })
+
+// Clamp a single numeric OVERRIDE field: a NaN / non-number falls back to `def`; otherwise clamp to [lo,hi]. Defaults (0) are
+// always valid, so clamping is applied ONLY to override values.
+function clampNum(v, def, lo, hi) {
+  if (typeof v !== "number" || !Number.isFinite(v)) return def;   // junk → fall open to the default
+  return v < lo ? lo : (v > hi ? hi : v);
+}
+
+// Merge one per-edge override entry over the zero default, clamping each field; junk entry → all zeros.
+function mergeEdge(o) {
+  const src = (o && typeof o === "object") ? o : {};
+  return {
+    grow: clampNum(src.grow, 0, -0.5, 1.5),
+    shiftIn: clampNum(src.shiftIn, 0, -0.5, 0.5),
+    lift: clampNum(src.lift, 0, -0.5, 1),
+  };
+}
+
+// Merge cfg.wallSeams (a PARTIAL override; may be undefined/null/non-object/junk) over the zero defaults. Returns a NEW plain
+// object { grow, edges } where edges has length opts.N (default 0), each { grow, shiftIn, lift } all 0 by default. Fails OPEN
+// to all-zero on junk, never mutates cfg.
+function resolveSeams(cfg, opts) {
+  const N = (opts && typeof opts === "object" && Number.isFinite(opts.N) && opts.N > 0) ? Math.floor(opts.N) : 0;
+  const o = (cfg && typeof cfg === "object" && cfg.wallSeams && typeof cfg.wallSeams === "object") ? cfg.wallSeams : {};
+  // edges may be a dense ARRAY (index→entry) OR a sparse OBJECT keyed by edge index — the editor (tools/seammodel) exports the
+  // sparse object form, so accept both or the editor's nudges are silently dropped.
+  const srcEdges = o.edges;
+  const edgeAt = (i) => Array.isArray(srcEdges) ? srcEdges[i] : ((srcEdges && typeof srcEdges === "object") ? (srcEdges[i] !== undefined ? srcEdges[i] : srcEdges[String(i)]) : undefined);
+  const edges = new Array(N);
+  for (let i = 0; i < N; i++) edges[i] = mergeEdge(edgeAt(i));
+  return { grow: clampNum(o.grow, 0, -0.5, 1.5), edges };
+}
+
+// Apply a (combined) seam to endpoints a,b. Extend BOTH ends outward along a→b by `grow` each (segment grows 2·grow longer,
+// centered), then shift BOTH points along the INWARD normal (-dy,dx)/len by `shiftIn`, and pass `lift` through. With an
+// all-zero / null / junk seam → returns a,b IDENTICAL (deep-equal) and lift 0. Fail-open: zero-length segment → unchanged.
+// Pure — never mutates a or b; returns NEW point objects.
+function applySeam(a, b, seam) {
+  const ax = (a && typeof a === "object" && Number.isFinite(a.x)) ? a.x : 0;
+  const ay = (a && typeof a === "object" && Number.isFinite(a.y)) ? a.y : 0;
+  const bx = (b && typeof b === "object" && Number.isFinite(b.x)) ? b.x : 0;
+  const by = (b && typeof b === "object" && Number.isFinite(b.y)) ? b.y : 0;
+
+  const s = (seam && typeof seam === "object") ? seam : {};
+  const grow = Number.isFinite(s.grow) ? s.grow : 0;
+  const shiftIn = Number.isFinite(s.shiftIn) ? s.shiftIn : 0;
+  const lift = Number.isFinite(s.lift) ? s.lift : 0;
+
+  const dx = bx - ax, dy = by - ay;
+  const len = Math.sqrt(dx * dx + dy * dy);
+
+  // Fail-open: a zero-length segment has no direction/normal — pass the endpoints through unchanged (lift still rides along).
+  // Also guard a huge-coordinate overflow (dx = bx-ax → ±Infinity → len non-finite → ux = dx/len = NaN): pass through, no NaN out.
+  if (!(len > 0) || !Number.isFinite(len)) return { a: { x: ax, y: ay }, b: { x: bx, y: by }, lift };
+
+  const ux = dx / len, uy = dy / len;        // unit a→b direction
+  const nx = -uy, ny = ux;                    // inward normal = left-hand perpendicular (-dy,dx)/len
+
+  const gx = ux * grow, gy = uy * grow;       // outward end-extension vector (each end by `grow`)
+  const sx = nx * shiftIn, sy = ny * shiftIn; // inward-normal shift vector
+
+  return {
+    a: { x: ax - gx + sx, y: ay - gy + sy },  // a extends OUTWARD (away from b) then shifts inward
+    b: { x: bx + gx + sx, y: by + gy + sy },  // b extends OUTWARD (away from a) then shifts inward
+    lift,
+  };
+}
+const __mod_engine_wallseams_mjs = 0;
+return { resolveSeams, applySeam, __mod_engine_wallseams_mjs };
+})();
+
+// ===== engine/indicators.mjs =====
+const { DEFAULT_INDICATOR, resolveIndicators, __mod_engine_indicators_mjs } = (() => {
+// marble-arena/engine/indicators.mjs — placeable on-table INDICATOR elements: a per-seat STOCK readout (how many marbles a
+// seat still owns, read from the live snapshot each frame) and a decorative animated CHASE light strip. Pure, no THREE/DOM/RNG,
+// node-testable. src/render.mjs is the consumer (build-perchance.mjs auto-bundles it).
+//
+// Rotate-45: the sim snapshot stays untouched — indicators are RENDER-ONLY. A 'stock' indicator carries NO count of its own; it
+// names a seat and a segment max, and the renderer reads snapshot.counts[seat] live each frame (so it tracks the real game with
+// zero duplicated state). A 'chase' indicator is pure eye-candy — a strip of `len` world-units along azimuth `aim`, animated at
+// `speed`. With no cfg.indicators resolveIndicators returns [] and the render is byte-identical. resolveIndicators deep-merges +
+// clamps a partial cfg.indicators array over DEFAULT_INDICATOR and FAILS OPEN on junk (defaults in, never throws).
+//
+// Frame: x,y = sim-plane position (render maps sim x→local X, sim y→local Z). aim = azimuth in radians. color/size are visual.
+
+// The baseline indicator: every field the renderer reads, at a sane stock-readout default.
+const DEFAULT_INDICATOR = { kind: "stock", x: 0, y: 0, seat: 0, max: 7, aim: 0, len: 3, color: 0x4fc3f7, size: 0.25, speed: 1 };
+
+const KINDS = ["stock", "chase"];
+
+// Clamp a single numeric OVERRIDE field: NaN / non-number falls back to the default; else clamp to [lo,hi] (round when `int`).
+function clampNum(v, def, lo, hi, int) {
+  if (typeof v !== "number" || !Number.isFinite(v)) return def;
+  let x = v < lo ? lo : (v > hi ? hi : v);
+  return int ? Math.round(x) : x;
+}
+
+// A finite passthrough (no range) field: accept any finite number, else the default. (aim: angle, wraps naturally downstream.)
+function finiteOr(v, def) { return (typeof v === "number" && Number.isFinite(v)) ? v : def; }
+
+// Deep-merge ONE raw indicator entry over DEFAULT_INDICATOR, clamp every field to a sane range, fail OPEN to the default on junk,
+// and return a NEW plain object (never mutates the input). A non-object entry → a pure default (with its index id).
+function clampIndicator(raw, index) {
+  const o = (raw && typeof raw === "object") ? raw : {};
+  const d = DEFAULT_INDICATOR;
+  const kind = (typeof o.kind === "string" && KINDS.indexOf(o.kind) >= 0) ? o.kind : d.kind;
+  const id = (typeof o.id === "string") ? o.id : String(index);
+  return {
+    id,
+    kind,
+    x: finiteOr(o.x, d.x),
+    y: finiteOr(o.y, d.y),
+    seat: clampNum(o.seat, d.seat, 0, 23, true),
+    max: clampNum(o.max, d.max, 1, 24, true),
+    aim: finiteOr(o.aim, d.aim),
+    len: clampNum(o.len, d.len, 0.3, 12, false),
+    color: finiteOr(o.color, d.color),
+    size: clampNum(o.size, d.size, 0.05, 1, false),
+    speed: clampNum(o.speed, d.speed, 0, 6, false),
+  };
+}
+
+// Resolve cfg.indicators (undefined / null / non-array / junk → []) into a clamped array of indicator specs. Never mutates cfg.
+function resolveIndicators(cfg) {
+  const arr = (cfg && typeof cfg === "object" && Array.isArray(cfg.indicators)) ? cfg.indicators : null;
+  if (!arr) return [];
+  return arr.map((e, i) => clampIndicator(e, i));
+}
+const __mod_engine_indicators_mjs = 0;
+return { DEFAULT_INDICATOR, resolveIndicators, __mod_engine_indicators_mjs };
+})();
+
 // ===== vendor/ease.mjs =====
 const { EASES, EASE_NAMES, ease, tween, EASE_CSS, easeCss, __mod_vendor_ease_mjs } = (() => {
 // home-editor/game/core/ease.mjs — the easing library (Enter-the-Gungeon steal #3: Back/Circ/Elastic/Bounce ease in/out/inout
@@ -6950,91 +7503,6 @@ const __mod_engine_skindamage_mjs = 0;
 return { makeSkinDamage, __mod_engine_skindamage_mjs };
 })();
 
-// ===== engine/skinmaterial.mjs =====
-const { MATERIALS, MATERIAL_NAMES, material, agedMaterial, __mod_engine_skinmaterial_mjs } = (() => {
-// marble-arena/engine/skinmaterial.mjs — MATERIAL presets for the scutoid skin (scutoidskin/scutoidrender), so an object reads as a
-// real material: a crumpled TIN-FOIL ball, a COPPER plate that patinas + dents over a match, steel, gold, plastic, or organic FLESH
-// (the strawberry). Pure DATA only (no THREE, no DOM) — the renderer interprets these into a MeshStandardMaterial + an env reflection
-// + a per-cell crumple + an interior colour. A separate `agedMaterial(name, age)` ages a material over a match (copper roughens,
-// darkens to patina, and dents deeper). Deterministic, fail-open.
-//
-// A preset:
-//   color          base albedo (hex). For a METAL this is the reflectance tint; for a dielectric it's the diffuse colour.
-//   metalness      0 dielectric … 1 metal. Metals NEED an env map to read (reflections carry the look) — the renderer supplies one.
-//   roughness      0 mirror … 1 fully diffuse.
-//   crumple        0 smooth … 1 heavily creased: per-cell normal/vertex jitter the renderer bakes in (the tin-foil crinkle).
-//   vertexColors   keep the scutoid dermal palette (organic) or ignore it for a uniform material (metals).
-//   envIntensity   reflection strength multiplier.
-//   interiorColor  the colour of a cell's EXPOSED inside (revealed by a dent/hole) — darker for metal, fleshy for organic.
-//   interiorRough  roughness of that interior.
-//   seamColor      the grout BETWEEN cells (fills the seams so they don't read as black voids).
-//   organic        true → the renderer gives the interior the strawberry look (Voronoi flesh relief + a wet juice sheen).
-//   juice          0..1 wetness/sheen on exposed interior (clear-coat-ish). metals use a faint value (oily), flesh a high one.
-//   aged           optional { roughness, color, crumple, dentScale } — the fully-aged (age=1) target the match wears toward.
-//   dentScale      a multiplier the damage system reads to deepen dents for this material (foil crushes easily; steel resists).
-
-const _hex = (v, d) => (typeof v === "number" && isFinite(v) && v >= 0) ? (v >>> 0) : d;
-const _01 = (v, d) => { const x = +v; return Number.isFinite(x) ? (x < 0 ? 0 : x > 1 ? 1 : x) : d; };
-const MATERIALS = {
-  // a crumpled aluminium/tin-foil ball: full metal, mid roughness, HEAVY crumple; the cell faceting + creases + reflections do the work.
-  foil: { color: 0xdfe4ea, metalness: 1.0, roughness: 0.34, crumple: 0.7, vertexColors: false, envIntensity: 1.1, interiorColor: 0x6d737e, interiorRough: 0.55, seamColor: 0x3a3e46, organic: false, juice: 0.08, dentScale: 1.4,
-    aged: { roughness: 0.46, color: 0xcdd2da, crumple: 0.95, dentScale: 1.7 } },        // more crushed + a little duller as it takes hits
-  // copper: metal, warmer, patinas green + roughens + dents MORE as a match progresses.
-  copper: { color: 0xc07a3e, metalness: 1.0, roughness: 0.44, crumple: 0.22, vertexColors: false, envIntensity: 0.95, interiorColor: 0x5a3822, interiorRough: 0.6, seamColor: 0x2e2015, organic: false, juice: 0.05, dentScale: 1.0,
-    aged: { roughness: 0.66, color: 0x5f8f74, crumple: 0.5, dentScale: 1.5 } },          // oxidised teal patina, rougher, more dinged
-  // brushed steel: tougher (resists denting), cooler, less crumple.
-  steel: { color: 0xb7c0cc, metalness: 1.0, roughness: 0.38, crumple: 0.12, vertexColors: false, envIntensity: 1.0, interiorColor: 0x6a7079, interiorRough: 0.5, seamColor: 0x343a44, organic: false, juice: 0.04, dentScale: 0.6,
-    aged: { roughness: 0.52, color: 0xa7b0bc, crumple: 0.22, dentScale: 0.7 } },
-  gold: { color: 0xd4af37, metalness: 1.0, roughness: 0.36, crumple: 0.18, vertexColors: false, envIntensity: 1.05, interiorColor: 0x7a6320, interiorRough: 0.5, seamColor: 0x3a2f12, organic: false, juice: 0.05, dentScale: 1.1,
-    aged: { roughness: 0.42, color: 0xc8a533, crumple: 0.28, dentScale: 1.2 } },
-  // a dielectric plastic (the goalie as a toy): no env dependence, flat colour, no crumple.
-  plastic: { color: 0x3a8fff, metalness: 0.0, roughness: 0.42, crumple: 0.0, vertexColors: false, envIntensity: 0.4, interiorColor: 0x163a66, interiorRough: 0.5, seamColor: 0x0c2546, organic: false, juice: 0.15, dentScale: 1.0,
-    aged: { roughness: 0.55, color: 0x357fe0, crumple: 0.05, dentScale: 1.0 } },
-  // organic FLESH (the strawberry): keep the dermal palette, subsurface-soft, wet; the interior is the strawberry (Voronoi flesh + seeds).
-  flesh: { color: 0xd8504e, metalness: 0.0, roughness: 0.66, crumple: 0.0, vertexColors: true, envIntensity: 0.3, interiorColor: 0xc23a38, interiorRough: 0.7, seamColor: 0x6a2420, organic: true, juice: 0.7, dentScale: 1.3,
-    aged: { roughness: 0.78, color: 0xb84240, crumple: 0.0, dentScale: 1.4 } },          // bruises/softens
-};
-const MATERIAL_NAMES = Object.keys(MATERIALS);
-
-// resolve a preset by name (or pass a preset object through), normalized + fail-open to `foil`.
-function material(name) {
-  const base = (name && typeof name === "object") ? name : MATERIALS[name];
-  const p = base || MATERIALS.foil;
-  return {
-    color: _hex(p.color, 0xdfe4ea), metalness: _01(p.metalness, 1), roughness: _01(p.roughness, 0.4), crumple: _01(p.crumple, 0),
-    vertexColors: !!p.vertexColors, envIntensity: Math.max(0, +p.envIntensity || 0), interiorColor: _hex(p.interiorColor, 0x555b63),
-    interiorRough: _01(p.interiorRough, 0.55), seamColor: _hex(p.seamColor, 0x303640), organic: !!p.organic, juice: _01(p.juice, 0),
-    dentScale: Math.max(0, +p.dentScale || 1), aged: p.aged || null,
-  };
-}
-
-// lerp two hex colours in sRGB-ish byte space (good enough for a tint ramp).
-function _mixHex(a, b, t) {
-  const ar = (a >> 16) & 255, ag = (a >> 8) & 255, ab = a & 255;
-  const br = (b >> 16) & 255, bg = (b >> 8) & 255, bb = b & 255;
-  const r = Math.round(ar + (br - ar) * t), g = Math.round(ag + (bg - ag) * t), bl = Math.round(ab + (bb - ab) * t);
-  return ((r & 255) << 16) | ((g & 255) << 8) | (bl & 255);
-}
-
-// age a material over a match: age 0 = pristine, age 1 = fully worn. Interpolates roughness/colour/crumple/dentScale toward `aged`.
-// No `aged` block ⇒ the pristine material unchanged (so aging is a safe no-op for materials that don't wear).
-function agedMaterial(name, age) {
-  const p = material(name);
-  const a = _01(age, 0);
-  if (!p.aged || a <= 0) return p;
-  const t = p.aged;
-  return Object.assign({}, p, {
-    roughness: _01(p.roughness + (_01(t.roughness, p.roughness) - p.roughness) * a, p.roughness),
-    crumple: _01(p.crumple + (_01(t.crumple, p.crumple) - p.crumple) * a, p.crumple),
-    color: _mixHex(p.color, _hex(t.color, p.color), a),
-    dentScale: Math.max(0, p.dentScale + ((+t.dentScale || p.dentScale) - p.dentScale) * a),   // clamp >= 0 (match material()'s invariant)
-    age: a,
-  });
-}
-const __mod_engine_skinmaterial_mjs = 0;
-return { MATERIALS, MATERIAL_NAMES, material, agedMaterial, __mod_engine_skinmaterial_mjs };
-})();
-
 // ===== engine/skinbacking.mjs =====
 const { buildSkinBacking, __mod_engine_skinbacking_mjs } = (() => {
 // marble-arena/engine/skinbacking.mjs — a solid INNER SHELL just beneath a destructible "scutoid skin". The skin (scutoidskin.mjs)
@@ -7686,6 +8154,12 @@ const { makeRenderer, __mod_src_render_mjs } = (() => {
 
 
 
+const skinPreset = material;
+
+
+
+
+
 
 
 
@@ -7722,10 +8196,34 @@ function makeRenderer(THREE, opts) {
   // neon props, optional bloom + a win firework) — mined from The Wonderful End of the World's "videogame" skycube (black field,
   // thin blue grid). Default (undefined) keeps the original dark-navy lit look, so diag/headless/other callers are unchanged.
   const neon = o.theme === "neon";
-  const GRID = 0x3a6cff;                                    // the neon grid blue
-  const BG = neon ? 0x000000 : 0x0a0e18;
-  const emMul = neon ? 2.1 : 1;                             // emissive boost so props glow on black (and feed bloom)
-  const NEON_PAL = [0x3a6cff, 0xff3ea5, 0xb14cff, 0xff8a2b, 0x8bff3a];   // the arcade palette: blue · pink · purple · orange · lime
+  // LIGHT RIG: every lighting constant, resolved from cfg.lighting over the defaults. With no override the rig reproduces these
+  // exact values → byte-identical render; the 3D editor (propstudio3d) can override any of them. See engine/lighting.mjs.
+  const RIG = resolveRig(cfg, { R, neon });
+  // ── per-surface MATERIAL OVERRIDE (cfg.surfaces) + wall-SEAM NUDGE (cfg.wallSeams): both pure override/identity layers — absent
+  //    config applies NOTHING, so the default render is byte-identical. surfMat builds a MeshStandardMaterial from a skinmaterial
+  //    preset (+ an optional procedural bump normal-map); the seam resolver nudges wall endpoints in buildWalls. ──
+  const surfaces = resolveSurfaces(cfg);
+  const seams = resolveSeams(cfg, { N: arena.edges.length });
+  let _bumpTex = null;
+  function bumpTexture() {
+    if (_bumpTex !== null || !THREE.DataTexture) return _bumpTex;
+    const Sz = 32, data = new Uint8Array(Sz * Sz * 4); let st = 0x9e3779b9 >>> 0;
+    const rnd = () => { st ^= st << 13; st >>>= 0; st ^= st >>> 17; st ^= st << 5; st >>>= 0; return st / 4294967296; };   // seeded, no Math.random
+    for (let i = 0; i < Sz * Sz; i++) { const nx = (rnd() - 0.5) * 2, ny = (rnd() - 0.5) * 2; data[i * 4] = 128 + nx * 70; data[i * 4 + 1] = 128 + ny * 70; data[i * 4 + 2] = 255; data[i * 4 + 3] = 255; }
+    _bumpTex = new THREE.DataTexture(data, Sz, Sz); _bumpTex.wrapS = _bumpTex.wrapT = THREE.RepeatWrapping; _bumpTex.needsUpdate = true;
+    return _bumpTex;
+  }
+  function surfMat(name, bump, opts) {
+    const p = skinPreset(name) || {}; const o = opts || {};
+    const mat = new THREE.MeshStandardMaterial({ color: new THREE.Color(o.color != null ? o.color : (p.color != null ? p.color : 0x888888)), metalness: p.metalness != null ? p.metalness : 0.5, roughness: Math.min(1, (p.roughness != null ? p.roughness : 0.5) + (bump || 0) * 0.25), vertexColors: !!o.vertexColors });
+    if (p.envIntensity != null && mat.envMapIntensity != null) mat.envMapIntensity = p.envIntensity;
+    if ((bump || 0) > 0) { const t = bumpTexture(); if (t) { mat.normalMap = t; if (mat.normalScale) mat.normalScale.set(bump, bump); } }
+    return mat;
+  }
+  const GRID = RIG.grid;                                    // the neon grid blue
+  const BG = RIG.bg;
+  const emMul = RIG.emMul;                                  // emissive boost so props glow on black (and feed bloom)
+  const NEON_PAL = RIG.neonPalette;                         // the arcade palette: blue · pink · purple · orange · lime
   const trimSegs = [];                                     // neon wall-trim edges {a,b,yt,yb,color} — fed to the running-lights chase
 
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: !minFx, alpha: false });
@@ -7733,7 +8231,7 @@ function makeRenderer(THREE, opts) {
   renderer.shadowMap.enabled = false;
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(BG);
-  if (THREE.Fog) scene.fog = new THREE.Fog(BG, R * (neon ? 3.0 : 2.4), R * (neon ? 6.8 : 5.2));
+  if (THREE.Fog) scene.fog = new THREE.Fog(BG, RIG.fog.near, RIG.fog.far);
 
   // camera — gentle perspective, tilted 3/4 top-down, auto-framed to the arena
   const camera = new THREE.PerspectiveCamera(46, 1, 0.1, 400);
@@ -7751,13 +8249,13 @@ function makeRenderer(THREE, opts) {
   root.rotation.y = -(Math.PI / 2 - myAngle);   // bring the seat's outward direction to world −Z (screen bottom/front)
 
   // lights
-  scene.add(new THREE.AmbientLight(neon ? 0x1a2744 : 0x6677aa, neon ? 0.45 : 0.7));
-  const key = new THREE.DirectionalLight(0xffffff, neon ? 0.55 : 0.95); key.position.set(R * 0.6, R * 2.0, R * 0.8); scene.add(key);
-  const rim = new THREE.DirectionalLight(0x88aaff, neon ? 0.3 : 0.4); rim.position.set(-R, R, -R); scene.add(rim);
+  scene.add(new THREE.AmbientLight(RIG.ambient.color, RIG.ambient.intensity));
+  const key = new THREE.DirectionalLight(RIG.key.color, RIG.key.intensity); key.position.set(RIG.key.pos[0], RIG.key.pos[1], RIG.key.pos[2]); scene.add(key);
+  const rim = new THREE.DirectionalLight(RIG.rim.color, RIG.rim.intensity); rim.position.set(RIG.rim.pos[0], RIG.rim.pos[1], RIG.rim.pos[2]); scene.add(rim);
 
   // ── MATERIAL REALISM (opt-in): a baked copper patina-WEAR play-face texture (copperwear) + copper/plastic wall materials; the env
   //    reflections for the metals are captured after the scene is built (below). `wantMat` gates the env capture cost. ──
-  const wantMat = !!(cfg.goalieMaterial || cfg.wallMaterial);
+  const wantMat = !!(cfg.goalieMaterial || cfg.wallMaterial) || hasOverride(surfaces);   // a surface material OVERRIDE also needs the env capture so its metals reflect
   let wearTex = null;
   if (cfg.wallMaterial === "copper") {
     try {
@@ -7813,7 +8311,7 @@ function makeRenderer(THREE, opts) {
 
   // ── RUNNING LIGHTS (neon): bright additive dots that CHASE along the wall-trim edges (top + bottom), per segment, looping — the
   // animated marquee/trim of an arcade cabinet. A single Points cloud; positions re-lerped each frame from trimSegs. ──
-  const R_PER = 2; let runT = 0, runners = null, runPos = null;
+  const R_PER = RIG.trim.perSeg; let runT = 0, runners = null, runPos = null;
   function buildRunners() {
     const total = trimSegs.length * 2 * R_PER; if (!total) return;
     runPos = new Float32Array(total * 3); const runCol = new Float32Array(total * 3);
@@ -7822,12 +8320,12 @@ function makeRenderer(THREE, opts) {
     const g = new THREE.BufferGeometry();
     g.setAttribute("position", new THREE.BufferAttribute(runPos, 3));
     g.setAttribute("color", new THREE.BufferAttribute(runCol, 3));
-    runners = new THREE.Points(g, new THREE.PointsMaterial({ size: 0.42, sizeAttenuation: true, vertexColors: true, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false }));
+    runners = new THREE.Points(g, new THREE.PointsMaterial({ size: RIG.trim.size, sizeAttenuation: true, vertexColors: true, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false }));
     runners.frustumCulled = false; root.add(runners);
   }
   function updateRunners(dtMs) {
     if (!runners) return;
-    runT = (runT + dtMs * 0.0011) % 1;   // chase phase
+    runT = (runT + dtMs * RIG.trim.chaseSpeed) % 1;   // chase phase
     let k = 0;
     for (const s of trimSegs) for (let e = 0; e < 2; e++) { const y = e === 0 ? s.yt : s.yb;
       for (let r = 0; r < R_PER; r++) { const f = (runT + r / R_PER) % 1;
@@ -7839,15 +8337,15 @@ function makeRenderer(THREE, opts) {
   // ── overhead NARROW SPOTLIGHTS (neon): a ring of colored beams from above, each a real SpotLight (a colored pool on the dark
   // floor) + a faint additive cone for the visible shaft. Blue/pink/purple/orange/lime — the dim-room arcade ceiling. ──
   function buildSpots() {
-    const n = 4, topY = R * 2.6, floorY = hAt(0), hgt = topY - floorY, ang = 0.085;
+    const S = RIG.spots, n = S.count, topY = R * S.topYFrac, floorY = hAt(0), hgt = topY - floorY, ang = S.angle;
     const rBase = Math.tan(ang) * hgt;
     for (let i = 0; i < n; i++) {
-      const a = (i / n) * Math.PI * 2 + 0.5, col = NEON_PAL[i % NEON_PAL.length];
-      const cx = Math.cos(a) * R * 0.66, cz = Math.sin(a) * R * 0.66;
-      const sp = new THREE.SpotLight(col, 0.45, R * 4.5, ang, 0.8, 1.6);   // a gentle colored pool, kept dim so bloom doesn't flood it
+      const a = (i / n) * Math.PI * 2 + S.angleOffset, col = NEON_PAL[i % NEON_PAL.length];
+      const cx = Math.cos(a) * R * S.ringFrac, cz = Math.sin(a) * R * S.ringFrac;
+      const sp = new THREE.SpotLight(col, S.intensity, R * S.distFrac, ang, S.penumbra, S.decay);   // a gentle colored pool, kept dim so bloom doesn't flood it
       sp.position.set(cx, topY, cz); sp.target.position.set(cx, floorY, cz); root.add(sp.target); root.add(sp);
       const cone = new THREE.Mesh(new THREE.ConeGeometry(rBase, hgt, 16, 1, true),
-        new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.012, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide }));
+        new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: S.coneOpacity, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide }));
       cone.position.set(cx, (topY + floorY) / 2, cz); root.add(cone);   // ConeGeometry apex is +Y (at the light), base −Y (on the floor) → a faint downward shaft
     }
   }
@@ -7958,6 +8456,81 @@ function makeRenderer(THREE, opts) {
       railFx = makeRailRender(root, THREE, { rails: renderRails, floorHeightAt: hAt, neon, lift: RAIL_LIFT, heightFn: railHeightFn });
     } catch (_e) {}
   }
+
+  // ── DECORATIVE PARTICLE EMITTERS (cfg.emitters, RENDER-ONLY): persistent fountains/sparks/smoke/jets placed on the table. One
+  //    additive Points cloud per emitter, positioned at the emitter's world point (sim x→X, floorHeight→Y, sim y→Z); engine/emitters
+  //    (pure, deterministic/seeded) produces LOCAL particle offsets + alpha each frame. Absent cfg.emitters → nothing built = byte-identical.
+  const emitterSpecs = resolveEmitters(cfg);
+  let emitterSim = null; const emitterDraws = [];
+  if (emitterSpecs.length && THREE.Points) {
+    try {
+      emitterSim = makeEmitterSim(emitterSpecs, { seed: (o.seed >>> 0) || 1 });
+      for (const e of emitterSpecs) {
+        const cap = Math.max(16, Math.ceil(e.rate * e.life) + 16);     // max live particles ≈ rate·life (+headroom)
+        const geo = new THREE.BufferGeometry();
+        geo.setAttribute("position", new THREE.BufferAttribute(new Float32Array(cap * 3), 3));
+        geo.setAttribute("color", new THREE.BufferAttribute(new Float32Array(cap * 3), 3));
+        geo.setDrawRange(0, 0);
+        const grp = new THREE.Group(); grp.position.set(e.x, hAt(Math.hypot(e.x, e.y)) + 0.1, e.y); root.add(grp);
+        const pts = new THREE.Points(geo, new THREE.PointsMaterial({ size: e.size, sizeAttenuation: true, vertexColors: true, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false }));
+        pts.frustumCulled = false; grp.add(pts);
+        emitterDraws.push({ geo, cap, col: new THREE.Color(e.color) });
+      }
+    } catch (_e) { emitterSim = null; }
+  }
+  function updateEmitters(dtMs) {
+    if (!emitterSim) return;
+    const recs = emitterSim.step(dtMs > 64 ? 64 : dtMs);              // local particle offsets + alpha, deterministic; clamp a tab-resume dt spike so it can't spawn a one-frame burst
+    for (let i = 0; i < recs.length; i++) {
+      const d = emitterDraws[i]; if (!d) continue;
+      const rec = recs[i], n = Math.min(rec.count, d.cap);
+      const pos = d.geo.attributes.position.array, cAt = d.geo.attributes.color.array, cr = d.col.r, cg = d.col.g, cb = d.col.b;
+      for (let k = 0; k < n; k++) {
+        pos[k * 3] = rec.positions[k * 3]; pos[k * 3 + 1] = rec.positions[k * 3 + 1]; pos[k * 3 + 2] = rec.positions[k * 3 + 2];
+        const a = rec.alphas[k];                                      // fade via brightness (additive blend): dimmer = fainter
+        cAt[k * 3] = cr * a; cAt[k * 3 + 1] = cg * a; cAt[k * 3 + 2] = cb * a;
+      }
+      d.geo.attributes.position.needsUpdate = true; d.geo.attributes.color.needsUpdate = true; d.geo.setDrawRange(0, n);
+    }
+  }
+
+  // ── ON-TABLE INDICATORS (cfg.indicators, RENDER-ONLY): a per-seat STOCK readout (a row of `max` cubes lit by the live
+  //    snapshot.counts[seat]) + a decorative CHASE light strip (additive dots running along `aim`). Absent → nothing = byte-identical.
+  const indicatorDraws = [];
+  for (const ind of resolveIndicators(cfg)) {
+    try {
+      const col = new THREE.Color(ind.color), wx = ind.x, wz = ind.y, wy = hAt(Math.hypot(ind.x, ind.y)) + 0.4;
+      if (ind.kind === "stock") {
+        const grp = new THREE.Group(); grp.position.set(wx, wy, wz); root.add(grp);
+        const cubes = [], gap = ind.size * 1.5;
+        const matOn = new THREE.MeshStandardMaterial({ color: col, metalness: 0.3, roughness: 0.4, emissive: col.clone().multiplyScalar(0.6) });
+        const matOff = new THREE.MeshStandardMaterial({ color: 0x222833, metalness: 0.1, roughness: 0.8 });
+        for (let k = 0; k < ind.max; k++) { const c = new THREE.Mesh(new THREE.BoxGeometry(ind.size, ind.size, ind.size), matOff); c.position.x = (k - (ind.max - 1) / 2) * gap; grp.add(c); cubes.push(c); }
+        indicatorDraws.push({ kind: "stock", seat: ind.seat, cubes, matOn, matOff });
+      } else {   // chase strip: a line of additive dots animating along aim (a bright head fading back)
+        const n = Math.max(3, Math.round(ind.len / Math.max(0.2, ind.size)));
+        const geo = new THREE.BufferGeometry(); geo.setAttribute("position", new THREE.BufferAttribute(new Float32Array(n * 3), 3)); geo.setAttribute("color", new THREE.BufferAttribute(new Float32Array(n * 3), 3));
+        const pts = new THREE.Points(geo, new THREE.PointsMaterial({ size: ind.size * 2, sizeAttenuation: true, vertexColors: true, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false })); pts.frustumCulled = false; root.add(pts);
+        indicatorDraws.push({ kind: "chase", geo, n, len: ind.len, speed: ind.speed, col, wx, wy, wz, dx: Math.cos(ind.aim), dz: Math.sin(ind.aim), phase: 0 });
+      }
+    } catch (_e) {}
+  }
+  function updateIndicators(snap, dtMs) {
+    if (!indicatorDraws.length) return;
+    const counts = (snap && snap.counts) || [];
+    for (const d of indicatorDraws) {
+      if (d.kind === "stock") { const c = counts[d.seat] || 0; for (let k = 0; k < d.cubes.length; k++) d.cubes[k].material = (k < c) ? d.matOn : d.matOff; }
+      else {
+        d.phase = (d.phase + dtMs * 0.001 * d.speed) % 1;
+        const pos = d.geo.attributes.position.array, cAt = d.geo.attributes.color.array, half = d.len / 2;
+        for (let k = 0; k < d.n; k++) { const t = k / d.n, f = (((t - d.phase) % 1) + 1) % 1, b = (1 - f) * (1 - f), off = t * d.len - half;
+          pos[k * 3] = d.wx + d.dx * off; pos[k * 3 + 1] = d.wy; pos[k * 3 + 2] = d.wz + d.dz * off;
+          cAt[k * 3] = d.col.r * b; cAt[k * 3 + 1] = d.col.g * b; cAt[k * 3 + 2] = d.col.b * b; }
+        d.geo.attributes.position.needsUpdate = true; d.geo.attributes.color.needsUpdate = true;
+      }
+    }
+  }
+
   // the extra world-Y that lifts a RIDING marble onto the raised rail tube (0 when it isn't riding / rails are off / net path). _riders is
   // the per-frame id→{rail,d} map built from snap.riders (local only). Mirrors railrender's lift + height so the ball sits ON the chute.
   let _riders = null;
@@ -8152,7 +8725,7 @@ function makeRenderer(THREE, opts) {
     geo.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
     geo.setAttribute("color", new THREE.Float32BufferAttribute(col, 3));
     geo.setIndex(idx); geo.computeVertexNormals();
-    const mat = new THREE.MeshStandardMaterial({ vertexColors: true, metalness: 0.1, roughness: 0.85, flatShading: false });
+    const mat = surfaces.floor.material ? surfMat(surfaces.floor.material, surfaces.floor.bump, { vertexColors: true }) : new THREE.MeshStandardMaterial({ vertexColors: true, metalness: 0.1, roughness: 0.85, flatShading: false });
     const floor = new THREE.Mesh(geo, mat); root.add(floor);
   }
 
@@ -8177,11 +8750,13 @@ function makeRenderer(THREE, opts) {
     root.add(new THREE.LineSegments(fgeo, new THREE.LineBasicMaterial({ color: GRID, transparent: true, opacity: 0.16, blending: THREE.AdditiveBlending, depthWrite: false })));
   }
 
-  function wallSeg(a, b, color, hgt) {
+  function wallSeg(a, b, color, hgt, lift) {
     const dx = b.x - a.x, dy = b.y - a.y; const len = Math.hypot(dx, dy) || 0.001;
     const geo = new THREE.BoxGeometry(len, hgt, 0.35);
     let mesh;
-    if (cfg.wallMaterial === "copper") {
+    if (surfaces.wall.material) {   // per-surface material OVERRIDE (cfg.surfaces.wall) — keep the owner color, swap the PBR + optional bump
+      mesh = new THREE.Mesh(geo, surfMat(surfaces.wall.material, surfaces.wall.bump, { color }));
+    } else if (cfg.wallMaterial === "copper") {
       // COPPER play-face (worn) + PLASTIC backs/tips. Which long face is the PLAY side? world +Z face normal = (-dy,0,dx); the field
       // is inward (toward origin), so +Z is the play face when (-dy,-mx)·… i.e. (dy·mx - dx·my) > 0 at the wall midpoint.
       const { copper, plastic, copperDark } = wallMats(color);
@@ -8196,7 +8771,7 @@ function makeRenderer(THREE, opts) {
       const mat = new THREE.MeshStandardMaterial({ color, metalness: 0.2, roughness: 0.6, emissive: new THREE.Color(color).multiplyScalar(neon ? 0.75 : 0.12) });
       mesh = new THREE.Mesh(geo, mat);
     }
-    const cy = hgt / 2 + hAt(R) - 0.05;
+    const cy = hgt / 2 + hAt(R) - 0.05 + (lift || 0);   // lift = the seam-nudge raise (0 when no override)
     mesh.position.set((a.x + b.x) / 2, cy, (a.y + b.y) / 2);
     mesh.rotation.y = -Math.atan2(dy, dx);
     root.add(mesh);
@@ -8218,25 +8793,29 @@ function makeRenderer(THREE, opts) {
     const sideH = (typeof cfg.wallSideHeight === "number" && isFinite(cfg.wallSideHeight) && cfg.wallSideHeight > WALL_BASE_H) ? cfg.wallSideHeight : 0;
     const smooth = (t) => (t <= 0 ? 0 : t >= 1 ? 1 : t * t * (3 - 2 * t));      // smoothstep
     const taperProfile = (t) => { const r = 0.28; return Math.min(smooth(t / r), smooth((1 - t) / r)); };   // 0 at the ends, 1 across the middle plateau
-    for (const e of arena.edges) {
+    arena.edges.forEach((e, ei) => {
       const open = e.owner >= 0 && !closedSet.has(e.owner);
       const color = open ? SEAT_COLORS[e.owner % SEAT_COLORS.length] : 0x39456b;
       const segs = open ? e.walls : [{ a: e.a, b: e.b }];   // closed/non-goal edges are solid full-edge walls
+      // SEAM NUDGE (cfg.wallSeams): combine the global grow with this edge's per-edge override; applySeam returns IDENTITY when zero.
+      const se = seams.edges[ei] || {};
+      const es = { grow: seams.grow + (se.grow || 0), shiftIn: se.shiftIn || 0, lift: se.lift || 0 };
       // open goal edges stay at the base height (that's the field we must see into); only the side/closed edges get the tall taper.
       if (!open && sideH) {
         for (const w of segs) {
+          const nw = applySeam(w.a, w.b, es);   // nudge the segment endpoints BEFORE subdividing the taper
           const N = 12;   // sub-boxes along the edge; each at its own tapered height (small steps read as a smooth ramp)
           for (let i = 0; i < N; i++) {
             const t0 = i / N, t1 = (i + 1) / N, tm = (t0 + t1) / 2;
-            const a = { x: w.a.x + (w.b.x - w.a.x) * t0, y: w.a.y + (w.b.y - w.a.y) * t0 };
-            const b = { x: w.a.x + (w.b.x - w.a.x) * t1, y: w.a.y + (w.b.y - w.a.y) * t1 };
-            wallSeg(a, b, color, WALL_BASE_H + (sideH - WALL_BASE_H) * taperProfile(tm));
+            const a = { x: nw.a.x + (nw.b.x - nw.a.x) * t0, y: nw.a.y + (nw.b.y - nw.a.y) * t0 };
+            const b = { x: nw.a.x + (nw.b.x - nw.a.x) * t1, y: nw.a.y + (nw.b.y - nw.a.y) * t1 };
+            wallSeg(a, b, color, WALL_BASE_H + (sideH - WALL_BASE_H) * taperProfile(tm), nw.lift);
           }
         }
       } else {
-        for (const w of segs) wallSeg(w.a, w.b, color, WALL_BASE_H);
+        for (const w of segs) { const nw = applySeam(w.a, w.b, es); wallSeg(nw.a, nw.b, color, WALL_BASE_H, nw.lift); }
       }
-    }
+    });
   }
 
   // ── PROGRESSIVE WALL DENTS (constants DENT_BAND / DENT_DEPTH / wdClock are declared up by the build call to avoid a TDZ) ──────────
@@ -8332,7 +8911,7 @@ function makeRenderer(THREE, opts) {
       const { EffectComposer, RenderPass, UnrealBloomPass } = o.postfx;
       composer = new EffectComposer(renderer);
       composer.addPass(new RenderPass(scene, camera));
-      composer.addPass(new UnrealBloomPass(new THREE.Vector2(1, 1), 1.05, 0.6, 0.62));   // strength, radius, threshold — bloom the bright neon vividly, keep black black
+      composer.addPass(new UnrealBloomPass(new THREE.Vector2(1, 1), RIG.bloom.strength, RIG.bloom.radius, RIG.bloom.threshold));   // strength, radius, threshold — bloom the bright neon vividly, keep black black
     } catch (_e) { composer = null; }   // fail-open: any addon hiccup → plain render
   }
 
@@ -8406,6 +8985,8 @@ function makeRenderer(THREE, opts) {
     // pinball furniture: spin the spinners (about the HORIZONTAL lane axle), hide dropped targets (instanced → scale to 0)
     for (const sm of spinnerMeshes) sm.mesh.rotation.x += dtMs * 0.004;
     updateRunners(dtMs);   // chase the running-lights along the wall trim
+    updateEmitters(dtMs);  // advance the decorative particle emitters (no-op when cfg.emitters absent)
+    updateIndicators(snap, dtMs);  // stock readouts (from snap.counts) + chase strips (no-op when cfg.indicators absent)
     // hit-flash: decay + apply the one-scalar glow/pop to the individual furniture (spinner blades, saucer/magnet rings)
     flash.tick(dtMs);
     for (const fm of flashMeshes) { flash.applyEmissive(fm.mesh, fm.key, fm.baseHex, fm.baseMul); const s = flash.scaleOf(fm.key); fm.mesh.scale.setScalar(s); }
