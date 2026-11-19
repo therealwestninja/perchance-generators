@@ -11,6 +11,13 @@ export function closestOnSeg(px, py, ax, ay, bx, by) {
   return { x: ax + dx * t, y: ay + dy * t, t };
 }
 
+// Shared 2D distance for the DETERMINISM RESET. `Math.sqrt(dx*dx + dy*dy)` computes the SAME bits as Rust's
+// `(dx*dx + dy*dy).sqrt()` (sqrt, * and + are all IEEE-754 correctly-rounded), so the sim ports bit-exact — unlike
+// `Math.hypot`, whose own correctly-rounded implementation diverges from Rust's `f64::hypot` at the last ULP. Arena-scale
+// values never overflow dx*dx+dy*dy, so the naive form is safe here. Replacing Math.hypot with this MOVES the determinism
+// baseline ON PURPOSE (the accepted reset) — the fingerprint is re-stamped, the game stays mechanically identical.
+export function hyp(dx, dy) { return Math.sqrt(dx * dx + dy * dy); }
+
 if (typeof process !== "undefined" && process.argv?.[1]?.replace(/\\/g, "/").endsWith("engine/segment.mjs")) {
   let fails = 0; const ok = (c, m) => { if (!c) { fails++; console.log("  FAIL: " + m); } return !!c; };
   const near = (a, b) => Math.abs(a - b) < 1e-12;

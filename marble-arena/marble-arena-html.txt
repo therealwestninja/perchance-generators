@@ -926,7 +926,7 @@ return { rescueRail, railsForArena, __mod_engine_railgen_mjs };
 })();
 
 // ===== engine/segment.mjs =====
-const { closestOnSeg, __mod_engine_segment_mjs } = (() => {
+const { closestOnSeg, hyp, __mod_engine_segment_mjs } = (() => {
 // marble-arena/engine/segment.mjs — closestOnSeg: the point→segment projection, the collision primitive the sim uses to
 // resolve a marble against every wall / paddle / rail / obstacle edge. Extracted from sim.mjs VERBATIM (byte-identical: the
 // determinism fingerprint must not move). PURE ARITHMETIC — only +,-,*,/ and a clamp, NO transcendentals (no hypot/trig) —
@@ -939,8 +939,15 @@ function closestOnSeg(px, py, ax, ay, bx, by) {
   let t = ((px - ax) * dx + (py - ay) * dy) / L2; if (t < 0) t = 0; else if (t > 1) t = 1;
   return { x: ax + dx * t, y: ay + dy * t, t };
 }
+
+// Shared 2D distance for the DETERMINISM RESET. `Math.sqrt(dx*dx + dy*dy)` computes the SAME bits as Rust's
+// `(dx*dx + dy*dy).sqrt()` (sqrt, * and + are all IEEE-754 correctly-rounded), so the sim ports bit-exact — unlike
+// `Math.hypot`, whose own correctly-rounded implementation diverges from Rust's `f64::hypot` at the last ULP. Arena-scale
+// values never overflow dx*dx+dy*dy, so the naive form is safe here. Replacing Math.hypot with this MOVES the determinism
+// baseline ON PURPOSE (the accepted reset) — the fingerprint is re-stamped, the game stays mechanically identical.
+function hyp(dx, dy) { return Math.sqrt(dx * dx + dy * dy); }
 const __mod_engine_segment_mjs = 0;
-return { closestOnSeg, __mod_engine_segment_mjs };
+return { closestOnSeg, hyp, __mod_engine_segment_mjs };
 })();
 
 // ===== engine/sim.mjs =====
@@ -963,7 +970,7 @@ function makeSim(cfgIn, opts) {
   // sits on the circumcircle so this is exactly radius×1.12 (FFA behavior byte-identical); for the 2-player LOZENGE the corners
   // sit BEYOND `radius`, so this stops a ball legitimately deep in a corner from being wrongly yanked by the backstop.
   let _maxVertR = 0;
-  for (const e of arena.edges) { const ra = Math.hypot(e.a.x, e.a.y), rb = Math.hypot(e.b.x, e.b.y); if (ra > _maxVertR) _maxVertR = ra; if (rb > _maxVertR) _maxVertR = rb; }
+  for (const e of arena.edges) { const ra = hyp(e.a.x, e.a.y), rb = hyp(e.b.x, e.b.y); if (ra > _maxVertR) _maxVertR = ra; if (rb > _maxVertR) _maxVertR = rb; }
   const escapeR = (_maxVertR || arena.radius) * 1.12;
   const h = 1 / cfg.tickHz;                  // fixed step seconds
   const friction = cfg.k_friction;
@@ -1051,7 +1058,7 @@ function makeSim(cfgIn, opts) {
   function nudge(seat, dx, dy) {
     if (!cfg.nudge || seat < 0 || seat >= N || winner != null || timeMs < nudgeAt[seat]) return false;
     nudgeAt[seat] = timeMs + cfg.nudgeCooldownMs;
-    const L = Math.hypot(dx, dy) || 1, ix = (dx / L) * cfg.nudgeImpulse, iy = (dy / L) * cfg.nudgeImpulse;
+    const L = hyp(dx, dy) || 1, ix = (dx / L) * cfg.nudgeImpulse, iy = (dy / L) * cfg.nudgeImpulse;
     for (const m of marbles) if (m.state === MARBLE.live) { m.vx += ix; m.vy += iy; m.settled = false; }
     nudgeHist.push({ seat, t: timeMs });
     while (nudgeHist.length && nudgeHist[0].t < timeMs - cfg.tiltWindowMs) nudgeHist.shift();
@@ -1108,7 +1115,7 @@ function makeSim(cfgIn, opts) {
     if (!(m.state === MARBLE.inStock || (m.state === MARBLE.live && m.settled))) return false; // only stock or resting
     if (timeMs < seatCooldownUntil[seat]) return false;             // cooldown
     let ix = +impX || 0, iy = +impY || 0;
-    const mag = Math.hypot(ix, iy);
+    const mag = hyp(ix, iy);
     if (mag < 1e-4) return false;
     const cap = cfg.maxFlickPower + (cfg.chargeBonusPower || 0);   // charged shots may exceed the normal clamp (Penguin Wars)
     if (mag > cap) { const s = cap / mag; ix *= s; iy *= s; }
@@ -1127,7 +1134,7 @@ function makeSim(cfgIn, opts) {
   // the nearest OPEN opponent goal to a marble (not its own, not closed) — used by the anti-stuck nudge + the rim gutter.
   function nearestOpenGoal(m) {
     let best = null, bd = Infinity;
-    for (const s of arena.seats) { if (s.index === m.owner || closedSet.has(s.index)) continue; const d = Math.hypot(s.goalCenter.x - m.x, s.goalCenter.y - m.y); if (d < bd) { bd = d; best = s; } }
+    for (const s of arena.seats) { if (s.index === m.owner || closedSet.has(s.index)) continue; const d = hyp(s.goalCenter.x - m.x, s.goalCenter.y - m.y); if (d < bd) { bd = d; best = s; } }
     return best;
   }
 
@@ -1141,7 +1148,7 @@ function makeSim(cfgIn, opts) {
       if (d < 0 || d > cfg.captureBandDepth + cfg.marbleRadius) continue;
       // projection onto the goal segment must lie within the mouth
       const cp = closestOnSeg(m.x, m.y, g.a.x, g.a.y, g.b.x, g.b.y);
-      const lat = Math.hypot(m.x - cp.x, m.y - cp.y);
+      const lat = hyp(m.x - cp.x, m.y - cp.y);
       // lateral distance from the line vs. depth: inside the mouth if the closest point isn't a clamped endpoint far away
       if (cp.t > 0.001 && cp.t < 0.999 && lat <= cfg.captureBandDepth + cfg.marbleRadius) return e.owner;
     }
@@ -1160,7 +1167,7 @@ function makeSim(cfgIn, opts) {
         // EXTEND the stun up to paddleStunMaxMs. The ball still passes (a downed goalie can't deflect); this just rewards a pile-on.
         if (cfg.paddleKeepdown && isStunned(seat)) {
           const seg = paddleSeg(seat); const cp = closestOnSeg(m.x, m.y, seg.ax, seg.ay, seg.bx, seg.by);
-          const dist = Math.hypot(m.x - cp.x, m.y - cp.y), sp = Math.hypot(m.vx, m.vy);
+          const dist = hyp(m.x - cp.x, m.y - cp.y), sp = hyp(m.vx, m.vy);
           if (dist < cfg.marbleRadius && sp >= cfg.paddleKeepdownSpeed) {
             // DIMINISHING RETURNS: the k-th extension adds paddleStunMs·falloff^k (1100→605→333→…), so repeats can't stun-LOCK —
             // the goalie recovers sooner and sooner per hit. Hard ceiling at start + paddleStunMaxMs as a final safety.
@@ -1178,7 +1185,7 @@ function makeSim(cfgIn, opts) {
       if (vOut <= 0) continue;
       const seg = paddleSeg(seat);
       const cp = closestOnSeg(m.x, m.y, seg.ax, seg.ay, seg.bx, seg.by);
-      const nx = m.x - cp.x, ny = m.y - cp.y; const dist = Math.hypot(nx, ny);
+      const nx = m.x - cp.x, ny = m.y - cp.y; const dist = hyp(nx, ny);
       if (dist >= cfg.marbleRadius || dist <= 1e-9) continue;
       // push the marble back toward the field (seat.inward points into the field) off the paddle's front face
       const pen = cfg.marbleRadius - dist + 0.001;
@@ -1188,7 +1195,7 @@ function makeSim(cfgIn, opts) {
       const th = (hitParam * cfg.paddleDeflectDeg) * Math.PI / 180 + (rng() * 2 - 1) * cfg.paddleDeflectJitter;
       const ix = seg.inward.x, iy = seg.inward.y;                   // inward normal (into the field) = deflection base dir
       let dx = ix * Math.cos(th) - iy * Math.sin(th), dy = ix * Math.sin(th) + iy * Math.cos(th);
-      const sp = Math.hypot(m.vx, m.vy) || cfg.maxFlickPower * 0.4; // preserve speed
+      const sp = hyp(m.vx, m.vy) || cfg.maxFlickPower * 0.4; // preserve speed
       // a hard enough hit KNOCKS OUT this goalie for a beat (Penguin Wars) — this shot still deflects; follow-ups get through
       if (cfg.paddleStun && sp >= cfg.paddleStunSpeed) { paddleStunStart[seat] = timeMs; paddleStunCount[seat] = 1; paddleStunUntil[seat] = timeMs + cfg.paddleStunMs * stunRecoveryScale[seat]; events.push({ type: "stun", seat, x: m.x, y: m.y }); }
       m.vx = dx * sp + seg.tang.x * seg.vel * cfg.paddleImpart;
@@ -1211,10 +1218,10 @@ function makeSim(cfgIn, opts) {
       for (let si = 0; si < 2; si++) {
         const f = flipperSeg(seat, si);
         const cp = closestOnSeg(m.x, m.y, f.px, f.py, f.tx, f.ty);
-        const nx = m.x - cp.x, ny = m.y - cp.y; const d = Math.hypot(nx, ny);
+        const nx = m.x - cp.x, ny = m.y - cp.y; const d = hyp(nx, ny);
         if (d >= cfg.marbleRadius || d <= 1e-9) continue;
         const ux = nx / d, uy = ny / d; m.x += ux * (cfg.marbleRadius - d); m.y += uy * (cfg.marbleRadius - d);
-        const rC = Math.hypot(cp.x - f.px, cp.y - f.py), om = flipOmega[seat][si];   // contact surface speed = ω·r ⟂ to the arm
+        const rC = hyp(cp.x - f.px, cp.y - f.py), om = flipOmega[seat][si];   // contact surface speed = ω·r ⟂ to the arm
         const vtx = -f.ay * om * rC, vty = f.ax * om * rC;
         const relvn = (m.vx - vtx) * ux + (m.vy - vty) * uy;                         // closing speed relative to the moving face
         if (relvn < 0) { const j = -(1 + restad(cfg.flipperRestitution, relvn)) * relvn; m.vx += j * ux; m.vy += j * uy; }
@@ -1296,7 +1303,7 @@ function makeSim(cfgIn, opts) {
         const res = sensorEffect(o, m, cfg, dt, timeMs);
         if (res && res.event) events.push(res.event);
         if (res && res.reflect && o.a && o.b) {                       // one-way gate hit from the blocked side → bounce off it
-          const cp = closestOnSeg(m.x, m.y, o.a.x, o.a.y, o.b.x, o.b.y); const nx = m.x - cp.x, ny = m.y - cp.y; const d = Math.hypot(nx, ny);
+          const cp = closestOnSeg(m.x, m.y, o.a.x, o.a.y, o.b.x, o.b.y); const nx = m.x - cp.x, ny = m.y - cp.y; const d = hyp(nx, ny);
           if (d > 1e-9 && d < cfg.marbleRadius) { const ux = nx / d, uy = ny / d; m.x += ux * (cfg.marbleRadius - d); m.y += uy * (cfg.marbleRadius - d); const vn = m.vx * ux + m.vy * uy; if (vn < 0) { const j = -(1 + restad(cfg.wallRestitution, vn)) * vn; m.vx += j * ux; m.vy += j * uy; } applyEnglish(m, ux, uy); events.push({ type: "bounce", id: m.id, x: m.x, y: m.y }); }
           return true;
         }
@@ -1304,11 +1311,11 @@ function makeSim(cfgIn, opts) {
       }
       if (type === "slingshot" || type === "rail") {                 // segment: reflect off the marble-side normal (+ kick)
         const cp = closestOnSeg(m.x, m.y, o.a.x, o.a.y, o.b.x, o.b.y);
-        const nx = m.x - cp.x, ny = m.y - cp.y; const d = Math.hypot(nx, ny); if (d >= cfg.marbleRadius || d <= 1e-9) continue;
+        const nx = m.x - cp.x, ny = m.y - cp.y; const d = hyp(nx, ny); if (d >= cfg.marbleRadius || d <= 1e-9) continue;
         return reflectKick(m, nx / d, ny / d, cfg.marbleRadius - d, type === "slingshot" ? (o.kick == null ? 9 : o.kick) : 0, type, o);
       }
       // circle types
-      const r = o.r || 0.8; const nx = m.x - o.x, ny = m.y - o.y; const d = Math.hypot(nx, ny); const min = cfg.marbleRadius + r;
+      const r = o.r || 0.8; const nx = m.x - o.x, ny = m.y - o.y; const d = hyp(nx, ny); const min = cfg.marbleRadius + r;
       if (d >= min || d <= 1e-9) continue;
       const ux = nx / d, uy = ny / d;
       if (type === "spinner") {                                      // pass-through: add "english" + a little speed, score; no block
@@ -1327,7 +1334,7 @@ function makeSim(cfgIn, opts) {
   function moveAndWalls(m, dt) {
     // field + friction on velocity first (semi-implicit). TILT is a directional faceted drain; every other profile is the
     // radial dome (byte-identical path, left verbatim).
-    const r = Math.hypot(m.x, m.y) || 1e-6;
+    const r = hyp(m.x, m.y) || 1e-6;
     if (cfg.domeProfile === "tilt") {
       const f = tiltAccel(arena, m.x, m.y, cfg.k_dome);
       m.vx += f.ax * dt; m.vy += f.ay * dt;
@@ -1339,17 +1346,17 @@ function makeSim(cfgIn, opts) {
     m.vx *= fr; m.vy *= fr;
     // ENGLISH (opt-in): spin curves the flight (Magnus) and bleeds off over time — gives bounces a lingering "english" feel
     if (cfg.spin && m.spin) {
-      const sp = Math.hypot(m.vx, m.vy);
+      const sp = hyp(m.vx, m.vy);
       if (sp > 1e-4) { const px = -m.vy / sp, py = m.vx / sp; const curve = m.spin * cfg.spinCurve * dt; m.vx += px * curve; m.vy += py * curve; }
       m.spin *= Math.max(0, 1 - cfg.spinDecay * dt);
       if (Math.abs(m.spin) < 1e-4) m.spin = 0;
     }
     // accelerating rally (opt-in): live marbles EASE toward a cap over time (asymptotic approach, no hard snap) — ArcadePaddleBall
-    if (cfg.rallyAccel > 0) { const sp0 = Math.hypot(m.vx, m.vy); if (sp0 > 0.5 && sp0 < cfg.rallyMaxSpeed) { const ns = sp0 + (cfg.rallyMaxSpeed - sp0) * Math.min(1, cfg.rallyAccel * dt); if (ns > sp0) { const g = ns / sp0; m.vx *= g; m.vy *= g; } } }
+    if (cfg.rallyAccel > 0) { const sp0 = hyp(m.vx, m.vy); if (sp0 > 0.5 && sp0 < cfg.rallyMaxSpeed) { const ns = sp0 + (cfg.rallyMaxSpeed - sp0) * Math.min(1, cfg.rallyAccel * dt); if (ns > sp0) { const g = ns / sp0; m.vx *= g; m.vy *= g; } } }
     // global speed clamp (opt-in): keep charge + slingshot-kick + rally stacking from producing absurd (tunnel-risking) speeds
-    if (cfg.maxBallSpeed > 0) { const sp = Math.hypot(m.vx, m.vy); if (sp > cfg.maxBallSpeed) { const k = cfg.maxBallSpeed / sp; m.vx *= k; m.vy *= k; } }
+    if (cfg.maxBallSpeed > 0) { const sp = hyp(m.vx, m.vy); if (sp > cfg.maxBallSpeed) { const k = cfg.maxBallSpeed / sp; m.vx *= k; m.vy *= k; } }
     // substep the displacement so a fast marble can't tunnel a wall or skip the capture band
-    const speed = Math.hypot(m.vx, m.vy);
+    const speed = hyp(m.vx, m.vy);
     const steps = Math.max(1, Math.ceil((speed * dt) / (cfg.marbleRadius * 0.5)));
     const sdt = dt / steps;
     for (let s = 0; s < steps; s++) {
@@ -1366,7 +1373,7 @@ function makeSim(cfgIn, opts) {
         const walls = (e.owner >= 0 && closedSet.has(e.owner)) ? [{ a: e.a, b: e.b }] : e.walls;   // a closed goal is a solid wall
         for (const w of walls) {
           const cp = closestOnSeg(m.x, m.y, w.a.x, w.a.y, w.b.x, w.b.y);
-          const nx = m.x - cp.x, ny = m.y - cp.y; const dist = Math.hypot(nx, ny);
+          const nx = m.x - cp.x, ny = m.y - cp.y; const dist = hyp(nx, ny);
           if (dist < cfg.marbleRadius && dist > 1e-9) {
             const ux = nx / dist, uy = ny / dist;
             const pen = cfg.marbleRadius - dist;
@@ -1442,7 +1449,7 @@ function makeSim(cfgIn, opts) {
       }
       if (m._heldUntil) {   // captured in a saucer (sensors.mjs set the fields): frozen until release, then eject from the EDGE
         if (timeMs < m._heldUntil) { m.x = m._heldX; m.y = m._heldY; m.vx = 0; m.vy = 0; m.settled = false; continue; }
-        const es = Math.hypot(m._ejectVx || 0, m._ejectVy || 0) || 1e-9, push = (m._heldR || 0) + cfg.marbleRadius + 0.05;
+        const es = hyp(m._ejectVx || 0, m._ejectVy || 0) || 1e-9, push = (m._heldR || 0) + cfg.marbleRadius + 0.05;
         m.x = (m._heldX != null ? m._heldX : m.x) + (m._ejectVx / es) * push;   // place at the saucer rim so it doesn't re-trigger
         m.y = (m._heldY != null ? m._heldY : m.y) + (m._ejectVy / es) * push;
         m.vx = m._ejectVx || 0; m.vy = m._ejectVy || 0; m._heldUntil = 0;
@@ -1465,7 +1472,7 @@ function makeSim(cfgIn, opts) {
       // containment backstop: a marble that slipped a corner and left the arena is captured by the goal it escaped through
       // (never by its own — that one gets pulled back inside instead, so a flick toward your own wall can't self-capture).
       if (cap < 0) {
-        const r = Math.hypot(m.x, m.y);
+        const r = hyp(m.x, m.y);
         if (r > escapeR) {
           const owner = nearestGoalOwner(m.x, m.y);
           const rescue = railBySeat.get(owner);
@@ -1492,7 +1499,7 @@ function makeSim(cfgIn, opts) {
     for (let i = 0; i < live.length; i++) {
       for (let j = i + 1; j < live.length; j++) {
         const a = live[i], b = live[j];
-        const dx = b.x - a.x, dy = b.y - a.y; let d = Math.hypot(dx, dy);
+        const dx = b.x - a.x, dy = b.y - a.y; let d = hyp(dx, dy);
         const min = cfg.marbleRadius * 2;
         if (d < min && d > 1e-9) {
           const ux = dx / d, uy = dy / d; const pen = (min - d) / 2;
@@ -1505,16 +1512,16 @@ function makeSim(cfgIn, opts) {
     // rest detection + re-serve timers
     for (const m of marbles) {
       if (m.state === MARBLE.live) {
-        const sp = Math.hypot(m.vx, m.vy);
+        const sp = hyp(m.vx, m.vy);
         // hard-stop deadzone (opt-in): if the marble is near-still AND the dome here is too weak to push it, PARK it exactly —
         // no perpetual creep down a shallow slope, so a rested marble can actually be re-flicked.
         if (cfg.stopEps > 0 && sp < cfg.stopEps) {
-          const rr = Math.hypot(m.x, m.y) || 1e-6;
+          const rr = hyp(m.x, m.y) || 1e-6;
           // terminal creep speed here = field accel / friction; if the field here is too weak to sustain motion → park. For TILT
           // the slope is ~k everywhere except the tiny apex core, so a ball on a face keeps creeping to its goal (never parks
           // mid-face) and only the apex can rest — exactly the "no open-space stall" intent.
           const fmag = (cfg.domeProfile === "tilt")
-            ? (() => { const f = tiltAccel(arena, m.x, m.y, cfg.k_dome); return Math.hypot(f.ax, f.ay); })()
+            ? (() => { const f = tiltAccel(arena, m.x, m.y, cfg.k_dome); return hyp(f.ax, f.ay); })()
             : domeAccel(arena, rr, cfg.k_dome);
           if (fmag < friction * cfg.stopEps) { m.vx = 0; m.vy = 0; m.spin = 0; m.settled = true; m._restN = cfg.restSteps; continue; }
         }
@@ -1523,10 +1530,10 @@ function makeSim(cfgIn, opts) {
         // RIM GUTTER (opt-in, PROACTIVE): a SLOW ball in the rim band is channelled toward the nearest open goal at a capped
         // speed before it can pin + stall (a bowling-alley gutter; the cap keeps it defendable, not a wall-chuck auto-score).
         if (cfg.gutterSpeed > 0 && sp < cfg.gutterCatchEps) {
-          const rr = Math.hypot(m.x, m.y);
+          const rr = hyp(m.x, m.y);
           if (rr > cfg.gutterBandFrac * arena.radius) {
             const g = nearestOpenGoal(m);
-            if (g) { const dx = g.goalCenter.x - m.x, dy = g.goalCenter.y - m.y, L = Math.hypot(dx, dy) || 1e-6; m.vx = (dx / L) * cfg.gutterSpeed; m.vy = (dy / L) * cfg.gutterSpeed; m.settled = false; m._restN = 0; }
+            if (g) { const dx = g.goalCenter.x - m.x, dy = g.goalCenter.y - m.y, L = hyp(dx, dy) || 1e-6; m.vx = (dx / L) * cfg.gutterSpeed; m.vy = (dy / L) * cfg.gutterSpeed; m.settled = false; m._restN = 0; }
           }
         }
         // reactive ANTI-STUCK (opt-in): a marble loitering slow + UNSETTLED (not a genuine park) for unstickMs is nudged toward
@@ -1536,7 +1543,7 @@ function makeSim(cfgIn, opts) {
             m._stallN = (m._stallN || 0) + 1;
             if (m._stallN * h * 1000 >= cfg.unstickMs) {
               const best = nearestOpenGoal(m);
-              if (best) { const dx = best.goalCenter.x - m.x, dy = best.goalCenter.y - m.y, L = Math.hypot(dx, dy) || 1e-6; m.vx = (dx / L) * cfg.unstickSpeed; m.vy = (dy / L) * cfg.unstickSpeed; m.settled = false; m._restN = 0; events.push({ type: "unstick", id: m.id, x: m.x, y: m.y, by: m.owner }); }
+              if (best) { const dx = best.goalCenter.x - m.x, dy = best.goalCenter.y - m.y, L = hyp(dx, dy) || 1e-6; m.vx = (dx / L) * cfg.unstickSpeed; m.vy = (dy / L) * cfg.unstickSpeed; m.settled = false; m._restN = 0; events.push({ type: "unstick", id: m.id, x: m.x, y: m.y, by: m.owner }); }
               m._stallN = 0;
             }
           } else m._stallN = 0;
@@ -3929,7 +3936,7 @@ return { rescueRail, railsForArena, __mod_engine_railgen_mjs };
 })();
 
 // ===== engine/segment.mjs =====
-const { closestOnSeg, __mod_engine_segment_mjs } = (() => {
+const { closestOnSeg, hyp, __mod_engine_segment_mjs } = (() => {
 // marble-arena/engine/segment.mjs — closestOnSeg: the point→segment projection, the collision primitive the sim uses to
 // resolve a marble against every wall / paddle / rail / obstacle edge. Extracted from sim.mjs VERBATIM (byte-identical: the
 // determinism fingerprint must not move). PURE ARITHMETIC — only +,-,*,/ and a clamp, NO transcendentals (no hypot/trig) —
@@ -3942,8 +3949,15 @@ function closestOnSeg(px, py, ax, ay, bx, by) {
   let t = ((px - ax) * dx + (py - ay) * dy) / L2; if (t < 0) t = 0; else if (t > 1) t = 1;
   return { x: ax + dx * t, y: ay + dy * t, t };
 }
+
+// Shared 2D distance for the DETERMINISM RESET. `Math.sqrt(dx*dx + dy*dy)` computes the SAME bits as Rust's
+// `(dx*dx + dy*dy).sqrt()` (sqrt, * and + are all IEEE-754 correctly-rounded), so the sim ports bit-exact — unlike
+// `Math.hypot`, whose own correctly-rounded implementation diverges from Rust's `f64::hypot` at the last ULP. Arena-scale
+// values never overflow dx*dx+dy*dy, so the naive form is safe here. Replacing Math.hypot with this MOVES the determinism
+// baseline ON PURPOSE (the accepted reset) — the fingerprint is re-stamped, the game stays mechanically identical.
+function hyp(dx, dy) { return Math.sqrt(dx * dx + dy * dy); }
 const __mod_engine_segment_mjs = 0;
-return { closestOnSeg, __mod_engine_segment_mjs };
+return { closestOnSeg, hyp, __mod_engine_segment_mjs };
 })();
 
 // ===== engine/sim.mjs =====
@@ -3966,7 +3980,7 @@ function makeSim(cfgIn, opts) {
   // sits on the circumcircle so this is exactly radius×1.12 (FFA behavior byte-identical); for the 2-player LOZENGE the corners
   // sit BEYOND `radius`, so this stops a ball legitimately deep in a corner from being wrongly yanked by the backstop.
   let _maxVertR = 0;
-  for (const e of arena.edges) { const ra = Math.hypot(e.a.x, e.a.y), rb = Math.hypot(e.b.x, e.b.y); if (ra > _maxVertR) _maxVertR = ra; if (rb > _maxVertR) _maxVertR = rb; }
+  for (const e of arena.edges) { const ra = hyp(e.a.x, e.a.y), rb = hyp(e.b.x, e.b.y); if (ra > _maxVertR) _maxVertR = ra; if (rb > _maxVertR) _maxVertR = rb; }
   const escapeR = (_maxVertR || arena.radius) * 1.12;
   const h = 1 / cfg.tickHz;                  // fixed step seconds
   const friction = cfg.k_friction;
@@ -4054,7 +4068,7 @@ function makeSim(cfgIn, opts) {
   function nudge(seat, dx, dy) {
     if (!cfg.nudge || seat < 0 || seat >= N || winner != null || timeMs < nudgeAt[seat]) return false;
     nudgeAt[seat] = timeMs + cfg.nudgeCooldownMs;
-    const L = Math.hypot(dx, dy) || 1, ix = (dx / L) * cfg.nudgeImpulse, iy = (dy / L) * cfg.nudgeImpulse;
+    const L = hyp(dx, dy) || 1, ix = (dx / L) * cfg.nudgeImpulse, iy = (dy / L) * cfg.nudgeImpulse;
     for (const m of marbles) if (m.state === MARBLE.live) { m.vx += ix; m.vy += iy; m.settled = false; }
     nudgeHist.push({ seat, t: timeMs });
     while (nudgeHist.length && nudgeHist[0].t < timeMs - cfg.tiltWindowMs) nudgeHist.shift();
@@ -4111,7 +4125,7 @@ function makeSim(cfgIn, opts) {
     if (!(m.state === MARBLE.inStock || (m.state === MARBLE.live && m.settled))) return false; // only stock or resting
     if (timeMs < seatCooldownUntil[seat]) return false;             // cooldown
     let ix = +impX || 0, iy = +impY || 0;
-    const mag = Math.hypot(ix, iy);
+    const mag = hyp(ix, iy);
     if (mag < 1e-4) return false;
     const cap = cfg.maxFlickPower + (cfg.chargeBonusPower || 0);   // charged shots may exceed the normal clamp (Penguin Wars)
     if (mag > cap) { const s = cap / mag; ix *= s; iy *= s; }
@@ -4130,7 +4144,7 @@ function makeSim(cfgIn, opts) {
   // the nearest OPEN opponent goal to a marble (not its own, not closed) — used by the anti-stuck nudge + the rim gutter.
   function nearestOpenGoal(m) {
     let best = null, bd = Infinity;
-    for (const s of arena.seats) { if (s.index === m.owner || closedSet.has(s.index)) continue; const d = Math.hypot(s.goalCenter.x - m.x, s.goalCenter.y - m.y); if (d < bd) { bd = d; best = s; } }
+    for (const s of arena.seats) { if (s.index === m.owner || closedSet.has(s.index)) continue; const d = hyp(s.goalCenter.x - m.x, s.goalCenter.y - m.y); if (d < bd) { bd = d; best = s; } }
     return best;
   }
 
@@ -4144,7 +4158,7 @@ function makeSim(cfgIn, opts) {
       if (d < 0 || d > cfg.captureBandDepth + cfg.marbleRadius) continue;
       // projection onto the goal segment must lie within the mouth
       const cp = closestOnSeg(m.x, m.y, g.a.x, g.a.y, g.b.x, g.b.y);
-      const lat = Math.hypot(m.x - cp.x, m.y - cp.y);
+      const lat = hyp(m.x - cp.x, m.y - cp.y);
       // lateral distance from the line vs. depth: inside the mouth if the closest point isn't a clamped endpoint far away
       if (cp.t > 0.001 && cp.t < 0.999 && lat <= cfg.captureBandDepth + cfg.marbleRadius) return e.owner;
     }
@@ -4163,7 +4177,7 @@ function makeSim(cfgIn, opts) {
         // EXTEND the stun up to paddleStunMaxMs. The ball still passes (a downed goalie can't deflect); this just rewards a pile-on.
         if (cfg.paddleKeepdown && isStunned(seat)) {
           const seg = paddleSeg(seat); const cp = closestOnSeg(m.x, m.y, seg.ax, seg.ay, seg.bx, seg.by);
-          const dist = Math.hypot(m.x - cp.x, m.y - cp.y), sp = Math.hypot(m.vx, m.vy);
+          const dist = hyp(m.x - cp.x, m.y - cp.y), sp = hyp(m.vx, m.vy);
           if (dist < cfg.marbleRadius && sp >= cfg.paddleKeepdownSpeed) {
             // DIMINISHING RETURNS: the k-th extension adds paddleStunMs·falloff^k (1100→605→333→…), so repeats can't stun-LOCK —
             // the goalie recovers sooner and sooner per hit. Hard ceiling at start + paddleStunMaxMs as a final safety.
@@ -4181,7 +4195,7 @@ function makeSim(cfgIn, opts) {
       if (vOut <= 0) continue;
       const seg = paddleSeg(seat);
       const cp = closestOnSeg(m.x, m.y, seg.ax, seg.ay, seg.bx, seg.by);
-      const nx = m.x - cp.x, ny = m.y - cp.y; const dist = Math.hypot(nx, ny);
+      const nx = m.x - cp.x, ny = m.y - cp.y; const dist = hyp(nx, ny);
       if (dist >= cfg.marbleRadius || dist <= 1e-9) continue;
       // push the marble back toward the field (seat.inward points into the field) off the paddle's front face
       const pen = cfg.marbleRadius - dist + 0.001;
@@ -4191,7 +4205,7 @@ function makeSim(cfgIn, opts) {
       const th = (hitParam * cfg.paddleDeflectDeg) * Math.PI / 180 + (rng() * 2 - 1) * cfg.paddleDeflectJitter;
       const ix = seg.inward.x, iy = seg.inward.y;                   // inward normal (into the field) = deflection base dir
       let dx = ix * Math.cos(th) - iy * Math.sin(th), dy = ix * Math.sin(th) + iy * Math.cos(th);
-      const sp = Math.hypot(m.vx, m.vy) || cfg.maxFlickPower * 0.4; // preserve speed
+      const sp = hyp(m.vx, m.vy) || cfg.maxFlickPower * 0.4; // preserve speed
       // a hard enough hit KNOCKS OUT this goalie for a beat (Penguin Wars) — this shot still deflects; follow-ups get through
       if (cfg.paddleStun && sp >= cfg.paddleStunSpeed) { paddleStunStart[seat] = timeMs; paddleStunCount[seat] = 1; paddleStunUntil[seat] = timeMs + cfg.paddleStunMs * stunRecoveryScale[seat]; events.push({ type: "stun", seat, x: m.x, y: m.y }); }
       m.vx = dx * sp + seg.tang.x * seg.vel * cfg.paddleImpart;
@@ -4214,10 +4228,10 @@ function makeSim(cfgIn, opts) {
       for (let si = 0; si < 2; si++) {
         const f = flipperSeg(seat, si);
         const cp = closestOnSeg(m.x, m.y, f.px, f.py, f.tx, f.ty);
-        const nx = m.x - cp.x, ny = m.y - cp.y; const d = Math.hypot(nx, ny);
+        const nx = m.x - cp.x, ny = m.y - cp.y; const d = hyp(nx, ny);
         if (d >= cfg.marbleRadius || d <= 1e-9) continue;
         const ux = nx / d, uy = ny / d; m.x += ux * (cfg.marbleRadius - d); m.y += uy * (cfg.marbleRadius - d);
-        const rC = Math.hypot(cp.x - f.px, cp.y - f.py), om = flipOmega[seat][si];   // contact surface speed = ω·r ⟂ to the arm
+        const rC = hyp(cp.x - f.px, cp.y - f.py), om = flipOmega[seat][si];   // contact surface speed = ω·r ⟂ to the arm
         const vtx = -f.ay * om * rC, vty = f.ax * om * rC;
         const relvn = (m.vx - vtx) * ux + (m.vy - vty) * uy;                         // closing speed relative to the moving face
         if (relvn < 0) { const j = -(1 + restad(cfg.flipperRestitution, relvn)) * relvn; m.vx += j * ux; m.vy += j * uy; }
@@ -4299,7 +4313,7 @@ function makeSim(cfgIn, opts) {
         const res = sensorEffect(o, m, cfg, dt, timeMs);
         if (res && res.event) events.push(res.event);
         if (res && res.reflect && o.a && o.b) {                       // one-way gate hit from the blocked side → bounce off it
-          const cp = closestOnSeg(m.x, m.y, o.a.x, o.a.y, o.b.x, o.b.y); const nx = m.x - cp.x, ny = m.y - cp.y; const d = Math.hypot(nx, ny);
+          const cp = closestOnSeg(m.x, m.y, o.a.x, o.a.y, o.b.x, o.b.y); const nx = m.x - cp.x, ny = m.y - cp.y; const d = hyp(nx, ny);
           if (d > 1e-9 && d < cfg.marbleRadius) { const ux = nx / d, uy = ny / d; m.x += ux * (cfg.marbleRadius - d); m.y += uy * (cfg.marbleRadius - d); const vn = m.vx * ux + m.vy * uy; if (vn < 0) { const j = -(1 + restad(cfg.wallRestitution, vn)) * vn; m.vx += j * ux; m.vy += j * uy; } applyEnglish(m, ux, uy); events.push({ type: "bounce", id: m.id, x: m.x, y: m.y }); }
           return true;
         }
@@ -4307,11 +4321,11 @@ function makeSim(cfgIn, opts) {
       }
       if (type === "slingshot" || type === "rail") {                 // segment: reflect off the marble-side normal (+ kick)
         const cp = closestOnSeg(m.x, m.y, o.a.x, o.a.y, o.b.x, o.b.y);
-        const nx = m.x - cp.x, ny = m.y - cp.y; const d = Math.hypot(nx, ny); if (d >= cfg.marbleRadius || d <= 1e-9) continue;
+        const nx = m.x - cp.x, ny = m.y - cp.y; const d = hyp(nx, ny); if (d >= cfg.marbleRadius || d <= 1e-9) continue;
         return reflectKick(m, nx / d, ny / d, cfg.marbleRadius - d, type === "slingshot" ? (o.kick == null ? 9 : o.kick) : 0, type, o);
       }
       // circle types
-      const r = o.r || 0.8; const nx = m.x - o.x, ny = m.y - o.y; const d = Math.hypot(nx, ny); const min = cfg.marbleRadius + r;
+      const r = o.r || 0.8; const nx = m.x - o.x, ny = m.y - o.y; const d = hyp(nx, ny); const min = cfg.marbleRadius + r;
       if (d >= min || d <= 1e-9) continue;
       const ux = nx / d, uy = ny / d;
       if (type === "spinner") {                                      // pass-through: add "english" + a little speed, score; no block
@@ -4330,7 +4344,7 @@ function makeSim(cfgIn, opts) {
   function moveAndWalls(m, dt) {
     // field + friction on velocity first (semi-implicit). TILT is a directional faceted drain; every other profile is the
     // radial dome (byte-identical path, left verbatim).
-    const r = Math.hypot(m.x, m.y) || 1e-6;
+    const r = hyp(m.x, m.y) || 1e-6;
     if (cfg.domeProfile === "tilt") {
       const f = tiltAccel(arena, m.x, m.y, cfg.k_dome);
       m.vx += f.ax * dt; m.vy += f.ay * dt;
@@ -4342,17 +4356,17 @@ function makeSim(cfgIn, opts) {
     m.vx *= fr; m.vy *= fr;
     // ENGLISH (opt-in): spin curves the flight (Magnus) and bleeds off over time — gives bounces a lingering "english" feel
     if (cfg.spin && m.spin) {
-      const sp = Math.hypot(m.vx, m.vy);
+      const sp = hyp(m.vx, m.vy);
       if (sp > 1e-4) { const px = -m.vy / sp, py = m.vx / sp; const curve = m.spin * cfg.spinCurve * dt; m.vx += px * curve; m.vy += py * curve; }
       m.spin *= Math.max(0, 1 - cfg.spinDecay * dt);
       if (Math.abs(m.spin) < 1e-4) m.spin = 0;
     }
     // accelerating rally (opt-in): live marbles EASE toward a cap over time (asymptotic approach, no hard snap) — ArcadePaddleBall
-    if (cfg.rallyAccel > 0) { const sp0 = Math.hypot(m.vx, m.vy); if (sp0 > 0.5 && sp0 < cfg.rallyMaxSpeed) { const ns = sp0 + (cfg.rallyMaxSpeed - sp0) * Math.min(1, cfg.rallyAccel * dt); if (ns > sp0) { const g = ns / sp0; m.vx *= g; m.vy *= g; } } }
+    if (cfg.rallyAccel > 0) { const sp0 = hyp(m.vx, m.vy); if (sp0 > 0.5 && sp0 < cfg.rallyMaxSpeed) { const ns = sp0 + (cfg.rallyMaxSpeed - sp0) * Math.min(1, cfg.rallyAccel * dt); if (ns > sp0) { const g = ns / sp0; m.vx *= g; m.vy *= g; } } }
     // global speed clamp (opt-in): keep charge + slingshot-kick + rally stacking from producing absurd (tunnel-risking) speeds
-    if (cfg.maxBallSpeed > 0) { const sp = Math.hypot(m.vx, m.vy); if (sp > cfg.maxBallSpeed) { const k = cfg.maxBallSpeed / sp; m.vx *= k; m.vy *= k; } }
+    if (cfg.maxBallSpeed > 0) { const sp = hyp(m.vx, m.vy); if (sp > cfg.maxBallSpeed) { const k = cfg.maxBallSpeed / sp; m.vx *= k; m.vy *= k; } }
     // substep the displacement so a fast marble can't tunnel a wall or skip the capture band
-    const speed = Math.hypot(m.vx, m.vy);
+    const speed = hyp(m.vx, m.vy);
     const steps = Math.max(1, Math.ceil((speed * dt) / (cfg.marbleRadius * 0.5)));
     const sdt = dt / steps;
     for (let s = 0; s < steps; s++) {
@@ -4369,7 +4383,7 @@ function makeSim(cfgIn, opts) {
         const walls = (e.owner >= 0 && closedSet.has(e.owner)) ? [{ a: e.a, b: e.b }] : e.walls;   // a closed goal is a solid wall
         for (const w of walls) {
           const cp = closestOnSeg(m.x, m.y, w.a.x, w.a.y, w.b.x, w.b.y);
-          const nx = m.x - cp.x, ny = m.y - cp.y; const dist = Math.hypot(nx, ny);
+          const nx = m.x - cp.x, ny = m.y - cp.y; const dist = hyp(nx, ny);
           if (dist < cfg.marbleRadius && dist > 1e-9) {
             const ux = nx / dist, uy = ny / dist;
             const pen = cfg.marbleRadius - dist;
@@ -4445,7 +4459,7 @@ function makeSim(cfgIn, opts) {
       }
       if (m._heldUntil) {   // captured in a saucer (sensors.mjs set the fields): frozen until release, then eject from the EDGE
         if (timeMs < m._heldUntil) { m.x = m._heldX; m.y = m._heldY; m.vx = 0; m.vy = 0; m.settled = false; continue; }
-        const es = Math.hypot(m._ejectVx || 0, m._ejectVy || 0) || 1e-9, push = (m._heldR || 0) + cfg.marbleRadius + 0.05;
+        const es = hyp(m._ejectVx || 0, m._ejectVy || 0) || 1e-9, push = (m._heldR || 0) + cfg.marbleRadius + 0.05;
         m.x = (m._heldX != null ? m._heldX : m.x) + (m._ejectVx / es) * push;   // place at the saucer rim so it doesn't re-trigger
         m.y = (m._heldY != null ? m._heldY : m.y) + (m._ejectVy / es) * push;
         m.vx = m._ejectVx || 0; m.vy = m._ejectVy || 0; m._heldUntil = 0;
@@ -4468,7 +4482,7 @@ function makeSim(cfgIn, opts) {
       // containment backstop: a marble that slipped a corner and left the arena is captured by the goal it escaped through
       // (never by its own — that one gets pulled back inside instead, so a flick toward your own wall can't self-capture).
       if (cap < 0) {
-        const r = Math.hypot(m.x, m.y);
+        const r = hyp(m.x, m.y);
         if (r > escapeR) {
           const owner = nearestGoalOwner(m.x, m.y);
           const rescue = railBySeat.get(owner);
@@ -4495,7 +4509,7 @@ function makeSim(cfgIn, opts) {
     for (let i = 0; i < live.length; i++) {
       for (let j = i + 1; j < live.length; j++) {
         const a = live[i], b = live[j];
-        const dx = b.x - a.x, dy = b.y - a.y; let d = Math.hypot(dx, dy);
+        const dx = b.x - a.x, dy = b.y - a.y; let d = hyp(dx, dy);
         const min = cfg.marbleRadius * 2;
         if (d < min && d > 1e-9) {
           const ux = dx / d, uy = dy / d; const pen = (min - d) / 2;
@@ -4508,16 +4522,16 @@ function makeSim(cfgIn, opts) {
     // rest detection + re-serve timers
     for (const m of marbles) {
       if (m.state === MARBLE.live) {
-        const sp = Math.hypot(m.vx, m.vy);
+        const sp = hyp(m.vx, m.vy);
         // hard-stop deadzone (opt-in): if the marble is near-still AND the dome here is too weak to push it, PARK it exactly —
         // no perpetual creep down a shallow slope, so a rested marble can actually be re-flicked.
         if (cfg.stopEps > 0 && sp < cfg.stopEps) {
-          const rr = Math.hypot(m.x, m.y) || 1e-6;
+          const rr = hyp(m.x, m.y) || 1e-6;
           // terminal creep speed here = field accel / friction; if the field here is too weak to sustain motion → park. For TILT
           // the slope is ~k everywhere except the tiny apex core, so a ball on a face keeps creeping to its goal (never parks
           // mid-face) and only the apex can rest — exactly the "no open-space stall" intent.
           const fmag = (cfg.domeProfile === "tilt")
-            ? (() => { const f = tiltAccel(arena, m.x, m.y, cfg.k_dome); return Math.hypot(f.ax, f.ay); })()
+            ? (() => { const f = tiltAccel(arena, m.x, m.y, cfg.k_dome); return hyp(f.ax, f.ay); })()
             : domeAccel(arena, rr, cfg.k_dome);
           if (fmag < friction * cfg.stopEps) { m.vx = 0; m.vy = 0; m.spin = 0; m.settled = true; m._restN = cfg.restSteps; continue; }
         }
@@ -4526,10 +4540,10 @@ function makeSim(cfgIn, opts) {
         // RIM GUTTER (opt-in, PROACTIVE): a SLOW ball in the rim band is channelled toward the nearest open goal at a capped
         // speed before it can pin + stall (a bowling-alley gutter; the cap keeps it defendable, not a wall-chuck auto-score).
         if (cfg.gutterSpeed > 0 && sp < cfg.gutterCatchEps) {
-          const rr = Math.hypot(m.x, m.y);
+          const rr = hyp(m.x, m.y);
           if (rr > cfg.gutterBandFrac * arena.radius) {
             const g = nearestOpenGoal(m);
-            if (g) { const dx = g.goalCenter.x - m.x, dy = g.goalCenter.y - m.y, L = Math.hypot(dx, dy) || 1e-6; m.vx = (dx / L) * cfg.gutterSpeed; m.vy = (dy / L) * cfg.gutterSpeed; m.settled = false; m._restN = 0; }
+            if (g) { const dx = g.goalCenter.x - m.x, dy = g.goalCenter.y - m.y, L = hyp(dx, dy) || 1e-6; m.vx = (dx / L) * cfg.gutterSpeed; m.vy = (dy / L) * cfg.gutterSpeed; m.settled = false; m._restN = 0; }
           }
         }
         // reactive ANTI-STUCK (opt-in): a marble loitering slow + UNSETTLED (not a genuine park) for unstickMs is nudged toward
@@ -4539,7 +4553,7 @@ function makeSim(cfgIn, opts) {
             m._stallN = (m._stallN || 0) + 1;
             if (m._stallN * h * 1000 >= cfg.unstickMs) {
               const best = nearestOpenGoal(m);
-              if (best) { const dx = best.goalCenter.x - m.x, dy = best.goalCenter.y - m.y, L = Math.hypot(dx, dy) || 1e-6; m.vx = (dx / L) * cfg.unstickSpeed; m.vy = (dy / L) * cfg.unstickSpeed; m.settled = false; m._restN = 0; events.push({ type: "unstick", id: m.id, x: m.x, y: m.y, by: m.owner }); }
+              if (best) { const dx = best.goalCenter.x - m.x, dy = best.goalCenter.y - m.y, L = hyp(dx, dy) || 1e-6; m.vx = (dx / L) * cfg.unstickSpeed; m.vy = (dy / L) * cfg.unstickSpeed; m.settled = false; m._restN = 0; events.push({ type: "unstick", id: m.id, x: m.x, y: m.y, by: m.owner }); }
               m._stallN = 0;
             }
           } else m._stallN = 0;

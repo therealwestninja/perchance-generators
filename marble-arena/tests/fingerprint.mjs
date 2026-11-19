@@ -5,15 +5,16 @@
 // `node tests/fingerprint.mjs` prints per-preset + combined; `--json` for machine use; `--check` exits non-zero if the
 // combined hash drifts from BASELINE below.
 //
-// BASELINE (git 6be59e7, pre-consolidation; unchanged through W2 rng + W3 num):
-//   514b4bd6ef04ebfefc678a2d2830bfb7c7b26bb13ebeb9dc213131ad5e4ad701
-// NOTE: this is the gate for BYTE-IDENTICAL work. The eventual JS→Rust physics port is a DELIBERATE determinism reset —
-// it will move this hash on purpose, and the baseline is re-stamped then (shared bit-exact transcendentals, new domain).
+// BASELINE history:
+//   514b4bd6…ad701 — git 6be59e7, pre-consolidation; held through W2 rng + W3 num + W4/W5 + closestOnSeg extract.
+//   e3e5aeb0…1ec8  — 2026-11-19, the DETERMINISM RESET #1: Math.hypot → hyp (Math.sqrt(dx*dx+dy*dy)) across sim.mjs, so
+//                    every distance is bit-exact with Rust. A deliberate hash move (the game stays mechanically identical —
+//                    health gate 0-clip/0-escape); re-stamped here. Further resets (sin/cos/atan2/pow) will move it again.
 import crypto from "crypto";
 import { makeSim } from "../engine/sim.mjs";
 import { headToHead, randomMatch } from "../engine/presets.mjs";
 
-const BASELINE = "514b4bd6ef04ebfefc678a2d2830bfb7c7b26bb13ebeb9dc213131ad5e4ad701";
+const BASELINE = "e3e5aeb0c5c80ba5ac0980b651e53841868edb053fa22bd6dd14c5c34a4d1ec8";
 
 function mulberry32(a) { return function () { a |= 0; a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
 
