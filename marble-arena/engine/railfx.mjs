@@ -10,10 +10,10 @@
 // Units: `d` is ARC LENGTH (0 = entry, length = exit), same as rails.mjs. No x/y/z. PURE: no DOM, no THREE, no Date, no
 // Math.random, no imports. Deterministic. Fail-open: junk fx / bad length → a NEUTRAL fx (mul 1, surface "normal"), never throws, never NaN.
 
-const _fin = (v) => typeof v === "number" && isFinite(v);                                   // finite number guard
-const _clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
 
 // ── SURFACE tiers — frozen name → { rest, fric }. "normal" is the default/fallback. ──
+import { isFiniteNum as _fin, clamp3 as _clamp } from "./num.mjs";
+
 export const SURFACES = Object.freeze({
   normal:      Object.freeze({ rest: 0.60, fric: 1.00 }),
   bouncy:      Object.freeze({ rest: 0.90, fric: 0.85 }),

@@ -508,6 +508,37 @@ const __mod_engine_sensors_mjs = 0;
 return { sensorEffect, __mod_engine_sensors_mjs };
 })();
 
+// ===== engine/num.mjs =====
+const { clamp3, numOr, isFiniteNum, finiteOr, clampN: clampN___mod_engine_num_mjs, __mod_engine_num_mjs } = (() => {
+// marble-arena/engine/num.mjs — the canonical numeric guards (clamp + finite coercion), extracted from ~36 byte-identical
+// copies scattered across the engine. Each export reproduces the EXACT expression every copy used, so consolidation moves
+// the DEFINITION, not the math — the determinism snapshot hash is untouched (proven by the fingerprint gate). Consumers
+// import these ALIASED to their local names (`clamp3 as _clamp`, …) so every call site stays verbatim. Pure: no DOM/THREE/Date/RNG.
+
+// clamp v into [lo,hi] — the 11-copy `_clamp`/`clamp`.
+const clamp3 = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
+
+// coerce v to a number (+v), fall open to d on non-finite — the 10-copy `_n`.
+const numOr = (v, d) => { const x = +v; return Number.isFinite(x) ? x : d; };
+
+// finite-NUMBER guard — the 9-copy `_fin`. Typeof-gated, so `isFinite(v)` ≡ `Number.isFinite(v)` here (the non-trap):
+// the global/strict split only differs for non-numbers, which the `typeof` already excludes.
+const isFiniteNum = (v) => typeof v === "number" && Number.isFinite(v);
+
+// pass a finite number through, else the default (NO coercion — distinct from numOr) — the 2-copy `finiteOr`.
+const finiteOr = (v, def) => (typeof v === "number" && Number.isFinite(v)) ? v : def;
+
+// clamp a finite number into [lo,hi], junk→def, optional integer rounding — the 4-copy `clampNum`. The 4-arg call sites
+// pass no `int` (undefined→falsy→no rounding), so this single 5-arg form is identical to both local shapes.
+function clampN(v, def, lo, hi, int) {
+  if (typeof v !== "number" || !Number.isFinite(v)) return def;
+  let x = v < lo ? lo : (v > hi ? hi : v);
+  return int ? Math.round(x) : x;
+}
+const __mod_engine_num_mjs = 0;
+return { clamp3, numOr, isFiniteNum, finiteOr, clampN, __mod_engine_num_mjs };
+})();
+
 // ===== engine/rails.mjs =====
 const { makeRail, rideAdvance, __mod_engine_rails_mjs } = (() => {
 // marble-arena/engine/rails.mjs — the pure core of a pinball RAIL / wireform: a centerline PATH a marble rides and is launched off (SPEC).
@@ -518,8 +549,7 @@ const { makeRail, rideAdvance, __mod_engine_rails_mjs } = (() => {
 // (point-to-SEGMENT band). YOUR closest()/captureZone ARE those, and sample() is a path-follower integrated by ARC LENGTH, not a waypoint cursor.
 //
 // Frame: everything is the sim PLANE {x,y}. No z. PURE: no DOM, no THREE, no Date, no Math.random, no imports. Deterministic. Fail-open (junk → safe no-op rail, never throws, never NaN).
-
-const _fin = (v) => typeof v === "number" && isFinite(v);                                   // finite number guard
+const _fin = isFiniteNum;
 const _pt = (p) => (p && _fin(p.x) && _fin(p.y) ? { x: p.x, y: p.y } : null);               // coerce one point, else null
 
 // Build a rail from a FROZEN spec { id, path:[{x,y}...], width, speed, exitSpeed?, kind? }. A degenerate spec → a safe no-op rail (length 0,
@@ -632,10 +662,9 @@ const { SURFACES, makeRailFx, __mod_engine_railfx_mjs } = (() => {
 // Units: `d` is ARC LENGTH (0 = entry, length = exit), same as rails.mjs. No x/y/z. PURE: no DOM, no THREE, no Date, no
 // Math.random, no imports. Deterministic. Fail-open: junk fx / bad length → a NEUTRAL fx (mul 1, surface "normal"), never throws, never NaN.
 
-const _fin = (v) => typeof v === "number" && isFinite(v);                                   // finite number guard
-const _clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
 
 // ── SURFACE tiers — frozen name → { rest, fric }. "normal" is the default/fallback. ──
+const _fin = isFiniteNum; const _clamp = clamp3;
 const SURFACES = Object.freeze({
   normal:      Object.freeze({ rest: 0.60, fric: 1.00 }),
   bouncy:      Object.freeze({ rest: 0.90, fric: 0.85 }),
@@ -765,7 +794,7 @@ const { rescueRail, railsForArena, __mod_engine_railgen_mjs } = (() => {
 //   { id:string, path:[{x,y},...], width:number, speed:number, exitSpeed:number, kind:"rescue"|"feed" }
 
 // ── finite-number + point guards (fail-open) ──
-const _n = (v, d) => { const x = +v; return Number.isFinite(x) ? x : d; };
+const _n = numOr;
 const _pos = (v, d) => { const x = +v; return (Number.isFinite(x) && x > 0) ? x : d; };   // width/speed/exitSpeed must be finite > 0
 const _finite = (v) => Number.isFinite(+v);
 const _pt = (p, dx, dy) => ({ x: _n(p && p.x, dx), y: _n(p && p.y, dy) });
@@ -1916,6 +1945,9 @@ const { STRATEGIES, readSignals, applyOverlay, makeGovernor, CHARACTERS, CHARACT
 // alphaStrike is still Easy, timing it better), it never adds skill the tier lacks. CHARACTERS are the hidden personalities:
 // bounded weight-vectors over the ONE scoring policy (the wavedirector persona law — never per-persona code). Deterministic: the
 // governor adds NO rng (pure fn of sim-state + last strategy). Off unless a bot opts in (opts.governor / opts.character).
+
+
+const clamp = clamp3;
 const STRATEGIES = ["baseline", "hoard", "alphaStrike", "defend", "dump"];
 
 // read the live match from `seat`'s view → normalized signals. Pure; fail-open to neutral.
@@ -1959,7 +1991,6 @@ const OVERLAYS = {
 };
 
 // clamp an applied overlay so a strategy can only REDISTRIBUTE within the tier (wavedirector's clampW law)
-const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
 
 // fold a strategy overlay onto a resolved profile → the EFFECTIVE profile the bot reads this tick. Never mutates `profile`.
 function applyOverlay(profile, ov) {
@@ -2076,8 +2107,7 @@ const { matchStress, makeMatchPacer, __mod_engine_matchpacer_mjs } = (() => {
 // PURE + DETERMINISTIC: no DOM, no imports, NO Math.random (zero randomness — it's a filter over the match state). Fail-open: a junk
 // sim / seat / opts → finite pressure, never throws. Off-by-default: a match with no pacer behaves exactly as today (bots.mjs gates it
 // behind an opt-in `pace`). `node engine/matchpacer.mjs`.
-
-const _n = (v, d) => { const x = +v; return Number.isFinite(x) ? x : d; };
+const _n = numOr;
 const _c01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
 
 // ── matchStress(sim, seat) → 0..1: how badly `seat` is LOSING right now. 0 = it is the leader (fewest marbles → closest to the
@@ -3477,6 +3507,37 @@ const __mod_engine_sensors_mjs = 0;
 return { sensorEffect, __mod_engine_sensors_mjs };
 })();
 
+// ===== engine/num.mjs =====
+const { clamp3, numOr, isFiniteNum, finiteOr, clampN: clampN___mod_engine_num_mjs, __mod_engine_num_mjs } = (() => {
+// marble-arena/engine/num.mjs — the canonical numeric guards (clamp + finite coercion), extracted from ~36 byte-identical
+// copies scattered across the engine. Each export reproduces the EXACT expression every copy used, so consolidation moves
+// the DEFINITION, not the math — the determinism snapshot hash is untouched (proven by the fingerprint gate). Consumers
+// import these ALIASED to their local names (`clamp3 as _clamp`, …) so every call site stays verbatim. Pure: no DOM/THREE/Date/RNG.
+
+// clamp v into [lo,hi] — the 11-copy `_clamp`/`clamp`.
+const clamp3 = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
+
+// coerce v to a number (+v), fall open to d on non-finite — the 10-copy `_n`.
+const numOr = (v, d) => { const x = +v; return Number.isFinite(x) ? x : d; };
+
+// finite-NUMBER guard — the 9-copy `_fin`. Typeof-gated, so `isFinite(v)` ≡ `Number.isFinite(v)` here (the non-trap):
+// the global/strict split only differs for non-numbers, which the `typeof` already excludes.
+const isFiniteNum = (v) => typeof v === "number" && Number.isFinite(v);
+
+// pass a finite number through, else the default (NO coercion — distinct from numOr) — the 2-copy `finiteOr`.
+const finiteOr = (v, def) => (typeof v === "number" && Number.isFinite(v)) ? v : def;
+
+// clamp a finite number into [lo,hi], junk→def, optional integer rounding — the 4-copy `clampNum`. The 4-arg call sites
+// pass no `int` (undefined→falsy→no rounding), so this single 5-arg form is identical to both local shapes.
+function clampN(v, def, lo, hi, int) {
+  if (typeof v !== "number" || !Number.isFinite(v)) return def;
+  let x = v < lo ? lo : (v > hi ? hi : v);
+  return int ? Math.round(x) : x;
+}
+const __mod_engine_num_mjs = 0;
+return { clamp3, numOr, isFiniteNum, finiteOr, clampN, __mod_engine_num_mjs };
+})();
+
 // ===== engine/rails.mjs =====
 const { makeRail, rideAdvance, __mod_engine_rails_mjs } = (() => {
 // marble-arena/engine/rails.mjs — the pure core of a pinball RAIL / wireform: a centerline PATH a marble rides and is launched off (SPEC).
@@ -3487,8 +3548,7 @@ const { makeRail, rideAdvance, __mod_engine_rails_mjs } = (() => {
 // (point-to-SEGMENT band). YOUR closest()/captureZone ARE those, and sample() is a path-follower integrated by ARC LENGTH, not a waypoint cursor.
 //
 // Frame: everything is the sim PLANE {x,y}. No z. PURE: no DOM, no THREE, no Date, no Math.random, no imports. Deterministic. Fail-open (junk → safe no-op rail, never throws, never NaN).
-
-const _fin = (v) => typeof v === "number" && isFinite(v);                                   // finite number guard
+const _fin = isFiniteNum;
 const _pt = (p) => (p && _fin(p.x) && _fin(p.y) ? { x: p.x, y: p.y } : null);               // coerce one point, else null
 
 // Build a rail from a FROZEN spec { id, path:[{x,y}...], width, speed, exitSpeed?, kind? }. A degenerate spec → a safe no-op rail (length 0,
@@ -3601,10 +3661,9 @@ const { SURFACES, makeRailFx, __mod_engine_railfx_mjs } = (() => {
 // Units: `d` is ARC LENGTH (0 = entry, length = exit), same as rails.mjs. No x/y/z. PURE: no DOM, no THREE, no Date, no
 // Math.random, no imports. Deterministic. Fail-open: junk fx / bad length → a NEUTRAL fx (mul 1, surface "normal"), never throws, never NaN.
 
-const _fin = (v) => typeof v === "number" && isFinite(v);                                   // finite number guard
-const _clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
 
 // ── SURFACE tiers — frozen name → { rest, fric }. "normal" is the default/fallback. ──
+const _fin = isFiniteNum; const _clamp = clamp3;
 const SURFACES = Object.freeze({
   normal:      Object.freeze({ rest: 0.60, fric: 1.00 }),
   bouncy:      Object.freeze({ rest: 0.90, fric: 0.85 }),
@@ -3734,7 +3793,7 @@ const { rescueRail, railsForArena, __mod_engine_railgen_mjs } = (() => {
 //   { id:string, path:[{x,y},...], width:number, speed:number, exitSpeed:number, kind:"rescue"|"feed" }
 
 // ── finite-number + point guards (fail-open) ──
-const _n = (v, d) => { const x = +v; return Number.isFinite(x) ? x : d; };
+const _n = numOr;
 const _pos = (v, d) => { const x = +v; return (Number.isFinite(x) && x > 0) ? x : d; };   // width/speed/exitSpeed must be finite > 0
 const _finite = (v) => Number.isFinite(+v);
 const _pt = (p, dx, dy) => ({ x: _n(p && p.x, dx), y: _n(p && p.y, dy) });
@@ -4885,6 +4944,9 @@ const { STRATEGIES, readSignals, applyOverlay, makeGovernor, CHARACTERS, CHARACT
 // alphaStrike is still Easy, timing it better), it never adds skill the tier lacks. CHARACTERS are the hidden personalities:
 // bounded weight-vectors over the ONE scoring policy (the wavedirector persona law — never per-persona code). Deterministic: the
 // governor adds NO rng (pure fn of sim-state + last strategy). Off unless a bot opts in (opts.governor / opts.character).
+
+
+const clamp = clamp3;
 const STRATEGIES = ["baseline", "hoard", "alphaStrike", "defend", "dump"];
 
 // read the live match from `seat`'s view → normalized signals. Pure; fail-open to neutral.
@@ -4928,7 +4990,6 @@ const OVERLAYS = {
 };
 
 // clamp an applied overlay so a strategy can only REDISTRIBUTE within the tier (wavedirector's clampW law)
-const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
 
 // fold a strategy overlay onto a resolved profile → the EFFECTIVE profile the bot reads this tick. Never mutates `profile`.
 function applyOverlay(profile, ov) {
@@ -5045,8 +5106,7 @@ const { matchStress, makeMatchPacer, __mod_engine_matchpacer_mjs } = (() => {
 // PURE + DETERMINISTIC: no DOM, no imports, NO Math.random (zero randomness — it's a filter over the match state). Fail-open: a junk
 // sim / seat / opts → finite pressure, never throws. Off-by-default: a match with no pacer behaves exactly as today (bots.mjs gates it
 // behind an opt-in `pace`). `node engine/matchpacer.mjs`.
-
-const _n = (v, d) => { const x = +v; return Number.isFinite(x) ? x : d; };
+const _n = numOr;
 const _c01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
 
 // ── matchStress(sim, seat) → 0..1: how badly `seat` is LOSING right now. 0 = it is the leader (fewest marbles → closest to the
@@ -5669,6 +5729,7 @@ const { defaultRig, resolveRig, __mod_engine_lighting_mjs } = (() => {
 // R that the renderer multiplies (it owns R at draw time, so a saved rig stays R-independent).
 
 // The full rig for a given radius R and neon flag. Values copied verbatim from render.mjs (neon branch first, else = non-neon).
+const numOr = finiteOr; const clampNum = clampN;
 function defaultRig({ R, neon }) {
   return {
     bg: neon ? 0x000000 : 0x0a0e18,                         // scene background + fog color
@@ -5687,14 +5748,8 @@ function defaultRig({ R, neon }) {
 
 // Clamp a single numeric OVERRIDE field: a NaN / non-number falls back to the default; otherwise clamp to [lo,hi] (and round
 // when `int`). Defaults are always valid, so clamping is applied ONLY to override values — never to defaultRig's own numbers.
-function clampNum(v, def, lo, hi, int) {
-  if (typeof v !== "number" || !Number.isFinite(v)) return def;   // junk → fall open to the default
-  let x = v < lo ? lo : (v > hi ? hi : v);
-  return int ? Math.round(x) : x;
-}
 
 // A hex-int / passthrough override field: accept a finite number (a color or raw int), else keep the default.
-function numOr(v, def) { return (typeof v === "number" && Number.isFinite(v)) ? v : def; }
 
 // Merge an override color+intensity light block (ambient/key/rim) over its default, clamping intensity ≥ 0 and ≤ ~5.
 function mergeLight(o, def, hasPos) {
@@ -5777,6 +5832,7 @@ const { DEFAULT_EMITTER, resolveEmitters, makeEmitterSim, __mod_engine_emitters_
 // half-angle `spread` about +Y; the whole cone is LEANED by `tilt` from vertical toward azimuth `aim` (rad) in the X/Z plane;
 // `gravity` accelerates it -Y. Position is analytic in the particle's age (p = v0·t + ½·(-g)·t²·ŷ) so it's exactly reproducible.
 
+const clampNum = clampN;
 const TAU = Math.PI * 2;
 
 // deterministic PRNG — mulberry32 (same family used across the game's seeded systems; copied from engine/procgen.mjs).
@@ -5787,13 +5843,8 @@ const DEFAULT_EMITTER = { kind: "fountain", x: 0, y: 0, rate: 40, speed: 6, spre
 const KINDS = ["fountain", "spark", "smoke", "jet"];
 
 // Clamp a single numeric OVERRIDE field: NaN / non-number falls back to the default; else clamp to [lo,hi]. Defaults are valid.
-function clampNum(v, def, lo, hi) {
-  if (typeof v !== "number" || !Number.isFinite(v)) return def;
-  return v < lo ? lo : (v > hi ? hi : v);
-}
 
 // A finite passthrough (no range) field: accept any finite number, else the default. (aim: angle, wraps naturally downstream.)
-function finiteOr(v, def) { return (typeof v === "number" && Number.isFinite(v)) ? v : def; }
 
 // Deep-merge ONE raw emitter entry over DEFAULT_EMITTER, clamp every field to a sane range, fail OPEN to the default on junk,
 // and return a NEW plain object (never mutates the input). A non-object entry → a pure default (with its index id).
@@ -6073,12 +6124,9 @@ const { resolveSeams, applySeam, __mod_engine_wallseams_mjs } = (() => {
 
 // Clamp a single numeric OVERRIDE field: a NaN / non-number falls back to `def`; otherwise clamp to [lo,hi]. Defaults (0) are
 // always valid, so clamping is applied ONLY to override values.
-function clampNum(v, def, lo, hi) {
-  if (typeof v !== "number" || !Number.isFinite(v)) return def;   // junk → fall open to the default
-  return v < lo ? lo : (v > hi ? hi : v);
-}
 
 // Merge one per-edge override entry over the zero default, clamping each field; junk entry → all zeros.
+const clampNum = clampN;
 function mergeEdge(o) {
   const src = (o && typeof o === "object") ? o : {};
   return {
@@ -6156,19 +6204,14 @@ const { DEFAULT_INDICATOR, resolveIndicators, __mod_engine_indicators_mjs } = ((
 // Frame: x,y = sim-plane position (render maps sim x→local X, sim y→local Z). aim = azimuth in radians. color/size are visual.
 
 // The baseline indicator: every field the renderer reads, at a sane stock-readout default.
+const clampNum = clampN;
 const DEFAULT_INDICATOR = { kind: "stock", x: 0, y: 0, seat: 0, max: 7, aim: 0, len: 3, color: 0x4fc3f7, size: 0.25, speed: 1 };
 
 const KINDS = ["stock", "chase"];
 
 // Clamp a single numeric OVERRIDE field: NaN / non-number falls back to the default; else clamp to [lo,hi] (round when `int`).
-function clampNum(v, def, lo, hi, int) {
-  if (typeof v !== "number" || !Number.isFinite(v)) return def;
-  let x = v < lo ? lo : (v > hi ? hi : v);
-  return int ? Math.round(x) : x;
-}
 
 // A finite passthrough (no range) field: accept any finite number, else the default. (aim: angle, wraps naturally downstream.)
-function finiteOr(v, def) { return (typeof v === "number" && Number.isFinite(v)) ? v : def; }
 
 // Deep-merge ONE raw indicator entry over DEFAULT_INDICATOR, clamp every field to a sane range, fail OPEN to the default on junk,
 // and return a NEW plain object (never mutates the input). A non-object entry → a pure default (with its index id).
@@ -7003,10 +7046,8 @@ const { buildScutoidTissue, carveCell, __mod_engine_scutoidskin_mjs } = (() => {
 
 // ── finite guards (fail-open) ──
 
-const _fin = (v) => typeof v === "number" && Number.isFinite(v);
-const _n = (v, d) => { const x = +v; return Number.isFinite(x) ? x : d; };            // coerce; non-finite -> default
+const _fin = isFiniteNum; const _n = numOr; const _clamp = clamp3;
 const _pos = (v, d) => { const x = +v; return (Number.isFinite(x) && x > 0) ? x : d; }; // finite > 0 or default
-const _clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
 
 // ── deterministic PRNG (ported verbatim — no Math.random) ──
 
@@ -7389,10 +7430,7 @@ const { makeSkinDamage, __mod_engine_skindamage_mjs } = (() => {
 //   }
 //   tissue: { positions:number[], cells:[{ u, v, layer, vStart, vCount }] }  (a buildScutoidTissue result)
 
-const _fin = (v) => typeof v === "number" && Number.isFinite(v);
-const _n = (v, d) => { const x = +v; return Number.isFinite(x) ? x : d; };
-const _clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
-
+const _n = numOr; const _clamp = clamp3;
 const NOOP = {
   positions: new Float32Array(0),
   damageAt: () => 0, destroyAt: () => 0, explode: () => {}, step: () => ({ exploding: false, dirty: false }), reset: () => {},
@@ -7540,11 +7578,7 @@ const { buildSkinBacking, __mod_engine_skinbacking_mjs } = (() => {
 
 // ── finite guards (fail-open) ──
 
-const _fin = (v) => typeof v === "number" && Number.isFinite(v);
-const _n = (v, d) => { const x = +v; return Number.isFinite(x) ? x : d; };            // coerce; non-finite -> default
-const _clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
-
-// ── deterministic PRNG (ported verbatim — no Math.random) ──
+const _fin = isFiniteNum; const _n = numOr; const _clamp = clamp3;
 
 // ── buildSkinBacking(surface, opts?) -> { positions, colors } (DATA only) ──
 function buildSkinBacking(surface, opts = {}) {
@@ -7668,10 +7702,8 @@ const { buildFruitInterior, __mod_engine_fruitinterior_mjs } = (() => {
 
 // ── finite guards (fail-open) ──
 
-const _fin = (v) => typeof v === "number" && Number.isFinite(v);
-const _n = (v, d) => { const x = +v; return Number.isFinite(x) ? x : d; };            // coerce; non-finite -> default
+const _fin = isFiniteNum; const _n = numOr; const _clamp = clamp3;
 const _pos = (v, d) => { const x = +v; return (Number.isFinite(x) && x > 0) ? x : d; }; // finite > 0 or default
-const _clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
 const _hex = (v, d) => { const h = (typeof v === "number" && Number.isFinite(v)) ? (v >>> 0) : (d >>> 0); return [(h >> 16) & 255, (h >> 8) & 255, h & 255]; };
 const _okVec = (a) => Array.isArray(a) && a.length >= 3 && _fin(a[0]) && _fin(a[1]) && _fin(a[2]);
 
@@ -7991,9 +8023,7 @@ const { copperRamp, wearField, matchWear, bakeWearTexture, __mod_engine_copperwe
 // `matchWear(age)` gives the whole-surface baseline wear from match progress (a fresh table is less worn; over a match the play band
 // polishes up) — so a wall can age its wear over time off one scalar. PURE: no DOM, no THREE, no Date, no Math.random (mulberry32).
 // Deterministic (same opts ⇒ byte-identical bytes). CSP-safe. Fail-open: junk ⇒ a safe value, never a throw.
-
-const _n = (v, d) => { const x = +v; return Number.isFinite(x) ? x : d; };
-const _clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
+const _n = numOr; const _clamp = clamp3; const fin = isFiniteNum;
 const _01 = (v, d) => _clamp(_n(v, d), 0, 1);
 
 // a cheap value-noise in (u,v) — a seeded per-cell hash bilinearly blended, for the mottled wear variation (not perlin, but enough).
@@ -8076,9 +8106,7 @@ const { makeWallDents, __mod_engine_walldents_mjs } = (() => {
 //
 // PURE: no DOM, no THREE, no Date, no Math.random, no imports. Deterministic for a given sequence of add() calls. Fail-open: junk /
 // non-finite inputs are ignored (never a throw, never a NaN in the buffer). CSP-safe.
-
-const _fin = (v) => typeof v === "number" && Number.isFinite(v);
-const _clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
+const _fin = isFiniteNum; const _clamp = clamp3;
 const _int = (v, d) => { const x = Math.round(+v); return Number.isFinite(x) ? x : d; };
 
 // makeWallDents(nu, nv, opts?) -> { nu, nv, depths:Float32Array, add(u,v,amount)->bool, peak(), dirty, clearDirty(), reset() }

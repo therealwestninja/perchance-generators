@@ -13,7 +13,8 @@
 // Frame: sim PLANE {x,y}. No z. PURE: no DOM, no THREE, no Date, no Math.random, no imports (inline helpers). Deterministic.
 // Fail-open: coincident / collinear / 2-point / huge / tiny / junk → never throws, never NaN, always ≥2 finite points out.
 
-const _fin = (v) => typeof v === "number" && isFinite(v);                                 // finite number guard
+import { isFiniteNum as _fin } from "./num.mjs";
+
 const _pt = (p) => (p && _fin(p.x) && _fin(p.y) ? { x: p.x, y: p.y } : null);             // coerce one point, else null
 const _finite = (arr) => { const o = []; if (Array.isArray(arr)) for (let i = 0; i < arr.length; i++) { const q = _pt(arr[i]); if (q) o.push(q); } return o; };
 const _dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);

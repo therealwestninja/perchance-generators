@@ -27,10 +27,8 @@
 
 // ── finite guards (fail-open) ──
 import { mulberry32 } from "./rng.mjs";
+import { isFiniteNum as _fin, numOr as _n, clamp3 as _clamp } from "./num.mjs";
 
-const _fin = (v) => typeof v === "number" && Number.isFinite(v);
-const _n = (v, d) => { const x = +v; return Number.isFinite(x) ? x : d; };            // coerce; non-finite -> default
-const _clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
 
 // ── deterministic PRNG (ported verbatim — no Math.random) ──
 

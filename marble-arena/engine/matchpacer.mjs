@@ -10,7 +10,8 @@
 // sim / seat / opts → finite pressure, never throws. Off-by-default: a match with no pacer behaves exactly as today (bots.mjs gates it
 // behind an opt-in `pace`). `node engine/matchpacer.mjs`.
 
-const _n = (v, d) => { const x = +v; return Number.isFinite(x) ? x : d; };
+import { numOr as _n } from "./num.mjs";
+
 const _c01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
 
 // ── matchStress(sim, seat) → 0..1: how badly `seat` is LOSING right now. 0 = it is the leader (fewest marbles → closest to the

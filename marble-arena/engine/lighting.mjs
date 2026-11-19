@@ -8,6 +8,8 @@
 // R that the renderer multiplies (it owns R at draw time, so a saved rig stays R-independent).
 
 // The full rig for a given radius R and neon flag. Values copied verbatim from render.mjs (neon branch first, else = non-neon).
+import { finiteOr as numOr, clampN as clampNum } from "./num.mjs";
+
 export function defaultRig({ R, neon }) {
   return {
     bg: neon ? 0x000000 : 0x0a0e18,                         // scene background + fog color
@@ -26,14 +28,8 @@ export function defaultRig({ R, neon }) {
 
 // Clamp a single numeric OVERRIDE field: a NaN / non-number falls back to the default; otherwise clamp to [lo,hi] (and round
 // when `int`). Defaults are always valid, so clamping is applied ONLY to override values — never to defaultRig's own numbers.
-function clampNum(v, def, lo, hi, int) {
-  if (typeof v !== "number" || !Number.isFinite(v)) return def;   // junk → fall open to the default
-  let x = v < lo ? lo : (v > hi ? hi : v);
-  return int ? Math.round(x) : x;
-}
 
 // A hex-int / passthrough override field: accept a finite number (a color or raw int), else keep the default.
-function numOr(v, def) { return (typeof v === "number" && Number.isFinite(v)) ? v : def; }
 
 // Merge an override color+intensity light block (ambient/key/rim) over its default, clamping intensity ≥ 0 and ≤ ~5.
 function mergeLight(o, def, hasPos) {

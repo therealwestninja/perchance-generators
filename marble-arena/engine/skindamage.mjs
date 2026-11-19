@@ -21,10 +21,8 @@
 //   tissue: { positions:number[], cells:[{ u, v, layer, vStart, vCount }] }  (a buildScutoidTissue result)
 
 import { mulberry32 } from "./rng.mjs";
+import { numOr as _n, clamp3 as _clamp } from "./num.mjs";
 
-const _fin = (v) => typeof v === "number" && Number.isFinite(v);
-const _n = (v, d) => { const x = +v; return Number.isFinite(x) ? x : d; };
-const _clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
 
 const NOOP = {
   positions: new Float32Array(0),

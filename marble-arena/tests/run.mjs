@@ -11,6 +11,7 @@ const ROOT = path.join(DIR, "..");
 const SUITES = [
   "engine/config.mjs",
   "engine/rng.mjs",
+  "engine/num.mjs",
   "engine/geometry.mjs",
   "engine/sim.mjs",
   "engine/difficulty.mjs",

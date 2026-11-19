@@ -7,7 +7,8 @@
 //
 // Frame: everything is the sim PLANE {x,y}. No z. PURE: no DOM, no THREE, no Date, no Math.random, no imports. Deterministic. Fail-open (junk → safe no-op rail, never throws, never NaN).
 
-const _fin = (v) => typeof v === "number" && isFinite(v);                                   // finite number guard
+import { isFiniteNum as _fin } from "./num.mjs";
+
 const _pt = (p) => (p && _fin(p.x) && _fin(p.y) ? { x: p.x, y: p.y } : null);               // coerce one point, else null
 
 // Build a rail from a FROZEN spec { id, path:[{x,y}...], width, speed, exitSpeed?, kind? }. A degenerate spec → a safe no-op rail (length 0,

@@ -10,6 +10,7 @@
 
 import { resolveDifficulty } from "./difficulty.mjs";
 import { makeSchmitt } from "./schmitt.mjs";
+import { clamp3 as clamp } from "./num.mjs";
 
 export const STRATEGIES = ["baseline", "hoard", "alphaStrike", "defend", "dump"];
 
@@ -54,7 +55,6 @@ const OVERLAYS = {
 };
 
 // clamp an applied overlay so a strategy can only REDISTRIBUTE within the tier (wavedirector's clampW law)
-const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
 
 // fold a strategy overlay onto a resolved profile → the EFFECTIVE profile the bot reads this tick. Never mutates `profile`.
 export function applyOverlay(profile, ov) {

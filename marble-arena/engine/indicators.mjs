@@ -11,19 +11,15 @@
 // Frame: x,y = sim-plane position (render maps sim x→local X, sim y→local Z). aim = azimuth in radians. color/size are visual.
 
 // The baseline indicator: every field the renderer reads, at a sane stock-readout default.
+import { finiteOr, clampN as clampNum } from "./num.mjs";
+
 export const DEFAULT_INDICATOR = { kind: "stock", x: 0, y: 0, seat: 0, max: 7, aim: 0, len: 3, color: 0x4fc3f7, size: 0.25, speed: 1 };
 
 const KINDS = ["stock", "chase"];
 
 // Clamp a single numeric OVERRIDE field: NaN / non-number falls back to the default; else clamp to [lo,hi] (round when `int`).
-function clampNum(v, def, lo, hi, int) {
-  if (typeof v !== "number" || !Number.isFinite(v)) return def;
-  let x = v < lo ? lo : (v > hi ? hi : v);
-  return int ? Math.round(x) : x;
-}
 
 // A finite passthrough (no range) field: accept any finite number, else the default. (aim: angle, wraps naturally downstream.)
-function finiteOr(v, def) { return (typeof v === "number" && Number.isFinite(v)) ? v : def; }
 
 // Deep-merge ONE raw indicator entry over DEFAULT_INDICATOR, clamp every field to a sane range, fail OPEN to the default on junk,
 // and return a NEW plain object (never mutates the input). A non-object entry → a pure default (with its index id).

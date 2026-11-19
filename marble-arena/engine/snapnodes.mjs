@@ -29,7 +29,8 @@
 // byte-identical output). CSP-safe. Fail-open everywhere: junk/NaN/empty ⇒ a safe value, NEVER a throw into the caller.
 
 // ── finite-number + point guards (fail-open) ──
-const _n = (v, d) => { const x = +v; return Number.isFinite(x) ? x : d; };
+import { numOr as _n } from "./num.mjs";
+
 const _pt = (p, dx, dy) => ({ x: _n(p && p.x, dx), y: _n(p && p.y, dy) });
 const _EPS = 1e-6;
 

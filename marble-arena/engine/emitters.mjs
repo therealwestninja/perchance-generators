@@ -13,6 +13,7 @@
 // `gravity` accelerates it -Y. Position is analytic in the particle's age (p = v0·t + ½·(-g)·t²·ŷ) so it's exactly reproducible.
 
 import { mulberry32 } from "./rng.mjs";
+import { finiteOr, clampN as clampNum } from "./num.mjs";
 
 const TAU = Math.PI * 2;
 
@@ -24,13 +25,8 @@ export const DEFAULT_EMITTER = { kind: "fountain", x: 0, y: 0, rate: 40, speed: 
 const KINDS = ["fountain", "spark", "smoke", "jet"];
 
 // Clamp a single numeric OVERRIDE field: NaN / non-number falls back to the default; else clamp to [lo,hi]. Defaults are valid.
-function clampNum(v, def, lo, hi) {
-  if (typeof v !== "number" || !Number.isFinite(v)) return def;
-  return v < lo ? lo : (v > hi ? hi : v);
-}
 
 // A finite passthrough (no range) field: accept any finite number, else the default. (aim: angle, wraps naturally downstream.)
-function finiteOr(v, def) { return (typeof v === "number" && Number.isFinite(v)) ? v : def; }
 
 // Deep-merge ONE raw emitter entry over DEFAULT_EMITTER, clamp every field to a sane range, fail OPEN to the default on junk,
 // and return a NEW plain object (never mutates the input). A non-object entry → a pure default (with its index id).

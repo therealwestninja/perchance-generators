@@ -17,12 +17,10 @@
 
 // Clamp a single numeric OVERRIDE field: a NaN / non-number falls back to `def`; otherwise clamp to [lo,hi]. Defaults (0) are
 // always valid, so clamping is applied ONLY to override values.
-function clampNum(v, def, lo, hi) {
-  if (typeof v !== "number" || !Number.isFinite(v)) return def;   // junk → fall open to the default
-  return v < lo ? lo : (v > hi ? hi : v);
-}
 
 // Merge one per-edge override entry over the zero default, clamping each field; junk entry → all zeros.
+import { clampN as clampNum } from "./num.mjs";
+
 function mergeEdge(o) {
   const src = (o && typeof o === "object") ? o : {};
   return {

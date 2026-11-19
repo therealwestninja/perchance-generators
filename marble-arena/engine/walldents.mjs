@@ -10,8 +10,8 @@
 // PURE: no DOM, no THREE, no Date, no Math.random, no imports. Deterministic for a given sequence of add() calls. Fail-open: junk /
 // non-finite inputs are ignored (never a throw, never a NaN in the buffer). CSP-safe.
 
-const _fin = (v) => typeof v === "number" && Number.isFinite(v);
-const _clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
+import { isFiniteNum as _fin, clamp3 as _clamp } from "./num.mjs";
+
 const _int = (v, d) => { const x = Math.round(+v); return Number.isFinite(x) ? x : d; };
 
 // makeWallDents(nu, nv, opts?) -> { nu, nv, depths:Float32Array, add(u,v,amount)->bool, peak(), dirty, clearDirty(), reset() }

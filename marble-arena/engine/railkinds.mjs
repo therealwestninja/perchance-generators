@@ -17,7 +17,8 @@
 //   funnel extra: meterMs:number ; split entry extra: exits:[ids], pick:string ; exit rail: kind:"feed"
 
 // ── finite-number + point guards (fail-open) ──
-const _n = (v, d) => { const x = +v; return Number.isFinite(x) ? x : d; };
+import { numOr as _n } from "./num.mjs";
+
 const _pos = (v, d) => { const x = +v; return (Number.isFinite(x) && x > 0) ? x : d; };   // width/speed/exitSpeed must be finite > 0
 const _pt = (p, dx, dy) => ({ x: _n(p && p.x, dx), y: _n(p && p.y, dy) });
 

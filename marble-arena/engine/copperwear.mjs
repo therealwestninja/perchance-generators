@@ -11,8 +11,8 @@
 // polishes up) — so a wall can age its wear over time off one scalar. PURE: no DOM, no THREE, no Date, no Math.random (mulberry32).
 // Deterministic (same opts ⇒ byte-identical bytes). CSP-safe. Fail-open: junk ⇒ a safe value, never a throw.
 
-const _n = (v, d) => { const x = +v; return Number.isFinite(x) ? x : d; };
-const _clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
+import { numOr as _n, clamp3 as _clamp, isFiniteNum as fin } from "./num.mjs";
+
 const _01 = (v, d) => _clamp(_n(v, d), 0, 1);
 
 // a cheap value-noise in (u,v) — a seeded per-cell hash bilinearly blended, for the mottled wear variation (not perlin, but enough).
@@ -82,7 +82,6 @@ export function bakeWearTexture(width, height, opts = {}) {
 // ── guarded self-test — `node engine/copperwear.mjs` ──
 if (typeof process !== "undefined" && process.argv?.[1]?.replace(/\\/g, "/").endsWith("engine/copperwear.mjs")) {
   let fails = 0; const ok = (c, m) => { if (!c) { fails++; console.log("  FAIL: " + m); } };
-  const fin = (v) => typeof v === "number" && Number.isFinite(v);
 
   // RAMP: endpoints are patina (green-dominant) vs polished copper (red-dominant); monotone warming; in [0,255].
   const p0 = copperRamp(0), p1 = copperRamp(1);

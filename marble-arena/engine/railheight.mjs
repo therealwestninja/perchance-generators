@@ -10,12 +10,12 @@
 // Units: `d` is ARC LENGTH (0 = entry, length = exit), same as rails.mjs / railfx.mjs. 1D only — no x/y. PURE: no DOM, no THREE,
 // no Date, no Math.random, no imports. Deterministic. Fail-open: junk spec / non-finite length / malformed points → FLAT (at→0), never throws, never NaN.
 
-const _fin = (v) => typeof v === "number" && isFinite(v);                                   // finite number guard
-const _clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
 
 // ── makeRailHeight(spec, length) → the height accessor for one rail. ──
 // spec = the height descriptor (may be null/undefined/junk). length = the rail's arc length.
 // Supported spec.kind: "climb" (linear ramp from→to), "hill" (raised-cosine bump), "dip" (inverted hill), "profile" (Catmull-Rom over control points).
+import { isFiniteNum as _fin, clamp3 as _clamp } from "./num.mjs";
+
 export function makeRailHeight(spec, length) {
   const L = _fin(length) && length > 0 ? length : 0;
 
