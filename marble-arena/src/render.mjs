@@ -12,6 +12,7 @@ import { resolveEmitters, makeEmitterSim } from "../engine/emitters.mjs";   // d
 import { resolveSurfaces, hasOverride } from "../engine/surfaces.mjs";       // per-surface material/bump OVERRIDE (cfg.surfaces; absent = no override = byte-identical)
 import { resolveSeams, applySeam } from "../engine/wallseams.mjs";           // wall-seam NUDGE (cfg.wallSeams; absent = identity = byte-identical)
 import { material as skinPreset } from "../engine/skinmaterial.mjs";         // PBR presets (foil/copper/steel/gold/plastic/flesh) for the surface override
+import { resolveIndicators } from "../engine/indicators.mjs";                // on-table indicators (cfg.indicators: stock readout + chase strip; absent = none = byte-identical)
 import { SEAT_COLORS } from "../engine/config.mjs";
 import { makeJuice3d } from "../vendor/juice3d.mjs";
 import { makeBallField } from "./ballbillboard.mjs";
@@ -349,6 +350,43 @@ export function makeRenderer(THREE, opts) {
         cAt[k * 3] = cr * a; cAt[k * 3 + 1] = cg * a; cAt[k * 3 + 2] = cb * a;
       }
       d.geo.attributes.position.needsUpdate = true; d.geo.attributes.color.needsUpdate = true; d.geo.setDrawRange(0, n);
+    }
+  }
+
+  // ── ON-TABLE INDICATORS (cfg.indicators, RENDER-ONLY): a per-seat STOCK readout (a row of `max` cubes lit by the live
+  //    snapshot.counts[seat]) + a decorative CHASE light strip (additive dots running along `aim`). Absent → nothing = byte-identical.
+  const indicatorDraws = [];
+  for (const ind of resolveIndicators(cfg)) {
+    try {
+      const col = new THREE.Color(ind.color), wx = ind.x, wz = ind.y, wy = hAt(Math.hypot(ind.x, ind.y)) + 0.4;
+      if (ind.kind === "stock") {
+        const grp = new THREE.Group(); grp.position.set(wx, wy, wz); root.add(grp);
+        const cubes = [], gap = ind.size * 1.5;
+        const matOn = new THREE.MeshStandardMaterial({ color: col, metalness: 0.3, roughness: 0.4, emissive: col.clone().multiplyScalar(0.6) });
+        const matOff = new THREE.MeshStandardMaterial({ color: 0x222833, metalness: 0.1, roughness: 0.8 });
+        for (let k = 0; k < ind.max; k++) { const c = new THREE.Mesh(new THREE.BoxGeometry(ind.size, ind.size, ind.size), matOff); c.position.x = (k - (ind.max - 1) / 2) * gap; grp.add(c); cubes.push(c); }
+        indicatorDraws.push({ kind: "stock", seat: ind.seat, cubes, matOn, matOff });
+      } else {   // chase strip: a line of additive dots animating along aim (a bright head fading back)
+        const n = Math.max(3, Math.round(ind.len / Math.max(0.2, ind.size)));
+        const geo = new THREE.BufferGeometry(); geo.setAttribute("position", new THREE.BufferAttribute(new Float32Array(n * 3), 3)); geo.setAttribute("color", new THREE.BufferAttribute(new Float32Array(n * 3), 3));
+        const pts = new THREE.Points(geo, new THREE.PointsMaterial({ size: ind.size * 2, sizeAttenuation: true, vertexColors: true, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false })); pts.frustumCulled = false; root.add(pts);
+        indicatorDraws.push({ kind: "chase", geo, n, len: ind.len, speed: ind.speed, col, wx, wy, wz, dx: Math.cos(ind.aim), dz: Math.sin(ind.aim), phase: 0 });
+      }
+    } catch (_e) {}
+  }
+  function updateIndicators(snap, dtMs) {
+    if (!indicatorDraws.length) return;
+    const counts = (snap && snap.counts) || [];
+    for (const d of indicatorDraws) {
+      if (d.kind === "stock") { const c = counts[d.seat] || 0; for (let k = 0; k < d.cubes.length; k++) d.cubes[k].material = (k < c) ? d.matOn : d.matOff; }
+      else {
+        d.phase = (d.phase + dtMs * 0.001 * d.speed) % 1;
+        const pos = d.geo.attributes.position.array, cAt = d.geo.attributes.color.array, half = d.len / 2;
+        for (let k = 0; k < d.n; k++) { const t = k / d.n, f = (((t - d.phase) % 1) + 1) % 1, b = (1 - f) * (1 - f), off = t * d.len - half;
+          pos[k * 3] = d.wx + d.dx * off; pos[k * 3 + 1] = d.wy; pos[k * 3 + 2] = d.wz + d.dz * off;
+          cAt[k * 3] = d.col.r * b; cAt[k * 3 + 1] = d.col.g * b; cAt[k * 3 + 2] = d.col.b * b; }
+        d.geo.attributes.position.needsUpdate = true; d.geo.attributes.color.needsUpdate = true;
+      }
     }
   }
 
@@ -807,6 +845,7 @@ export function makeRenderer(THREE, opts) {
     for (const sm of spinnerMeshes) sm.mesh.rotation.x += dtMs * 0.004;
     updateRunners(dtMs);   // chase the running-lights along the wall trim
     updateEmitters(dtMs);  // advance the decorative particle emitters (no-op when cfg.emitters absent)
+    updateIndicators(snap, dtMs);  // stock readouts (from snap.counts) + chase strips (no-op when cfg.indicators absent)
     // hit-flash: decay + apply the one-scalar glow/pop to the individual furniture (spinner blades, saucer/magnet rings)
     flash.tick(dtMs);
     for (const fm of flashMeshes) { flash.applyEmissive(fm.mesh, fm.key, fm.baseHex, fm.baseMul); const s = flash.scaleOf(fm.key); fm.mesh.scale.setScalar(s); }

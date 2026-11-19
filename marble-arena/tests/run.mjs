@@ -32,6 +32,7 @@ const SUITES = [
   "engine/emitters.mjs",
   "engine/surfaces.mjs",
   "engine/wallseams.mjs",
+  "engine/indicators.mjs",
   "engine/ribbon.mjs",
   "engine/botgovernor.mjs",
   "engine/matchpacer.mjs",
@@ -68,6 +69,7 @@ const SUITES = [
   "tools/emittermodel.mjs",
   "tools/surfacemodel.mjs",
   "tools/seammodel.mjs",
+  "tools/indicatormodel.mjs",
   "tests/health.mjs",
 ];
 
