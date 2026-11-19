@@ -86,11 +86,11 @@ export function validate(indicators, arena) {
 //    array. Mirrors emittermodel's exportEmitters text idiom (unquoted keys, color re-emitted as 0x hex). Fail-open: null → "[]". ──
 export function exportIndicators(indicators) {
   const dp = 3;
-  const r = (n) => (typeof n === "number" ? +n.toFixed(dp) : n);
-  const clean = (Array.isArray(indicators) ? indicators : []).map((ind) => ({
-    id: ind.id, kind: ind.kind, x: r(ind.x), y: r(ind.y),
+  const r = (n) => (Number.isFinite(n) ? +n.toFixed(dp) : 0);        // finite-guard: NaN/Infinity/junk → 0 (never leak into .array)
+  const clean = (Array.isArray(indicators) ? indicators : []).filter((ind) => ind && typeof ind === "object").map((ind) => ({
+    id: typeof ind.id === "string" ? ind.id : "", kind: ind.kind === "chase" ? "chase" : "stock", x: r(ind.x), y: r(ind.y),
     seat: r(ind.seat), max: r(ind.max), aim: r(ind.aim), len: r(ind.len),
-    color: ind.color, size: r(ind.size), speed: r(ind.speed),       // color stays an int (not rounded)
+    color: Number.isFinite(ind.color) ? ind.color : 0, size: r(ind.size), speed: r(ind.speed),   // color stays an int (not rounded)
   }));
   // JSON can't carry a hex int literally, so stringify then rewrite color:<dec> back to color: 0x<hex> and unquote keys.
   const line = (ind) => "  " + JSON.stringify(ind)
@@ -145,6 +145,14 @@ if (typeof process !== "undefined" && process.argv?.[1]?.replace(/\\/g, "/").end
   ok(fi.x === 0 && fi.y === 0, "makeIndicator finite-guards a NaN/Infinity coord → (0,0)");
   const av = aimVector({ aim: NaN });
   ok(Number.isFinite(av.x) && Number.isFinite(av.z), "aimVector(NaN aim) stays finite (fail-open to {x:1,z:0})");
+
+  // REGRESSION (factory-debug): exportIndicators must fail-open on a null/undefined ARRAY ELEMENT (not just the whole array) and
+  // must never leak NaN/Infinity into .array (a non-finite field → 0), so .array and the JSON .text never disagree.
+  let exThrew = false; let exArr = null;
+  try { exArr = exportIndicators([null, undefined, { kind: "chase", seat: Infinity, aim: NaN, len: NaN, size: Infinity, x: NaN, color: NaN }]).array; } catch (_e) { exThrew = true; }
+  ok(!exThrew, "exportIndicators fails open on a null/undefined array element (no throw)");
+  ok(Array.isArray(exArr) && exArr.length === 1, "exportIndicators drops null/undefined elements (1 valid entry)");
+  ok(exArr && Object.values(exArr[0]).every((v) => typeof v !== "number" || Number.isFinite(v)), "exportIndicators emits NO NaN/Infinity into .array (non-finite → 0)");
 
   if (fails) { console.log("indicatormodel.mjs: " + fails + " FAILED"); process.exit(1); }
   console.log("indicatormodel.mjs self-test PASSED — indicator presets (2 kinds: stock/chase), INDICATOR_PARAMS inspector schema, makeIndicator factory (fail-open to stock), aimVector sim-plane unit aim gizmo, in-bounds validation (mirrors propmodel interiorDist), paste-ready export (color kept as hex int); fail-open.");
