@@ -17,6 +17,7 @@
 // exportConfig() emits only the leaves that moved off the base — the null control (all-default) is an empty {} partial.
 
 import { MATERIAL_NAMES } from "../engine/skinmaterial.mjs";
+import { getPath, setPath, blockLiteral } from "./editorcore.mjs";   // shared plumbing (dot-path accessors + JSON→JS-literal)
 
 // ── the valid material dropdown: 'default' (null / no override) first, then every skinmaterial preset. Single source of truth. ──
 export const MATERIAL_OPTIONS = ["default", ...MATERIAL_NAMES];
@@ -73,34 +74,9 @@ export function defaultState() {
   };
 }
 
-// ── dot-path read: walk the keys, bailing to undefined on any missing hop (fail-open — never throws on junk state/path). ──
-export function getPath(state, path) {
-  if (!state || typeof state !== "object" || typeof path !== "string" || !path) return undefined;
-  let cur = state;
-  for (const k of path.split(".")) {
-    if (cur == null || typeof cur !== "object") return undefined;
-    cur = cur[k];
-  }
-  return cur;
-}
-
-// ── dot-path write: return a state with only the objects ALONG the path shallow-cloned (structural sharing elsewhere), the leaf
-//    set to `value`. NEVER mutates the input. Fail-open: junk state/path → the input is returned unchanged (a safe no-op). ──
-export function setPath(state, path, value) {
-  if (!state || typeof state !== "object") return state;
-  if (typeof path !== "string" || !path) return state;
-  const keys = path.split(".");
-  const root = Array.isArray(state) ? state.slice() : Object.assign({}, state);   // clone the touched root
-  let cur = root;
-  for (let i = 0; i < keys.length - 1; i++) {
-    const k = keys[i], child = cur[k];
-    if (child == null || typeof child !== "object") return state;                 // path doesn't exist in the state → no-op
-    const clone = Array.isArray(child) ? child.slice() : Object.assign({}, child);   // clone each nested object we descend into
-    cur[k] = clone; cur = clone;
-  }
-  cur[keys[keys.length - 1]] = value;
-  return root;
-}
+// getPath / setPath (immutable clone-along-path dot accessors) now live in editorcore.mjs — imported above, re-exported so the
+// surface-authoring editor's import surface is unchanged.
+export { getPath, setPath };
 
 // ── export: the MINIMAL cfg partial — only the surfaces/knobs that moved off the base. Mapping rules:
 //    • cfg.surfaces includes a surface ONLY if its material !== 'default' OR bump > 0. material 'default' → null (no override);
@@ -137,7 +113,7 @@ export function exportConfig(state) {
   if (state.goalieSkin === true) partial.goalieSkin = true;
   if (state.wallDent === true) partial.wallDent = true;
 
-  const text = JSON.stringify(partial, null, 2).replace(/"([a-zA-Z_]\w*)":/g, "$1:");
+  const text = blockLiteral(partial);
   return { partial, text };
 }
 
