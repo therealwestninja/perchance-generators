@@ -13,6 +13,8 @@
 // It mirrors render.mjs buildSpots EXACTLY for the 3D gizmo positions (so the editor's spot handles sit where the game renders
 // them) and offers a minimal deep-diff export (only the leaves that moved off the base rig — the null control is an empty {}).
 
+import { getPath, setPath, blockLiteral } from "./editorcore.mjs";   // shared plumbing (dot-path accessors + JSON→JS-literal)
+
 // ── inspector schema (data-driven, so the inspector panel is just a render of this). Each GROUP is one collapsible section;
 //    each param is a dot-path into the rig + a slider range, OR a {kind:'color'} hex swatch. Ranges match render.mjs's usable
 //    envelope (intensities 0..2, cone angles in radians, bloom 0..3). `path` is the single source of truth for get/set. ──
@@ -49,34 +51,9 @@ export const LIGHT_CONTROLS = [
   ] },
 ];
 
-// ── dot-path read: walk the keys, bailing to undefined on any missing hop (fail-open — never throws on junk rig/path). ──
-export function getPath(rig, path) {
-  if (!rig || typeof rig !== "object" || typeof path !== "string" || !path) return undefined;
-  let cur = rig;
-  for (const k of path.split(".")) {
-    if (cur == null || typeof cur !== "object") return undefined;
-    cur = cur[k];
-  }
-  return cur;
-}
-
-// ── dot-path write: return a rig with only the objects ALONG the path shallow-cloned (structural sharing elsewhere), the leaf
-//    set to `value`. NEVER mutates the input. Fail-open: junk rig/path → the input is returned unchanged (a safe no-op). ──
-export function setPath(rig, path, value) {
-  if (!rig || typeof rig !== "object") return rig;
-  if (typeof path !== "string" || !path) return rig;
-  const keys = path.split(".");
-  const root = Array.isArray(rig) ? rig.slice() : Object.assign({}, rig);   // clone the touched root
-  let cur = root;
-  for (let i = 0; i < keys.length - 1; i++) {
-    const k = keys[i], child = cur[k];
-    if (child == null || typeof child !== "object") return rig;             // path doesn't exist in the rig → no-op (fail-open)
-    const clone = Array.isArray(child) ? child.slice() : Object.assign({}, child);   // clone each nested object we descend into
-    cur[k] = clone; cur = clone;
-  }
-  cur[keys[keys.length - 1]] = value;
-  return root;
-}
+// getPath / setPath (immutable clone-along-path dot accessors) now live in editorcore.mjs — imported above, re-exported so the
+// light-rig editor's import surface is unchanged.
+export { getPath, setPath };
 
 // ── 3D gizmo placement — mirrors render.mjs buildSpots EXACTLY so the editor's spot handles land where the game draws them:
 //    for i in 0..count-1: a = (i/count)*2π + angleOffset; (cx,cz) = (cos a, sin a)·R·ringFrac; topY = R·topYFrac;
@@ -125,7 +102,7 @@ function diff(cur, base) {
 export function exportLighting(rig, baseRig) {
   if (!rig || typeof rig !== "object") return { partial: {}, text: "{}" };
   const partial = diff(rig, baseRig && typeof baseRig === "object" ? baseRig : {}) || {};
-  const text = JSON.stringify(partial, null, 2).replace(/"([a-zA-Z_]\w*)":/g, "$1:");
+  const text = blockLiteral(partial);
   return { partial, text };
 }
 

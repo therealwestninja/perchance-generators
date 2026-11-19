@@ -18,6 +18,7 @@
 
 import { rescueRail } from "../engine/railgen.mjs";
 import { buildArena } from "../engine/geometry.mjs";   // (self-test only — in-bounds parity against a real arena)
+import { interiorDist, elementLiteral } from "./editorcore.mjs";   // shared plumbing (in-arena distance + JSON→JS-literal)
 
 // ── rail catalogue (data-driven, so the inspector panel is just a render of this). One kind today (rescue); `params[]` drives
 //    the inspector sliders, each a key into the authoring object + a range. Ranges match railgen's usable envelope. ──
@@ -89,13 +90,7 @@ export function setBowFromHandle(authoring, px, py) {
   return clone;
 }
 
-// interior distance of a point from the arena (min over edges of how far INSIDE the point is; negative = outside) — the SAME
-// test as propmodel's interiorDist (a point is inside iff on the interior side of every edge).
-function interiorDist(arena, x, y) {
-  let m = Infinity;
-  for (const e of arena.edges) { const d = -(e.outward.x * (x - e.mid.x) + e.outward.y * (y - e.mid.y)); if (d < m) m = d; }
-  return m;
-}
+// interiorDist (point-inside-arena distance) now lives in editorcore.mjs — imported above.
 
 // ── LIVE validation — one flag record per rail: { endpointsInBounds, ok }. Both endpoints (`from` and `to`) must be strictly
 //    inside the arena (interior side of every edge, with a small margin so a point ON the wall doesn't read as in). ok mirrors
@@ -118,7 +113,7 @@ export function validate(authorings, arena) {
 export function exportRails(authorings) {
   const list = Array.isArray(authorings) ? authorings : [];
   const specs = list.map((a) => toSpec(a));
-  const line = (s) => "  " + JSON.stringify(s).replace(/"([a-zA-Z_]\w*)":/g, "$1: ").replace(/,/g, ", ");
+  const line = (s) => "  " + elementLiteral(s);
   const text = specs.length ? "[\n" + specs.map(line).join(",\n") + "\n]" : "[]";
   return { specs, text };
 }

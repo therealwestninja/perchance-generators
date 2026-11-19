@@ -63,6 +63,7 @@ const SUITES = [
   "net/nettest.mjs",
   "net/netsecurity.mjs",
   "tools/bradley.mjs",
+  "tools/editorcore.mjs",
   "tools/propmodel.mjs",
   "tools/lightmodel.mjs",
   "tools/railmodel.mjs",

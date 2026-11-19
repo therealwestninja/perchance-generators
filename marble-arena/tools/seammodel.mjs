@@ -9,6 +9,8 @@
 // Caller (render.mjs) combines global + per-edge per edge i as grow = global.grow + edge.grow, shiftIn/lift per-edge. This core
 // holds the EDITOR STATE of the same shape and emits a MINIMAL partial (only the leaves that moved; the null control is {}).
 
+import { blockLiteral } from "./editorcore.mjs";   // shared JSON→JS-literal emitter (unquoted keys)
+
 // ── per-edge inspector schema (data-driven, so the per-edge inspector panel is just a render of this). Ranges mirror
 //    engine/wallseams.mjs's clamp envelope exactly, so the editor offers exactly what the resolver accepts. ──
 export const SEAM_PARAMS = [
@@ -85,7 +87,7 @@ export function exportSeams(state) {
     }
     if (any) partial.edges = outEdges;
   }
-  const text = JSON.stringify(partial, null, 2).replace(/"([a-zA-Z_]\w*)":/g, "$1:");
+  const text = blockLiteral(partial);
   return { partial, text };
 }
 

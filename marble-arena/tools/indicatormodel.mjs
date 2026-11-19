@@ -13,6 +13,7 @@
 // `speed`.
 
 import { buildArena } from "../engine/geometry.mjs";
+import { inBoundsValidate, elementLiteral, makeFactory } from "./editorcore.mjs";   // shared editor plumbing (NOTE: local finite-guarding round kept below)
 
 // ── indicator presets (data-driven, so the palette is just a render of this). Each is a PARTIAL spec of tuned params for one
 //    kind — makeIndicator merges it over sane defaults. `label` drives the palette button; `color` is a hex int (not rounded on
@@ -38,22 +39,9 @@ export const INDICATOR_PARAMS = [
 // ── sane defaults every indicator carries (the preset is merged OVER this, so an incomplete preset still yields a full spec). ──
 const INDICATOR_DEFAULTS = { seat: 0, max: 7, aim: 0, len: 4, color: 0xffffff, size: 0.3, speed: 1.5 };
 
-// monotonic id seed (deterministic: no Math.random — ids are stable within a run so re-exporting is byte-stable).
-let _seq = 0;
-
-// ── make a fresh indicator of `kind` at sim (x,y): the kind preset merged over the defaults, with a unique string id. Unknown
-//    kind falls OPEN to 'stock' (never null — the palette can't produce a bad kind, but a stale paste might). ──
-export function makeIndicator(kind, x, y) {
-  const k = INDICATOR_KINDS[kind] ? kind : "stock";                // fail-open: unknown/missing kind → stock
-  const preset = INDICATOR_KINDS[k];
-  const ind = Object.assign({}, INDICATOR_DEFAULTS, preset);       // defaults first, preset wins where it specifies
-  delete ind.label;                                                // label is palette-only metadata, not part of the spec
-  ind.id = "ind" + (++_seq);                                       // unique string id (deterministic monotonic seed)
-  ind.kind = k;
-  ind.x = Number.isFinite(x) ? x : 0;                              // finite-guard (not just typeof) so a NaN/Infinity coord can't leak into the spec/export
-  ind.y = Number.isFinite(y) ? y : 0;
-  return ind;
-}
+// ── make a fresh indicator of `kind` at sim (x,y): the kind preset merged over the defaults, with a unique string id (deterministic
+//    monotonic, no Math.random). Unknown kind falls OPEN to 'stock'. Built from the shared makeFactory. ──
+export const makeIndicator = makeFactory({ defaults: INDICATOR_DEFAULTS, presets: INDICATOR_KINDS, prefix: "ind", fallback: "stock" });
 
 // ── aim direction — a 2D sim-plane UNIT vector the chase strip points, for the aim gizmo: (cos(aim), sin(aim)). `z` here is the
 //    sim-y component (the editor renders the sim plane as X/Z in 3D). Fail-open to (1,0) on a null/junk indicator. ──
@@ -62,24 +50,11 @@ export function aimVector(ind) {
   return { x: Math.cos(aim), z: Math.sin(aim) };
 }
 
-// ── interior distance of a point from the arena (min over edges of how far INSIDE the point is; negative = outside). Copied
-//    EXACTLY from propmodel.mjs's interiorDist so the editor's bounds test is the same one the prop editor uses. ──
-function interiorDist(arena, x, y) {
-  let m = Infinity;
-  for (const e of arena.edges) { const d = -(e.outward.x * (x - e.mid.x) + e.outward.y * (y - e.mid.y)); if (d < m) m = d; }
-  return m;
-}
-
-// ── LIVE validation — one flag record per indicator: { inBounds, ok }. An indicator is a HUD readout anchored on the table, so
-//    the only gate is that its (x,y) sits STRICTLY inside the arena (interiorDist > 0); ok === inBounds. Fail-open: null → []. ──
+// ── LIVE validation — one flag record per indicator: { inBounds, ok }. An indicator is a HUD readout anchored on the table, so the
+//    only gate is that its (x,y) sits STRICTLY inside the arena (interiorDist > 0); ok === inBounds. The in-arena test is the shared
+//    inBoundsValidate (same primitive the prop editor's bounds test uses). Fail-open: null → []. ──
 export function validate(indicators, arena) {
-  const list = Array.isArray(indicators) ? indicators : [];
-  if (!arena || !Array.isArray(arena.edges)) return list.map(() => ({ inBounds: false, ok: false }));
-  return list.map((ind) => {
-    const x = ind && typeof ind.x === "number" ? ind.x : 0, y = ind && typeof ind.y === "number" ? ind.y : 0;
-    const inBounds = interiorDist(arena, x, y) > 0;                // strictly inside every wall
-    return { inBounds, ok: inBounds };
-  });
+  return inBoundsValidate(indicators, arena);
 }
 
 // ── export: a clean, paste-ready cfg.indicators array literal (coords/params rounded to 3dp, color kept as a hex INT) + the raw
@@ -92,10 +67,8 @@ export function exportIndicators(indicators) {
     seat: r(ind.seat), max: r(ind.max), aim: r(ind.aim), len: r(ind.len),
     color: Number.isFinite(ind.color) ? ind.color : 0, size: r(ind.size), speed: r(ind.speed),   // color stays an int (not rounded)
   }));
-  // JSON can't carry a hex int literally, so stringify then rewrite color:<dec> back to color: 0x<hex> and unquote keys.
-  const line = (ind) => "  " + JSON.stringify(ind)
-    .replace(/"([a-zA-Z_]\w*)":/g, "$1: ").replace(/,/g, ", ")
-    .replace(/color:\s*(\d+)/, (_m, d) => "color: 0x" + Number(d).toString(16));
+  // elementLiteral({color:true}) stringifies, unquotes keys, spaces commas, then rewrites color:<dec> → color: 0x<hex>.
+  const line = (ind) => "  " + elementLiteral(ind, { color: true });
   return { array: clean, text: "[\n" + clean.map(line).join(",\n") + "\n]" };
 }
 

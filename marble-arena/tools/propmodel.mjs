@@ -15,6 +15,7 @@
 import { buildArena } from "../engine/geometry.mjs";
 import { symmetrize, lozengeImages } from "../engine/symmetry.mjs";
 import { headToHead, headToHeadObstacles } from "../engine/presets.mjs";   // (self-test only — real-table gate-parity check)
+import { interiorDist, round, elementLiteral } from "./editorcore.mjs";    // shared plumbing (in-arena distance, rounder, literal)
 
 // ── placeable prop catalogue (data-driven, so the palette + inspector are just a render of this). `r` defaults + slider ranges
 //    are ABSOLUTE world units (the obstacle stores absolute r), seeded off a reference R≈11. params[] drives the inspector. ──
@@ -44,12 +45,7 @@ export function clearance(o1, o2) {
     : Math.hypot(repOf(o1).x - repOf(o2).x, repOf(o1).y - repOf(o2).y) - radOf(o1) - radOf(o2);
 }
 
-// interior distance of a point from the arena (min over edges of how far INSIDE the point is; negative = outside).
-function interiorDist(arena, x, y) {
-  let m = Infinity;
-  for (const e of arena.edges) { const d = -(e.outward.x * (x - e.mid.x) + e.outward.y * (y - e.mid.y)); if (d < m) m = d; }
-  return m;
-}
+// interiorDist (point-inside-arena distance) now lives in editorcore.mjs — imported above.
 
 // ── make a fresh prop of `type` at world (x,y), sized off the arena radius R (defaults from the catalogue). ──
 export function makeProp(type, x, y, R, arena) {
@@ -119,7 +115,7 @@ export function expandSymmetry(fundamental, arena, mode) {
 // ── export: a clean, paste-ready obstacle-array literal (rounded coords) for presets.mjs / cfg.obstacles, + the raw array. ──
 export function exportObstacles(obstacles, opts) {
   const dp = (opts && opts.decimals) || 3;
-  const r = (n) => (typeof n === "number" ? +n.toFixed(dp) : n);
+  const r = round(dp);
   const clean = (obstacles || []).map((o) => {
     const out = { type: o.type };
     if (isSeg(o)) { out.a = { x: r(o.a.x), y: r(o.a.y) }; out.b = { x: r(o.b.x), y: r(o.b.y) }; }
@@ -127,7 +123,7 @@ export function exportObstacles(obstacles, opts) {
     for (const k of Object.keys(o)) if (!["type", "x", "y", "r", "a", "b"].includes(k)) out[k] = o[k];
     return out;
   });
-  const line = (o) => "  " + JSON.stringify(o).replace(/"([a-zA-Z_]\w*)":/g, "$1: ").replace(/,/g, ", ");
+  const line = (o) => "  " + elementLiteral(o);
   return { array: clean, text: "[\n" + clean.map(line).join(",\n") + "\n]" };
 }
 

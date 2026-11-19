@@ -12,6 +12,7 @@
 // tilt = lean (rad) from vertical toward azimuth `aim` (rad) in the X(=sim x)/Z(=sim y) plane; gravity pulls -Y.
 
 import { buildArena } from "../engine/geometry.mjs";
+import { inBoundsValidate, round, elementLiteral, makeFactory } from "./editorcore.mjs";   // shared editor plumbing
 
 // ── emitter presets (data-driven, so the palette is just a render of this). Each is a PARTIAL spec of tuned params for one
 //    kind — makeEmitter merges it over sane defaults. `label` drives the palette button; `color` is a hex int (not rounded on
@@ -42,23 +43,10 @@ export const EMITTER_PARAMS = [
 //    aim 0 unless the preset overrides it (fountain/spark/smoke lean straight up; jet leans but still aims along +x by default). ──
 const EMITTER_DEFAULTS = { rate: 20, speed: 6, spread: 0.5, tilt: 0, aim: 0, life: 1.5, size: 0.2, color: 0xffffff, gravity: 9 };
 
-// monotonic id seed (deterministic: no Math.random — ids are stable within a run so re-exporting is byte-stable).
-let _seq = 0;
-
-// ── make a fresh emitter of `kind` at sim (x,y): the kind preset merged over the defaults, with a unique string id. Unknown
-//    kind falls OPEN to 'fountain' (never null — the palette can't produce a bad kind, but a stale paste might). ──
-export function makeEmitter(kind, x, y) {
-  const k = EMITTER_KINDS[kind] ? kind : "fountain";               // fail-open: unknown/missing kind → fountain
-  const preset = EMITTER_KINDS[k];
-  const e = Object.assign({}, EMITTER_DEFAULTS, preset);           // defaults first, preset wins where it specifies
-  delete e.label;                                                  // label is palette-only metadata, not part of the spec
-  e.id = "em" + (++_seq);                                          // unique string id (deterministic monotonic seed)
-  e.kind = k;
-  e.x = Number.isFinite(x) ? x : 0;                                // finite-guard (not just typeof) so a NaN/Infinity coord can't leak into the spec/export
-  e.y = Number.isFinite(y) ? y : 0;
-  if (e.aim === undefined) e.aim = 0;                              // aim 0 if a preset somehow omitted it
-  return e;
-}
+// ── make a fresh emitter of `kind` at sim (x,y): the kind preset merged over the defaults, with a unique string id (deterministic
+//    monotonic, no Math.random — re-exporting within a run is byte-stable). Unknown kind falls OPEN to 'fountain'. Built from the
+//    shared makeFactory (EMITTER_DEFAULTS always defines aim:0, so the old `if (e.aim===undefined) e.aim=0` guard was dead). ──
+export const makeEmitter = makeFactory({ defaults: EMITTER_DEFAULTS, presets: EMITTER_KINDS, prefix: "em", fallback: "fountain" });
 
 // ── aim direction — a UNIT 3D vector the emitter points, for the aim gizmo. Start at up = (0,1,0), lean by `tilt` toward
 //    azimuth `aim` in the X/Z plane: dir = normalize( (sin(tilt)·cos(aim), cos(tilt), sin(tilt)·sin(aim)) ). (The vector is
@@ -73,40 +61,24 @@ export function aimVector(emitter) {
   return { x: x / L, y: y / L, z: z / L };
 }
 
-// ── interior distance of a point from the arena (min over edges of how far INSIDE the point is; negative = outside). Copied
-//    EXACTLY from propmodel.mjs's interiorDist so the editor's bounds test is the same one the prop editor uses. ──
-function interiorDist(arena, x, y) {
-  let m = Infinity;
-  for (const e of arena.edges) { const d = -(e.outward.x * (x - e.mid.x) + e.outward.y * (y - e.mid.y)); if (d < m) m = d; }
-  return m;
-}
-
-// ── LIVE validation — one flag record per emitter: { inBounds, ok }. An emitter is a decorative point source, so the only
-//    gate is that its (x,y) sits STRICTLY inside the arena (interiorDist > 0); ok === inBounds. Fail-open: null list → []. ──
+// ── LIVE validation — one flag record per emitter: { inBounds, ok }. An emitter is a decorative point source, so the only gate is
+//    that its (x,y) sits STRICTLY inside the arena (interiorDist > 0); ok === inBounds. The in-arena test is the shared
+//    inBoundsValidate (same primitive the prop editor's bounds test uses). Fail-open: null list → []. ──
 export function validate(emitters, arena) {
-  const list = Array.isArray(emitters) ? emitters : [];
-  if (!arena || !Array.isArray(arena.edges)) return list.map(() => ({ inBounds: false, ok: false }));
-  return list.map((e) => {
-    const x = e && typeof e.x === "number" ? e.x : 0, y = e && typeof e.y === "number" ? e.y : 0;
-    const inBounds = interiorDist(arena, x, y) > 0;                // strictly inside every wall
-    return { inBounds, ok: inBounds };
-  });
+  return inBoundsValidate(emitters, arena);
 }
 
 // ── export: a clean, paste-ready cfg.emitters array literal (coords/params rounded to 3dp, color kept as a hex INT) + the raw
 //    array. Mirrors propmodel's exportObstacles text idiom (unquoted keys). Fail-open: null → an empty array + "[]". ──
 export function exportEmitters(emitters) {
-  const dp = 3;
-  const r = (n) => (typeof n === "number" ? +n.toFixed(dp) : n);
+  const r = round(3);
   const clean = (Array.isArray(emitters) ? emitters : []).map((e) => ({
     id: e.id, x: r(e.x), y: r(e.y), kind: e.kind,
     rate: r(e.rate), speed: r(e.speed), spread: r(e.spread), tilt: r(e.tilt), aim: r(e.aim),
     life: r(e.life), size: r(e.size), color: e.color, gravity: r(e.gravity),   // color stays an int (not rounded)
   }));
-  // JSON can't carry a hex int literally, so stringify then rewrite color:<dec> back to color: 0x<hex> and unquote keys.
-  const line = (e) => "  " + JSON.stringify(e)
-    .replace(/"([a-zA-Z_]\w*)":/g, "$1: ").replace(/,/g, ", ")
-    .replace(/color:\s*(\d+)/, (_m, d) => "color: 0x" + Number(d).toString(16));
+  // elementLiteral({color:true}) stringifies, unquotes keys, spaces commas, then rewrites color:<dec> → color: 0x<hex>.
+  const line = (e) => "  " + elementLiteral(e, { color: true });
   return { array: clean, text: "[\n" + clean.map(line).join(",\n") + "\n]" };
 }
 
