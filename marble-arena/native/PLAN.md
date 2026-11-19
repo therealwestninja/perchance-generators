@@ -31,7 +31,10 @@ Rust-via-napi never beats V8 JIT for this physics at any scale; the win only exi
   dome/center-pull gravity + drag). `Sim::new/flick/step/snapshot`; snapshots are `proto::MarbleWire`. 4/4 tests green
   (determinism, containment/no-tunnel, flick+dome, wire round-trip). ⏳ grows → the full `sim.mjs` step (real dome/goal
   geometry, capture, pinball furniture, paddles/flippers, modes) behind this same API.
-- **`client/`** — ⏳ after sim: `three-d`/wgpu renderer (port `render.mjs`) + input + the lobby/code join UI.
+- **`client/`** — ✅ local-play window (three-d/wgpu): dark arena floor + seat-colored marble spheres, orbit camera (drag/
+  scroll), the sim stepped at the fixed TICK (catching up to real time), and a mouse FLICK (click the floor → the local
+  seat's nearest marble is slung toward it). Compiles clean. Run: `cargo run -p client --release`. ⏳ next: wire the net
+  client to `server` (proto frames) for MP; the lobby/code join UI; richer render (walls/goals/juice, porting render.mjs).
 
 ## Roadmap
 1. ✅ `proto` + `server` skeleton (this commit).

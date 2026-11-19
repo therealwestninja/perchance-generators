@@ -1,0 +1,15 @@
+[package]
+name = "client"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "marble-arena-native client — a three-d/wgpu window that renders the sim and takes flick input (local play first; net next)."
+
+[dependencies]
+sim = { path = "../sim" }
+proto = { path = "../proto" }
+three-d = "0.17"
+
+[[bin]]
+name = "ma-client"
+path = "src/main.rs"
