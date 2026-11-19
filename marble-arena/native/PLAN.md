@@ -27,8 +27,10 @@ Rust-via-napi never beats V8 JIT for this physics at any scale; the win only exi
 - **`proto/`** — ✅ wire protocol, ported from `net/protocol.mjs` (big-endian frames, junk-safe). 5/5 tests green.
 - **`server/`** — ✅ central WS hub: lobby browser + room codes, host-authoritative binary relay. Builds + smoke-tested
   (create/join-by-code/list/relay all pass). Run: `MA_ADDR=127.0.0.1:8099 ma-server`.
-- **`sim/`** — ⏳ next: the headless authoritative physics, grown from the proven `rust/segment-rs` + `rust/collide-rs` ports →
-  the full `sim.mjs` step. Deterministic; shared by server + client (prediction).
+- **`sim/`** — ✅ core: a deterministic marble physics core (fixed TICK = 1/120, mulberry32, the proven wall collision + a
+  dome/center-pull gravity + drag). `Sim::new/flick/step/snapshot`; snapshots are `proto::MarbleWire`. 4/4 tests green
+  (determinism, containment/no-tunnel, flick+dome, wire round-trip). ⏳ grows → the full `sim.mjs` step (real dome/goal
+  geometry, capture, pinball furniture, paddles/flippers, modes) behind this same API.
 - **`client/`** — ⏳ after sim: `three-d`/wgpu renderer (port `render.mjs`) + input + the lobby/code join UI.
 
 ## Roadmap

@@ -1,0 +1,9 @@
+[package]
+name = "sim"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "marble-arena-native authoritative physics — deterministic marble sim (flick/step/snapshot), the port target of the legacy sim.mjs."
+
+[dependencies]
+proto = { path = "../proto" }

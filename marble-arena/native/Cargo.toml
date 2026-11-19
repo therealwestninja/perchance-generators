@@ -2,7 +2,7 @@
 # Workspace: proto (wire protocol), server (authoritative sim + lobby/rooms), sim (headless physics, next), client (next).
 [workspace]
 resolver = "2"
-members = ["proto", "server"]
+members = ["proto", "sim", "server"]
 
 [workspace.package]
 version = "0.1.0"
