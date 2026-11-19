@@ -14,6 +14,7 @@ const SUITES = [
   "engine/num.mjs",
   "engine/geometry.mjs",
   "engine/sim.mjs",
+  "engine/segment.mjs",
   "engine/difficulty.mjs",
   "engine/botpolicy.mjs",
   "engine/schmitt.mjs",

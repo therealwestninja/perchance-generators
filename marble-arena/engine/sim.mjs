@@ -14,13 +14,9 @@ import { sensorEffect } from "./sensors.mjs";   // pass-through / trigger furnit
 import { makeRail, rideAdvance } from "./rails.mjs";       // pinball rail/wireform: a marble rides a centerline and is launched off
 import { makeRailFx } from "./railfx.mjs";                 // per-segment rail effects: boost/brake (ride speed) + launch (exit speed) + surface class
 import { railsForArena } from "./railgen.mjs";             // procedural rescue-rail specs (one per open seat → drop at center)
+import { closestOnSeg } from "./segment.mjs";
 
 // closest point on segment a→b to point p, plus the parametric t (clamped 0..1)
-function closestOnSeg(px, py, ax, ay, bx, by) {
-  const dx = bx - ax, dy = by - ay; const L2 = dx * dx + dy * dy || 1e-9;
-  let t = ((px - ax) * dx + (py - ay) * dy) / L2; if (t < 0) t = 0; else if (t > 1) t = 1;
-  return { x: ax + dx * t, y: ay + dy * t, t };
-}
 
 export function makeSim(cfgIn, opts) {
   const cfg = makeConfig(cfgIn);

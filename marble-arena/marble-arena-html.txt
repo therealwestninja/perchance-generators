@@ -925,6 +925,24 @@ const __mod_engine_railgen_mjs = 0;
 return { rescueRail, railsForArena, __mod_engine_railgen_mjs };
 })();
 
+// ===== engine/segment.mjs =====
+const { closestOnSeg, __mod_engine_segment_mjs } = (() => {
+// marble-arena/engine/segment.mjs — closestOnSeg: the point→segment projection, the collision primitive the sim uses to
+// resolve a marble against every wall / paddle / rail / obstacle edge. Extracted from sim.mjs VERBATIM (byte-identical: the
+// determinism fingerprint must not move). PURE ARITHMETIC — only +,-,*,/ and a clamp, NO transcendentals (no hypot/trig) —
+// so it is the first clean target for the JS→Rust port: IEEE-754 correctly-rounded ops agree bit-for-bit across V8 and Rust,
+// it RETURNS its result (no in-place mutation, so rust-anything's return-diff sees everything), and it takes/returns plain
+// numbers (no class identity across the napi boundary). Returns {x,y,t}: the closest point on segment a→b to (px,py), and the
+// clamped parameter t∈[0,1]. Degenerate (zero-length) segment → L2 falls open to 1e-9 so t is finite (→ the a endpoint).
+function closestOnSeg(px, py, ax, ay, bx, by) {
+  const dx = bx - ax, dy = by - ay; const L2 = dx * dx + dy * dy || 1e-9;
+  let t = ((px - ax) * dx + (py - ay) * dy) / L2; if (t < 0) t = 0; else if (t > 1) t = 1;
+  return { x: ax + dx * t, y: ay + dy * t, t };
+}
+const __mod_engine_segment_mjs = 0;
+return { closestOnSeg, __mod_engine_segment_mjs };
+})();
+
 // ===== engine/sim.mjs =====
 const { makeSim, __mod_engine_sim_mjs } = (() => {
 // marble-arena/engine/sim.mjs — the AUTHORITATIVE 2D marble simulation (SPEC §4). Pure/deterministic (injected rng),
@@ -935,20 +953,6 @@ const { makeSim, __mod_engine_sim_mjs } = (() => {
 // is what lets the §5.3 netcode question be answered without touching the sim.
 //
 // Marbles are conserved: total count never changes; a goal capture only moves `owner`. Win = a seat owns ZERO marbles.
-
-
-
-
-
-
-
-
-// closest point on segment a→b to point p, plus the parametric t (clamped 0..1)
-function closestOnSeg(px, py, ax, ay, bx, by) {
-  const dx = bx - ax, dy = by - ay; const L2 = dx * dx + dy * dy || 1e-9;
-  let t = ((px - ax) * dx + (py - ay) * dy) / L2; if (t < 0) t = 0; else if (t > 1) t = 1;
-  return { x: ax + dx * t, y: ay + dy * t, t };
-}
 function makeSim(cfgIn, opts) {
   const cfg = makeConfig(cfgIn);
   const o = opts || {};
@@ -3924,6 +3928,24 @@ const __mod_engine_railgen_mjs = 0;
 return { rescueRail, railsForArena, __mod_engine_railgen_mjs };
 })();
 
+// ===== engine/segment.mjs =====
+const { closestOnSeg, __mod_engine_segment_mjs } = (() => {
+// marble-arena/engine/segment.mjs — closestOnSeg: the point→segment projection, the collision primitive the sim uses to
+// resolve a marble against every wall / paddle / rail / obstacle edge. Extracted from sim.mjs VERBATIM (byte-identical: the
+// determinism fingerprint must not move). PURE ARITHMETIC — only +,-,*,/ and a clamp, NO transcendentals (no hypot/trig) —
+// so it is the first clean target for the JS→Rust port: IEEE-754 correctly-rounded ops agree bit-for-bit across V8 and Rust,
+// it RETURNS its result (no in-place mutation, so rust-anything's return-diff sees everything), and it takes/returns plain
+// numbers (no class identity across the napi boundary). Returns {x,y,t}: the closest point on segment a→b to (px,py), and the
+// clamped parameter t∈[0,1]. Degenerate (zero-length) segment → L2 falls open to 1e-9 so t is finite (→ the a endpoint).
+function closestOnSeg(px, py, ax, ay, bx, by) {
+  const dx = bx - ax, dy = by - ay; const L2 = dx * dx + dy * dy || 1e-9;
+  let t = ((px - ax) * dx + (py - ay) * dy) / L2; if (t < 0) t = 0; else if (t > 1) t = 1;
+  return { x: ax + dx * t, y: ay + dy * t, t };
+}
+const __mod_engine_segment_mjs = 0;
+return { closestOnSeg, __mod_engine_segment_mjs };
+})();
+
 // ===== engine/sim.mjs =====
 const { makeSim, __mod_engine_sim_mjs } = (() => {
 // marble-arena/engine/sim.mjs — the AUTHORITATIVE 2D marble simulation (SPEC §4). Pure/deterministic (injected rng),
@@ -3934,20 +3956,6 @@ const { makeSim, __mod_engine_sim_mjs } = (() => {
 // is what lets the §5.3 netcode question be answered without touching the sim.
 //
 // Marbles are conserved: total count never changes; a goal capture only moves `owner`. Win = a seat owns ZERO marbles.
-
-
-
-
-
-
-
-
-// closest point on segment a→b to point p, plus the parametric t (clamped 0..1)
-function closestOnSeg(px, py, ax, ay, bx, by) {
-  const dx = bx - ax, dy = by - ay; const L2 = dx * dx + dy * dy || 1e-9;
-  let t = ((px - ax) * dx + (py - ay) * dy) / L2; if (t < 0) t = 0; else if (t > 1) t = 1;
-  return { x: ax + dx * t, y: ay + dy * t, t };
-}
 function makeSim(cfgIn, opts) {
   const cfg = makeConfig(cfgIn);
   const o = opts || {};
