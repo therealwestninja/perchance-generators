@@ -381,6 +381,28 @@ const __mod_engine_geometry_mjs = 0;
 return { buildArena, domeHeight, tiltAccel, domeAccel, __mod_engine_geometry_mjs };
 })();
 
+// ===== engine/rng.mjs =====
+const { mulberry32, __mod_engine_rng_mjs } = (() => {
+// marble-arena/engine/rng.mjs — the canonical seeded PRNG (mulberry32), extracted from the ~14 byte-identical copies
+// scattered across the sim, bots, procgen, emitters and the skin decorators. ONE source for the DETERMINISM ANCHOR: the
+// sim's snapshot() hash depends on this exact stream, and the eventual Rust port has ONE PRNG to golden-test instead of
+// 14 hand-verifications. The math is character-identical to every prior copy (multiplier 0x6d2b79f5, shifts 15/7/14,
+// OR-constants 1|a and 61|t, divisor 4294967296) — reformatting whitespace does not change the stream. The prior copies
+// came in two forms: `mulberry32(a){…a|=0…}` (Form A) and `mulberry32(seed){let a=seed>>>0;…}` (Form B); because
+// `(seed>>>0)|0 === seed|0` for every numeric seed, the first `a|=0` collapses both to the same value, so Form A here
+// reproduces every call site's stream verbatim (each site keeps its own seed expression). Pure: no DOM/THREE/Date/Math.random.
+function mulberry32(a) {
+  return function () {
+    a |= 0; a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+const __mod_engine_rng_mjs = 0;
+return { mulberry32, __mod_engine_rng_mjs };
+})();
+
 // ===== engine/sensors.mjs =====
 const { sensorEffect, __mod_engine_sensors_mjs } = (() => {
 // marble-arena/engine/sensors.mjs — PURE collision-response for three PASS-THROUGH / TRIGGER "sensor" furniture types
@@ -891,7 +913,6 @@ const { makeSim, __mod_engine_sim_mjs } = (() => {
 
 
 
-function mulberry32(a) { return function () { a |= 0; a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
 
 // closest point on segment a→b to point p, plus the parametric t (clamped 0..1)
 function closestOnSeg(px, py, ax, ay, bx, by) {
@@ -2360,13 +2381,6 @@ const { makeBot, makeBots, __mod_engine_bots_mjs } = (() => {
 // reaction-window, whiff mistakes, power-shots, nudges, training flags, Ace speed-edge). WITHOUT one — a caller that passes only
 // a raw `skill` number (server, sweep, the legacy slider path) — the bot runs the ORIGINAL heuristics verbatim (byte-identical;
 // the suites + sweep numbers are unchanged). The new behavior lives entirely behind `profile != null`.
-
-
-
-
-
-
-function mulberry32(a) { return function () { a |= 0; a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
 function makeBot(seat, opts) {
   const o = opts || {};
   const rng = typeof o.rng === "function" ? o.rng : mulberry32(((seat + 1) * 0x9e37 + (o.seed >>> 0)) >>> 0);
@@ -3336,6 +3350,28 @@ const __mod_engine_geometry_mjs = 0;
 return { buildArena, domeHeight, tiltAccel, domeAccel, __mod_engine_geometry_mjs };
 })();
 
+// ===== engine/rng.mjs =====
+const { mulberry32, __mod_engine_rng_mjs } = (() => {
+// marble-arena/engine/rng.mjs — the canonical seeded PRNG (mulberry32), extracted from the ~14 byte-identical copies
+// scattered across the sim, bots, procgen, emitters and the skin decorators. ONE source for the DETERMINISM ANCHOR: the
+// sim's snapshot() hash depends on this exact stream, and the eventual Rust port has ONE PRNG to golden-test instead of
+// 14 hand-verifications. The math is character-identical to every prior copy (multiplier 0x6d2b79f5, shifts 15/7/14,
+// OR-constants 1|a and 61|t, divisor 4294967296) — reformatting whitespace does not change the stream. The prior copies
+// came in two forms: `mulberry32(a){…a|=0…}` (Form A) and `mulberry32(seed){let a=seed>>>0;…}` (Form B); because
+// `(seed>>>0)|0 === seed|0` for every numeric seed, the first `a|=0` collapses both to the same value, so Form A here
+// reproduces every call site's stream verbatim (each site keeps its own seed expression). Pure: no DOM/THREE/Date/Math.random.
+function mulberry32(a) {
+  return function () {
+    a |= 0; a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+const __mod_engine_rng_mjs = 0;
+return { mulberry32, __mod_engine_rng_mjs };
+})();
+
 // ===== engine/sensors.mjs =====
 const { sensorEffect, __mod_engine_sensors_mjs } = (() => {
 // marble-arena/engine/sensors.mjs — PURE collision-response for three PASS-THROUGH / TRIGGER "sensor" furniture types
@@ -3846,7 +3882,6 @@ const { makeSim, __mod_engine_sim_mjs } = (() => {
 
 
 
-function mulberry32(a) { return function () { a |= 0; a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
 
 // closest point on segment a→b to point p, plus the parametric t (clamped 0..1)
 function closestOnSeg(px, py, ax, ay, bx, by) {
@@ -5315,13 +5350,6 @@ const { makeBot, makeBots, __mod_engine_bots_mjs } = (() => {
 // reaction-window, whiff mistakes, power-shots, nudges, training flags, Ace speed-edge). WITHOUT one — a caller that passes only
 // a raw `skill` number (server, sweep, the legacy slider path) — the bot runs the ORIGINAL heuristics verbatim (byte-identical;
 // the suites + sweep numbers are unchanged). The new behavior lives entirely behind `profile != null`.
-
-
-
-
-
-
-function mulberry32(a) { return function () { a |= 0; a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
 function makeBot(seat, opts) {
   const o = opts || {};
   const rng = typeof o.rng === "function" ? o.rng : mulberry32(((seat + 1) * 0x9e37 + (o.seed >>> 0)) >>> 0);
@@ -5752,14 +5780,6 @@ const { DEFAULT_EMITTER, resolveEmitters, makeEmitterSim, __mod_engine_emitters_
 const TAU = Math.PI * 2;
 
 // deterministic PRNG — mulberry32 (same family used across the game's seeded systems; copied from engine/procgen.mjs).
-function mulberry32(a) {
-  return function () {
-    a |= 0; a = (a + 0x6D2B79F5) | 0;
-    let t = Math.imul(a ^ (a >>> 15), 1 | a);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
 
 // The baseline emitter: every field the renderer reads, at a sane fountain default.
 const DEFAULT_EMITTER = { kind: "fountain", x: 0, y: 0, rate: 40, speed: 6, spread: 0.5, tilt: 0, aim: 0, life: 1.2, size: 0.18, color: 0x4fc3f7, gravity: 9 };
@@ -6982,22 +7002,13 @@ const { buildScutoidTissue, carveCell, __mod_engine_scutoidskin_mjs } = (() => {
 // NaN / a degenerate surface => a safe empty-ish result, never a throw.
 
 // ── finite guards (fail-open) ──
+
 const _fin = (v) => typeof v === "number" && Number.isFinite(v);
 const _n = (v, d) => { const x = +v; return Number.isFinite(x) ? x : d; };            // coerce; non-finite -> default
 const _pos = (v, d) => { const x = +v; return (Number.isFinite(x) && x > 0) ? x : d; }; // finite > 0 or default
 const _clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
 
 // ── deterministic PRNG (ported verbatim — no Math.random) ──
-function mulberry32(seed) {
-  let a = seed >>> 0;
-  return () => {
-    a |= 0;
-    a = (a + 0x6d2b79f5) | 0;
-    let t = Math.imul(a ^ (a >>> 15), 1 | a);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
 
 // ── 2D convex geometry in (u,v) parameter space ──
 // Sutherland–Hodgman clip of `src` (srcN verts, flat [x0,y0,x1,y1,…]) to the half-plane { P : (P-A)·N >= 0 }, into reused `dst`.
@@ -7382,11 +7393,6 @@ const _fin = (v) => typeof v === "number" && Number.isFinite(v);
 const _n = (v, d) => { const x = +v; return Number.isFinite(x) ? x : d; };
 const _clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
 
-function mulberry32(seed) {
-  let a = seed >>> 0;
-  return () => { a |= 0; a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
-}
-
 const NOOP = {
   positions: new Float32Array(0),
   damageAt: () => 0, destroyAt: () => 0, explode: () => {}, step: () => ({ exploding: false, dirty: false }), reset: () => {},
@@ -7533,21 +7539,12 @@ const { buildSkinBacking, __mod_engine_skinbacking_mjs } = (() => {
 // a degenerate surface => a safe { positions:[], colors:[] } (or a valid partial that simply skips bad quads), never a throw, never NaN.
 
 // ── finite guards (fail-open) ──
+
 const _fin = (v) => typeof v === "number" && Number.isFinite(v);
 const _n = (v, d) => { const x = +v; return Number.isFinite(x) ? x : d; };            // coerce; non-finite -> default
 const _clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
 
 // ── deterministic PRNG (ported verbatim — no Math.random) ──
-function mulberry32(seed) {
-  let a = seed >>> 0;
-  return () => {
-    a |= 0;
-    a = (a + 0x6d2b79f5) | 0;
-    let t = Math.imul(a ^ (a >>> 15), 1 | a);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
 
 // ── buildSkinBacking(surface, opts?) -> { positions, colors } (DATA only) ──
 function buildSkinBacking(surface, opts = {}) {
@@ -7670,6 +7667,7 @@ const { buildFruitInterior, __mod_engine_fruitinterior_mjs } = (() => {
 // colors:[]} (or a valid partial — quads with any non-finite corner are skipped), NEVER a throw.
 
 // ── finite guards (fail-open) ──
+
 const _fin = (v) => typeof v === "number" && Number.isFinite(v);
 const _n = (v, d) => { const x = +v; return Number.isFinite(x) ? x : d; };            // coerce; non-finite -> default
 const _pos = (v, d) => { const x = +v; return (Number.isFinite(x) && x > 0) ? x : d; }; // finite > 0 or default
@@ -7678,16 +7676,6 @@ const _hex = (v, d) => { const h = (typeof v === "number" && Number.isFinite(v))
 const _okVec = (a) => Array.isArray(a) && a.length >= 3 && _fin(a[0]) && _fin(a[1]) && _fin(a[2]);
 
 // ── deterministic PRNG (ported verbatim — no Math.random) ──
-function mulberry32(seed) {
-  let a = seed >>> 0;
-  return () => {
-    a |= 0;
-    a = (a + 0x6d2b79f5) | 0;
-    let t = Math.imul(a ^ (a >>> 15), 1 | a);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
 
 // ── buildFruitInterior(surface, opts?) -> { positions, colors } (DATA only) ──
 function buildFruitInterior(surface, opts = {}) {
@@ -7832,7 +7820,7 @@ const { makeScutoidSkin, __mod_src_scutoidrender_mjs } = (() => {
 const resolveMaterial = material;
 
 
-function mulberry32(seed) { let a = seed >>> 0; return () => { a |= 0; a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
+
 
 // CRUMPLE the normals PER CELL: give each cell's whole run one seeded random tilt (scaled by `amt`), so the skin reads as creased
 // faceted foil under an env reflection (coherent per-cell facets, not per-vertex noise). Operates on the geometry's normal attribute.
@@ -8007,8 +7995,6 @@ const { copperRamp, wearField, matchWear, bakeWearTexture, __mod_engine_copperwe
 const _n = (v, d) => { const x = +v; return Number.isFinite(x) ? x : d; };
 const _clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
 const _01 = (v, d) => _clamp(_n(v, d), 0, 1);
-
-function mulberry32(seed) { let a = seed >>> 0; return () => { a |= 0; a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
 
 // a cheap value-noise in (u,v) — a seeded per-cell hash bilinearly blended, for the mottled wear variation (not perlin, but enough).
 function _noise(u, v, seed) {
@@ -9911,17 +9897,10 @@ const { makeObstacles, __mod_engine_procgen_mjs } = (() => {
 // so sim.mjs + render.mjs consume a random table with zero changes.
 
 
+
 const TAU = Math.PI * 2;
 
 // deterministic PRNG — mulberry32 (same family used across the game's seeded systems).
-function mulberry32(a) {
-  return function () {
-    a |= 0; a = (a + 0x6D2B79F5) | 0;
-    let t = Math.imul(a ^ (a >>> 15), 1 | a);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
 
 const rot = (p, c, s) => ({ x: p.x * c - p.y * s, y: p.x * s + p.y * c });
 

@@ -12,17 +12,11 @@
 // half-angle `spread` about +Y; the whole cone is LEANED by `tilt` from vertical toward azimuth `aim` (rad) in the X/Z plane;
 // `gravity` accelerates it -Y. Position is analytic in the particle's age (p = v0·t + ½·(-g)·t²·ŷ) so it's exactly reproducible.
 
+import { mulberry32 } from "./rng.mjs";
+
 const TAU = Math.PI * 2;
 
 // deterministic PRNG — mulberry32 (same family used across the game's seeded systems; copied from engine/procgen.mjs).
-function mulberry32(a) {
-  return function () {
-    a |= 0; a = (a + 0x6D2B79F5) | 0;
-    let t = Math.imul(a ^ (a >>> 15), 1 | a);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
 
 // The baseline emitter: every field the renderer reads, at a sane fountain default.
 export const DEFAULT_EMITTER = { kind: "fountain", x: 0, y: 0, rate: 40, speed: 6, spread: 0.5, tilt: 0, aim: 0, life: 1.2, size: 0.18, color: 0x4fc3f7, gravity: 9 };

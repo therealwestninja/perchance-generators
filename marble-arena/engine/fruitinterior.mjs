@@ -28,6 +28,8 @@
 // colors:[]} (or a valid partial — quads with any non-finite corner are skipped), NEVER a throw.
 
 // ── finite guards (fail-open) ──
+import { mulberry32 } from "./rng.mjs";
+
 const _fin = (v) => typeof v === "number" && Number.isFinite(v);
 const _n = (v, d) => { const x = +v; return Number.isFinite(x) ? x : d; };            // coerce; non-finite -> default
 const _pos = (v, d) => { const x = +v; return (Number.isFinite(x) && x > 0) ? x : d; }; // finite > 0 or default
@@ -36,16 +38,6 @@ const _hex = (v, d) => { const h = (typeof v === "number" && Number.isFinite(v))
 const _okVec = (a) => Array.isArray(a) && a.length >= 3 && _fin(a[0]) && _fin(a[1]) && _fin(a[2]);
 
 // ── deterministic PRNG (ported verbatim — no Math.random) ──
-function mulberry32(seed) {
-  let a = seed >>> 0;
-  return () => {
-    a |= 0;
-    a = (a + 0x6d2b79f5) | 0;
-    let t = Math.imul(a ^ (a >>> 15), 1 | a);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
 
 // ── buildFruitInterior(surface, opts?) -> { positions, colors } (DATA only) ──
 export function buildFruitInterior(surface, opts = {}) {

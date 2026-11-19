@@ -17,9 +17,9 @@ import { makeSkinDamage } from "../engine/skindamage.mjs";
 import { material as resolveMaterial, agedMaterial } from "../engine/skinmaterial.mjs";
 import { buildSkinBacking } from "../engine/skinbacking.mjs";
 import { buildFruitInterior } from "../engine/fruitinterior.mjs";
+import { mulberry32 } from "../engine/rng.mjs";
 
 // deterministic PRNG (match the engine modules) — used for the per-cell crumple jitter.
-function mulberry32(seed) { let a = seed >>> 0; return () => { a |= 0; a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
 
 // CRUMPLE the normals PER CELL: give each cell's whole run one seeded random tilt (scaled by `amt`), so the skin reads as creased
 // faceted foil under an env reflection (coherent per-cell facets, not per-vertex noise). Operates on the geometry's normal attribute.

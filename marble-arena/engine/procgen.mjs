@@ -13,18 +13,11 @@
 
 import { buildArena } from "./geometry.mjs";
 import { lozengeImages } from "./symmetry.mjs";
+import { mulberry32 } from "./rng.mjs";
 
 const TAU = Math.PI * 2;
 
 // deterministic PRNG — mulberry32 (same family used across the game's seeded systems).
-function mulberry32(a) {
-  return function () {
-    a |= 0; a = (a + 0x6D2B79F5) | 0;
-    let t = Math.imul(a ^ (a >>> 15), 1 | a);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
 
 const rot = (p, c, s) => ({ x: p.x * c - p.y * s, y: p.x * s + p.y * c });
 

@@ -9,12 +9,11 @@
 
 import { makeConfig, MARBLE, LOZENGE_WIDTH_FRAC } from "./config.mjs";
 import { buildArena, domeAccel, tiltAccel } from "./geometry.mjs";
+import { mulberry32 } from "./rng.mjs";
 import { sensorEffect } from "./sensors.mjs";   // pass-through / trigger furniture: gate (one-way), saucer (capture-eject), magnet
 import { makeRail, rideAdvance } from "./rails.mjs";       // pinball rail/wireform: a marble rides a centerline and is launched off
 import { makeRailFx } from "./railfx.mjs";                 // per-segment rail effects: boost/brake (ride speed) + launch (exit speed) + surface class
 import { railsForArena } from "./railgen.mjs";             // procedural rescue-rail specs (one per open seat → drop at center)
-
-function mulberry32(a) { return function () { a |= 0; a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
 
 // closest point on segment a→b to point p, plus the parametric t (clamped 0..1)
 function closestOnSeg(px, py, ax, ay, bx, by) {
