@@ -86,6 +86,25 @@ export function headToHead(over) {
   return cfg;
 }
 
+// TIME-MIRROR demo (a rotate-45 of the optical time-reflection effect; see ../../../bc-mod/temporal-boundary-sim). A head-to-head
+// tent table whose headline furniture is TIME-MIRRORS: a NEUTRAL one at centre both players can bank off, and one OWNED by each
+// seat mid-field — reflect an incoming marble off YOUR mirror and it RETRACES its arrival path (not a normal bounce), recoloured to
+// you, faster/slower by speedShift. With trackLastToucher on, if that reflected marble then scores, YOU get the credit (capture.by).
+export function timeMirrorDemo(over) {
+  const o = over || {};
+  const R = o.radius || 11;
+  const cfg = headToHead(Object.assign({ radius: R }, o, { obstacles: [], gates: false }));  // reuse the tent/paddle base
+  const y = R * 0.42;
+  cfg.obstacles = [
+    { type: "timemirror", x: 0, y: 0, r: 1.1 },                                  // NEUTRAL central mirror (no owner → bounces, claims nothing)
+    { type: "timemirror", x: 0, y: -y, r: 0.9, owner: 0, speedShift: 1.15 },     // seat 0's mirror — a blue-shifted retro-reflector
+    { type: "timemirror", x: 0, y: y, r: 0.9, owner: 1, speedShift: 1.15 },      // seat 1's mirror
+    { type: "bumper", x: -R * 0.34, y: 0, r: 0.8 }, { type: "bumper", x: R * 0.34, y: 0, r: 0.8 },  // a little liveliness
+  ];
+  cfg.trackLastToucher = true;    // the ownership ledger: capture events carry `by` = who last propelled the marble
+  return cfg;
+}
+
 // Arena SCALE for a player count (sweep-proven, tools/sweep.mjs → scale): a fixed radius makes the per-seat goal MOUTH shrink
 // as N grows (mouth = goalWidthFrac · 2R · sin(π/N)), so past ~6 players the mouths get too small to score — captures drop to
 // ZERO at N=8 on R=10. Scale the radius to hold a playable mouth (~5.2 wide), and scale flick power + the speed clamp with it so

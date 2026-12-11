@@ -123,6 +123,14 @@ export const DEFAULTS = Object.freeze({
   gutterCatchEps: 0.8,     // only CATCH balls slower than this (a fast/mid shot bounces off the wall normally — no free drain)
   // ── pinball furniture (SPEC §2): a data-driven collider list so bumpers/hazards/spinners drop in as new types. See mines/ball-arena-genre.md ──
   obstacles: null,         // e.g. [{ type:"bumper", x, y, r, kick }] — circular bumper: reflect + an outward restitution kick
+  //   TIME-MIRROR (a rotate-45 of the optical time-reflection, mines/time-reflection.md): { type:"timemirror", x, y, r, owner, speedShift }
+  //   — RETRO-reflects a marble back along its ARRIVAL vector (v′ = −v, regardless of hit angle, unlike a bumper's normal-reflect),
+  //   scales speed by speedShift (the "frequency shift" analog, default 1), PRESERVES spin (handedness kept), and STAMPS ownership to
+  //   `owner` (a seat; Smash-style "reflect a projectile → it's yours"). owner omitted/invalid = a NEUTRAL mirror (bounces, claims nothing).
+  // ── last-toucher attribution (opt-in; off → byte-identical: no marble field in the snapshot, no `by` on capture) ──
+  trackLastToucher: false, // stamp each marble with the LAST seat to impart momentum (flick / marble-marble / paddle / flipper / time-mirror);
+                           //   the `capture` event then carries `by` = who propelled it in (scoring/KO credit, decoupled from the CONSERVED owner).
+                           //   A single overwritten integer, seat-validated — no reflection CHAIN to corrupt (the robust answer to Smash's crashy owner).
   rails: null,             // pinball RAIL/wireform tracks (opt-in). A spec array [{id,path:[{x,y}],width,speed,exitSpeed,kind}], OR `true` to
                            // auto-generate RESCUE rails (one per open seat → drop at center): an escaped marble is ridden back in, not conceded.
   railOpts: null,          // options for the `rails:true` auto-generator (railgen.railsForArena): { width, speed, exitSpeed, bow, drop }
@@ -173,6 +181,7 @@ if (typeof process !== "undefined" && process.argv?.[1]?.replace(/\\/g, "/").end
   ok(SEAT_COLORS.length >= 8, "at least 8 seat colors");
   ok(DEFAULTS.spin === 0 && DEFAULTS.restitutionCurve === 0 && DEFAULTS.stopEps === 0 && DEFAULTS.maxBallSpeed === 0, "physics pass is off by default (byte-identical base model)");
   ok(DEFAULTS.domeProfile === "paraboloid" && DEFAULTS.tiltCoreFrac === 0.06, "default field is paraboloid (tilt is opt-in; byte-identical base)");
+  ok(DEFAULTS.trackLastToucher === false && DEFAULTS.obstacles === null, "last-toucher + obstacles off by default (byte-identical base)");
   ok(DEFAULTS.paddleStunSpeed > DEFAULTS.maxFlickPower, "stun requires a CHARGED shot (threshold above the normal max — Penguin Wars: earned, not incidental)");
   ok(DEFAULTS.lozengeWidthFrac === LOZENGE_WIDTH_FRAC && makeConfig({ lozengeWidthFrac: 0.7 }).lozengeWidthFrac === 0.7, "lozenge width is a single-source overridable knob");
   let threw = false; try { makeConfig(null); makeConfig(undefined); } catch (_e) { threw = true; } ok(!threw, "makeConfig junk-safe");

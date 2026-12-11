@@ -1,0 +1,89 @@
+# Rule S — Sweep for Wins
+
+The solo, sequential cleanup sweep: find behavior-preserving QUALITY wins and bank them one at a
+time. The quality twin of Rule P's reverse-treeshake audit — that one hunts code that is wired
+*wrong* (a bug); this one hunts code that is wired *right* but **redundant or rough**: the same
+list/value/block copied in many places, an inline chunk that wants to be one helper, a dead list or
+code path, a misleading name, a stale comment. Nothing it changes may alter what the generator
+produces. The diff is a no-op on output.
+
+**You have no agents — you are both the scout AND the judge.** A Claude-side version of this fans out
+helpers to find candidates and a separate coordinator decides. You do it alone, in one pipe, so the
+separation of powers that keeps a bad refactor out is gone. You get it back one way: **write the
+candidate down before you touch the code, and make yourself prove it's safe before you decide.**
+
+**The failure it prevents:** cleaning up on sight. The plausible refactor that *looks* like DRY but
+flattens two list entries that were meant to be tuned apart, couples two things that should drift,
+smuggles in a behavior change, or abstracts a helper with one caller. And — because the Perchance
+sandbox swallows errors — a "tidy-up" that silently kills a wire and looks identical to one that works.
+
+## The one discipline that replaces the second agent
+Before you edit anything, write the candidate in the worklist (below) with: every site, the LITERAL
+code copied from each (never from memory — a misremembered "duplicate" is the #1 false win), the
+single source you'd fold to, **why the output is identical**, and **the null you'll run to prove it**.
+Only after that is written do you decide. If you can't write the behavior-preservation line, you don't
+understand it well enough to patch it — skip it.
+
+## What to hunt (behavior-preserving only)
+- **duplicate value** — the same magic number / string / color / odds / list reused at N spots → one
+  named entry (a DSL list, an `odds` constant, a `const` in custom code).
+- **duplicate block / logic** — the same inline JS or the same list stanza hand-copied → one helper /
+  one imported list / one `{import:...}`.
+- **extractable helper** — an inline computation that recurs or hides intent → one named function.
+- **dead** — a list, branch, `addEventListener`, or helper that nothing reaches on a live path (confirm
+  it's truly unreachable by reading its callers; and make sure it isn't a dormant safety/validation path).
+- **polish** — a misleading name, a missing guard the rest of the file already assumes, a stale comment
+  that contradicts the code, an unused variable/list.
+- **micro-simplification** — an over-nested condition, a redundant pass — ONLY where output is unchanged.
+
+## The loop (solo, sequential, one bounded scope at a time)
+1. **Scope ONE target.** One generator section, one custom-code block, one list family, or one file —
+   not the whole project. Write the scope line at the top of `src/consolidation-worklist.md`. Do not
+   widen it mid-pass. A big generator is a SEQUENCE of these passes (Rule C), not one.
+2. **List the candidates** into that worklist, each with the discipline line above. One row per candidate,
+   status TODO. Recall first (Rule 0 / MEMORY_CUBE): don't re-raise something a past pass already SKIPPED.
+3. **Work the rows top to bottom. For each:**
+   a. Open the producer AND every consumer **side by side**; copy the literal at each site.
+   b. Apply the **cardinal test** (below). If it fails, mark SKIP + the reason and move on.
+   c. Patch the keeper — ONE fold, behavior-preserving, at the seam. Keep intentional differences.
+   d. **Verify in the real surface** (next section) before the next row — never batch verification.
+   e. Mark the row DONE / SKIP / LATER, and log it (ISSUES_FIXES / change.log / MEMORY_CUBE).
+4. **Checkpoint, then re-scope.** When the scope is swept, run the harness green + a live pass, then pick
+   the next section and go again. Stop a campaign when the wins dry to noise.
+
+## The cardinal test — KEEP vs SKIP
+Ask: **"if the code changed at one site, MUST it change identically at every other site?"**
+- **Yes** → a true duplicate with one shared intent → fold it.
+- **No** → an intentional ramp / a coincidence that should be free to drift → leave it (Rule O). Two
+  list entries that happen to share a word, two odds that happen to match but tune separately, a 2D and a
+  3D path that look alike but diverge on purpose — these are NOT duplicates. Do not flatten them.
+
+## Verify — in the running generator, not by "no error" (Rule P)
+A consolidation must prove **off == unchanged**:
+- **Same input, same output.** Force offline-deterministic mode; same seed / same picks → the preview text,
+  the chosen list entry, the image prompt, the stored row are **identical** before and after. That identity
+  is the proof — not "it still runs." Make it a hard assertion in the test harness (`src/tests/`), not a glance.
+- **Console + `perchanceErrors` clean**, the wire still fires (Rule P / Rule X): the folded helper's result
+  actually reaches the preview / DOM / Dexie; a deleted "dead" path really was never taken.
+- **Harness green + a live pass** of every flow the scope touches before you report the pass done.
+
+## Anti-patterns
+- Patching on sight — editing before the candidate (sites + proof + null) is written down. The whole rule is
+  the pause between seeing and changing.
+- Flattening an intentional ramp or coupling two things that drift apart (false DRY — Rule O).
+- Smuggling a behavior change into a "cleanup" — if the output moves, it is not this rule's job.
+- A helper with one caller, or one so parameterized it reads worse than the duplication (premature abstraction).
+- Trusting "no console error" as behavior-preservation — the sandbox swallows errors; run the identity null.
+- Deleting a "dead" list/branch without proving it's unreachable AND not a safety/validation path.
+- Widening the scope mid-pass, or batching all verification to the end so a regression hides across rows.
+- Re-raising a candidate a past pass already SKIPPED (recall MEMORY_CUBE / the worklist first).
+- Consolidating on top of a suspected bug — run Rule P's reverse-treeshake audit first; never DRY a defect.
+
+## Related rules & where things go
+- Rule P (Prove the Wire) / Rule X (Force the Wire) — how you verify a fold didn't kill a wire.
+- Rule O (Offset, Don't Flatten) — the KEEP-vs-SKIP judgment for ramps; do not force uniformity.
+- Rule C (Campaign) — the multi-pass cadence when a whole generator is the target.
+- Ledger: `src/consolidation-worklist.md` (this pass's rows) · log each fold in `src/ISSUES_FIXES.md` +
+  `src/change.log` · append a durable `fix`/`wire`/`decision` point to `src/MEMORY_CUBE.md` · update
+  `src/CODE_REFERENCE.md` when a fold adds/removes a system's hooks. Consent before user-visible wording
+  or destructive edits (Rule 0 §11).

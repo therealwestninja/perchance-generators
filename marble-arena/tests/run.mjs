@@ -53,6 +53,7 @@ const SUITES = [
   "src/ballbillboard.mjs",
   "src/sfx.mjs",
   "src/score.mjs",
+  "src/killfeed.mjs",
   "src/flash.mjs",
   "src/chargetell.mjs",
   "src/nudge.mjs",

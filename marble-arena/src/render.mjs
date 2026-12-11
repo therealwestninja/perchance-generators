@@ -409,6 +409,7 @@ export function makeRenderer(THREE, opts) {
       if (type === "gate") { for (const o of list) buildGate(o); continue; }
       if (type === "saucer" || type === "magnet") { for (const o of list) buildRingPad(type, o); continue; }
       if (type === "slingshot" || type === "rail") { buildSegments(type, list); continue; }
+      if (type === "timemirror") { for (const o of list) buildTimeMirror(o); continue; }
       if (type === "bumper") { buildBumpers(list); continue; }
       if (type === "post") { buildPosts(list); continue; }
       buildTargets(type, list);   // target / drop / anything upright-plate
@@ -471,6 +472,19 @@ export function makeRenderer(THREE, opts) {
     if (neon) list.forEach((o) => { const mx = (o.a.x + o.b.x) / 2, my = (o.a.y + o.b.y) / 2, fy = hAt(Math.hypot(mx, my)) + 0.62;
       const eg = new THREE.BufferGeometry(); eg.setAttribute("position", new THREE.Float32BufferAttribute([o.a.x, fy, o.a.y, o.b.x, fy, o.b.y], 3));
       root.add(new THREE.LineSegments(eg, new THREE.LineBasicMaterial({ color: col, transparent: true, opacity: 0.95, blending: THREE.AdditiveBlending, depthWrite: false }))); });
+  }
+  // TIME-MIRROR: a glowing floor ring (owner-tinted) + a translucent upright disc facing the arena centre = the "mirror surface".
+  // A retro-reflective wall that sends a marble back the way it came, recoloured to the owner. Render-only; sim does the physics.
+  function buildTimeMirror(o) {
+    const r = o.r || 0.8, fy = hAt(Math.hypot(o.x, o.y));
+    const owned = (o.owner != null && o.owner >= 0 && o.owner < arena.N);
+    const col = owned ? seatColor(o.owner) : 0xbfefff;      // owner tint; neutral mirror = pale cyan
+    const mat = new THREE.MeshStandardMaterial({ color: col, metalness: 0.6, roughness: 0.2, emissive: new THREE.Color(col).multiplyScalar(0.55) });
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(r, r * 0.14, 10, 28), mat); ring.rotation.x = -Math.PI / 2; ring.position.set(o.x, fy + 0.06, o.y); root.add(ring);
+    const disc = new THREE.Mesh(new THREE.CircleGeometry(r * 0.95, 28), new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.22, side: THREE.DoubleSide, blending: THREE.AdditiveBlending, depthWrite: false }));
+    disc.position.set(o.x, fy + r * 0.9, o.y); disc.lookAt(0, fy + r * 0.9, 0);   // face the table centre
+    root.add(disc);
+    flashMeshes.push({ mesh: ring, key: posKey(o.x, o.y), baseHex: col, baseMul: 0.55 });
   }
   function buildSpinner(o) {
     const r = o.r || 0.8, fy = hAt(Math.hypot(o.x, o.y));
@@ -920,6 +934,12 @@ export function makeRenderer(THREE, opts) {
     } else if (e.type === "slingshot") {
       juice.burst(...toThree(hAt, e.x, e.y, 0.3), { n: 14, color: "#ff6ec7", speed: 7, life: 0.4, gravity: -5 });
       addTrauma(0.16);
+    } else if (e.type === "timemirror") {
+      const color = hex(seatColor((e.by != null && e.by >= 0) ? e.by : 0));
+      juice.burst(...toThree(hAt, e.x, e.y, 0.4), { n: 18, color, speed: 7, life: 0.5, gravity: -4 });
+      flash.hit(posKey(e.x, e.y));                                   // pulse the mirror ring
+      juice.flashTarget("m" + e.id, { color, hold: 0.08, fade: 0.4 });   // the marble takes the mirror owner's tint = the "frequency shift" / ownership stamp
+      addTrauma(0.2);
     } else if (e.type === "spinner") {
       juice.burst(...toThree(hAt, e.x, e.y, 0.25), { n: 6, color: "#4fe3ff", speed: 3, life: 0.3, gravity: -3 });
     } else if (e.type === "saucer") {

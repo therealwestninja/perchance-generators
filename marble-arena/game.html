@@ -48,6 +48,7 @@
       <button class="ghost" id="goFlippers">HEAD-TO-HEAD FLIPPERS (2P)</button>
       <button class="ghost" id="goDual">2P DUAL-GOAL (you defend 2)</button>
       <button class="ghost" id="goRandom">RANDOM TABLE (seeded)</button>
+      <button class="ghost" id="goTimeMirror">TIME-MIRRORS (2P demo)</button>
       <button class="alt" id="goHost">HOST ONLINE</button>
       <button class="ghost" id="goJoinOpen">JOIN WITH CODE</button>
     </div>
@@ -74,7 +75,7 @@
 import * as THREE from 'https://esm.sh/three@0.180.0';
 import { makeClient } from './src/client.mjs';
 import { makeConfig } from './engine/config.mjs';
-import { headToHead, randomMatch, arenaScale } from './engine/presets.mjs';
+import { headToHead, randomMatch, arenaScale, timeMirrorDemo } from './engine/presets.mjs';
 import { makeNetClient } from './net/netclient.mjs';
 import { makeEmulator } from './net/emulator.mjs';
 
@@ -145,6 +146,9 @@ $('goDual').onclick = () => launch({ canvas, hudMount, cfg: makeConfig(Object.as
 // ── RANDOM TABLE: a seeded procedural furniture layout (symmetric + in-zone) on the chosen player count — replayability ──
 $('goRandom').onclick = () => { const cfg = randomMatch(Object.assign({ N: players, startStock: 7, radius: 10, timerMs: 180000, paddle: true, paddleStun: true }, SKIN)); launch({ canvas, hudMount, cfg, seat: 0, vsBots: true, difficulty: diff, governed: ['easy', 'normal', 'hard', 'ace'].includes(diff), seed: (cfg.seed & 0xffff) }); };
 
+// ── TIME-MIRRORS: a 2P demo of the retro-reflective wall + last-toucher ownership (a rotate-45 of optical time-reflection) ──
+$('goTimeMirror').onclick = () => launch({ canvas, hudMount, cfg: timeMirrorDemo(SKIN), seat: 0, vsBots: true, difficulty: diff, governed: ['easy', 'normal', 'hard', 'ace'].includes(diff), seed: (Date.now() & 0xffff) });
+
 // ── host online ──
 $('goHost').onclick = async () => {
   show('lobby'); $('lobbyRole').textContent = 'hosting'; $('waitMsg').classList.add('hide'); $('startBtn').classList.remove('hide');
@@ -177,6 +181,7 @@ window.__launchFlippers = () => $('goFlippers').onclick();
 window.__launchRandom = () => $('goRandom').onclick();
 window.__headToHead = headToHead;
 window.__randomMatch = randomMatch;
+window.__timeMirrorDemo = timeMirrorDemo;
 window.__sfactory = socketFactory;
 window.__mk = { makeNetClient, makeClient, makeEmulator, makeConfig, THREE, cfgNow };
 </script>

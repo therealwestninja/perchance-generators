@@ -10,6 +10,7 @@ import { makeInput } from "./input.mjs";
 import { makeHud } from "./hud.mjs";
 import { makeSfx } from "./sfx.mjs";
 import { makeScore } from "./score.mjs";
+import { makeKillfeed } from "./killfeed.mjs";
 import { attachNudge } from "./nudge.mjs";
 
 const vibrate = (ms) => { try { navigator.vibrate && navigator.vibrate(ms); } catch (_e) {} };
@@ -66,6 +67,8 @@ export function makeClient(THREE, opts) {
   // sound (always; silent until a user gesture resumes the AudioContext) + score overlay (only when there's furniture to score)
   const sfx = makeSfx({ volume: 0.5 });
   const score = makeScore({ mount: (core.cfg.obstacles && core.cfg.obstacles.length) ? hudMount : null, seat, N, colors: SEAT_COLORS, allSeats: true });
+  // KILL-FEED (last-toucher ledger): a short "who scored on whom (+assist)" feed, only when the sim is stamping credit (trackLastToucher)
+  const killfeed = makeKillfeed({ mount: core.cfg.trackLastToucher ? hudMount : null, seat, N, colors: SEAT_COLORS });
   const resumeAudio = () => { sfx.resume(); window.removeEventListener("pointerdown", resumeAudio); window.removeEventListener("keydown", resumeAudio); };
   window.addEventListener("pointerdown", resumeAudio); window.addEventListener("keydown", resumeAudio);
   // NUDGE (cfg.nudge): Space / N shoves the table toward the field to save a drain — over-use TILTS your defense (sim-gated).
@@ -116,10 +119,11 @@ export function makeClient(THREE, opts) {
       render.onEvent(e);
       sfx.onEvent(e);
       score.onEvent(e);
+      killfeed.onEvent(e);
       if (e.type === "capture") vibrate(ctrlSet.has(e.to) ? [8, 20, 8] : 16);
       if (e.type === "win") vibrate([20, 40, 20, 40, 60]);
     }
-    sfx.tick(dt); score.tick(dt);
+    sfx.tick(dt); score.tick(dt); killfeed.tick(dt);
     const snap = core.snapshot();
     render.update(snap, dt);
     hud.update(snap);
@@ -135,7 +139,7 @@ export function makeClient(THREE, opts) {
     stop(); input.detach(); hud.destroy(); window.removeEventListener("resize", fit);
     window.removeEventListener("pointerdown", resumeAudio); window.removeEventListener("keydown", resumeAudio); window.removeEventListener("keydown", onNudgeKey);
     if (shake) { shake.detach(); window.removeEventListener("pointerdown", armShake); }
-    sfx.dispose(); score.destroy();
+    sfx.dispose(); score.destroy(); killfeed.destroy();
     try { if (render && render.dispose) render.dispose(); } catch (_e) {}   // free the GL scene/context (the menu relaunches on every start)
     if (core.cfg.flippers) { window.removeEventListener("keydown", onKeyDown); window.removeEventListener("keyup", onKeyUp); canvas.removeEventListener("pointerdown", onFlipDown); window.removeEventListener("pointerup", onFlipUp); window.removeEventListener("pointercancel", onFlipUp); }
     if (core.net) core.net.close();

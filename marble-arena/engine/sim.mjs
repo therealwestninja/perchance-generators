@@ -152,7 +152,7 @@ export function makeSim(cfgIn, opts) {
       if (closedSet.has(seat)) continue;                 // a closed (walled) seat owns no marbles
       for (let k = 0; k < cfg.startStock; k++) {
         const p = stockPos(seat, k);
-        marbles.push({ id: nextId++, owner: seat, x: p.x, y: p.y, vx: 0, vy: 0, spin: 0, state: MARBLE.inStock, settled: true, stockSlot: k, reserveAt: 0 });
+        marbles.push({ id: nextId++, owner: seat, lastToucher: seat, prevToucher: seat, x: p.x, y: p.y, vx: 0, vy: 0, spin: 0, state: MARBLE.inStock, settled: true, stockSlot: k, reserveAt: 0 });
       }
     }
     timeMs = 0; winner = null; events = []; seatCooldownUntil.fill(0);
@@ -163,6 +163,16 @@ export function makeSim(cfgIn, opts) {
 
   // Owned-marble count per seat (inStock + live + captured-in-transit all count as owned).
   function counts() { const c = new Array(N).fill(0); for (const m of marbles) c[m.owner]++; return c; }
+
+  // LAST-TOUCHER ledger (opt-in). Stamp the marble with the seat that just imparted momentum to it. CRASH-PROOF by construction:
+  // one overwritten integer, validated to a real seat — no reflection CHAIN, stack, recursion or dangling owner to corrupt (unlike
+  // Smash's projectile-owner, which walks a reflect chain and errors). A neutral/invalid source (owner == null or out of range) is
+  // ignored, so lastToucher stays a valid seat forever. No-op when the flag is off → the base game is byte-identical.
+  function touch(m, seat) {
+    if (!cfg.trackLastToucher) return;
+    if (seat == null || !(seat >= 0) || seat >= N) return;   // NaN/undefined/−1(neutral)/out-of-range → no claim
+    if (m.lastToucher !== seat) { m.prevToucher = m.lastToucher; m.lastToucher = seat | 0; }   // keep the prior DIFFERENT toucher → an assist
+  }
 
   // Apply a validated flick. Returns true if accepted. impulse is a world-space velocity delta; clamped to maxFlickPower.
   function flick(seat, marbleId, impX, impY) {
@@ -179,6 +189,7 @@ export function makeSim(cfgIn, opts) {
     const cap = cfg.maxFlickPower + (cfg.chargeBonusPower || 0);   // charged shots may exceed the normal clamp (Penguin Wars)
     if (mag > cap) { const s = cap / mag; ix *= s; iy *= s; }
     m.state = MARBLE.live; m.settled = false; m.vx = ix; m.vy = iy; m.spin = 0;
+    touch(m, seat);                                                 // you flicked it → you're the last toucher
     seatCooldownUntil[seat] = timeMs + cfg.flickCooldownMs;
     return true;
   }
@@ -261,6 +272,7 @@ export function makeSim(cfgIn, opts) {
       m.vy = dy * sp + seg.tang.y * seg.vel * cfg.paddleImpart;
       // the goalie scrapes english onto the ball: a moving paddle imparts spin (opt-in, clamped)
       if (cfg.spin) { m.spin += seg.vel * cfg.spinGrip; if (m.spin > cfg.spinMax) m.spin = cfg.spinMax; else if (m.spin < -cfg.spinMax) m.spin = -cfg.spinMax; }
+      touch(m, seat);                                                 // you deflected it → you last touched it
       events.push({ type: "paddle", id: m.id, seat, x: m.x, y: m.y, by: m.owner });
       return true;
     }
@@ -286,7 +298,7 @@ export function makeSim(cfgIn, opts) {
         if (relvn < 0) { const j = -(1 + restad(cfg.flipperRestitution, relvn)) * relvn; m.vx += j * ux; m.vy += j * uy; }
         const vn = vtx * ux + vty * uy; if (vn > 0) { m.vx += ux * vn * cfg.flipperTipImpart; m.vy += uy * vn * cfg.flipperTipImpart; }  // flip punch
         applyEnglish(m, ux, uy);
-        m.settled = false; events.push({ type: "flipper", id: m.id, seat, side: f.sd, x: m.x, y: m.y, by: m.owner, points: pointsFor("flipper", null) });
+        m.settled = false; touch(m, seat); events.push({ type: "flipper", id: m.id, seat, side: f.sd, x: m.x, y: m.y, by: m.owner, points: pointsFor("flipper", null) });
         return true;
       }
     }
@@ -314,7 +326,7 @@ export function makeSim(cfgIn, opts) {
   const obstacles = Array.isArray(cfg.obstacles) ? cfg.obstacles.filter((o) => o && (Number.isFinite(o.x) && Number.isFinite(o.y) || (o.a && o.b))) : [];
   // flavor SCORING rides on the events (never in sim state, so determinism is untouched; score.mjs tallies it). `by` = the ball's
   // owner at the hit (who gets the points); `o.points` overrides the per-type default.
-  const DEFAULT_POINTS = { bumper: 100, slingshot: 50, spinner: 10, target: 50, post: 0, rail: 0, flipper: 25 };
+  const DEFAULT_POINTS = { bumper: 100, slingshot: 50, spinner: 10, target: 50, post: 0, rail: 0, flipper: 25, timemirror: 75 };
   const pointsFor = (type, oref) => (oref && oref.points != null) ? oref.points : (DEFAULT_POINTS[type] || 0);
   // drop-target BANK: when every target sharing a bankId is down, fire a bankComplete (combo/multiball hook) then RE-RAISE the bank
   function bankCheck(oref, m) {
@@ -382,6 +394,23 @@ export function makeSim(cfgIn, opts) {
         m.vx += tx * spin * 0.04; m.vy += ty * spin * 0.04;          // tangential nudge
         if (!m._spinCd || timeMs - m._spinCd > 250) { m._spinCd = timeMs; events.push({ type: "spinner", id: m.id, x: o.x, y: o.y, by: m.owner, points: pointsFor("spinner", o) }); }
         continue;                                                     // don't reflect
+      }
+      if (type === "timemirror") {                                   // TIME-REFLECTION (mines/time-reflection.md): retrace the arrival
+        // vector (v′ = −v), NOT a normal-reflect — so the marble heads straight back the way it came, whatever the hit angle. Speed
+        // scales by speedShift (the frequency-shift analog), spin is PRESERVED (no applyEnglish → handedness kept), and the mirror's
+        // owner becomes the last toucher (Smash shield-reflect). A ball already LEAVING the mirror is ignored (no re-trap).
+        if (m.vx * ux + m.vy * uy >= 0) continue;                    // moving outward (away) → not an incoming hit
+        m.x += ux * (min - d); m.y += uy * (min - d);                // depenetrate along the contact normal
+        if (!m._tmCd || timeMs - m._tmCd > 120) {                    // debounce a lingering overlap (fire once per approach)
+          m._tmCd = timeMs;
+          const shift = (o.speedShift == null ? 1 : (+o.speedShift || 1));
+          m.vx = -m.vx * shift; m.vy = -m.vy * shift;                // RETRACE, frequency-shifted — spin left untouched
+          m.settled = false;
+          touch(m, o.owner);                                         // reflecting it off YOUR mirror claims it (neutral owner = no claim)
+          const by = (o.owner != null && o.owner >= 0 && o.owner < N) ? (o.owner | 0) : m.owner;
+          events.push({ type: "timemirror", id: m.id, x: o.x, y: o.y, by, shift, points: pointsFor("timemirror", o) });
+        }
+        return true;                                                 // solid this substep (skip walls/capture)
       }
       const kick = type === "bumper" ? (o.kick == null ? 6 : o.kick) : 0;   // post/target: no kick; bumper: pop
       return reflectKick(m, ux, uy, min - d, kick, type, o);
@@ -551,7 +580,13 @@ export function makeSim(cfgIn, opts) {
         const from = m.owner;
         m.owner = cap; m.state = MARBLE.captured; m.vx = 0; m.vy = 0; m.spin = 0; m._heldUntil = 0; m._railId = null; m.settled = true;
         m.reserveAt = timeMs + cfg.reserveDelayMs;
-        events.push({ type: "capture", id: m.id, from, to: cap, x: m.x, y: m.y });
+        const capEv = { type: "capture", id: m.id, from, to: cap, x: m.x, y: m.y };
+        if (cfg.trackLastToucher) {
+          capEv.by = m.lastToucher;                                  // WHO propelled it in (scoring/KO credit), decoupled from `to` (the goal owner)
+          const asst = m.prevToucher;                                // the prior DIFFERENT toucher = an assist, if it isn't the finisher or the victim-goal
+          if (asst != null && asst >= 0 && asst < N && asst !== m.lastToucher && asst !== cap) capEv.assist = asst;
+        }
+        events.push(capEv);
       }
     }
     // marble–marble collisions (equal mass, restitution) — live vs live, EXCLUDING rail-riders (they're on a track, not in play-space)
@@ -565,7 +600,7 @@ export function makeSim(cfgIn, opts) {
           const ux = dx / d, uy = dy / d; const pen = (min - d) / 2;
           a.x -= ux * pen; a.y -= uy * pen; b.x += ux * pen; b.y += uy * pen;
           const rvx = b.vx - a.vx, rvy = b.vy - a.vy; const vn = rvx * ux + rvy * uy;
-          if (vn < 0) { const j2 = -(1 + restad(cfg.marbleRestitution, vn)) * vn / 2; a.vx -= j2 * ux; a.vy -= j2 * uy; b.vx += j2 * ux; b.vy += j2 * uy; a.settled = b.settled = false; }
+          if (vn < 0) { const j2 = -(1 + restad(cfg.marbleRestitution, vn)) * vn / 2; a.vx -= j2 * ux; a.vy -= j2 * uy; b.vx += j2 * ux; b.vy += j2 * uy; a.settled = b.settled = false; touch(a, b.owner); touch(b, a.owner); }  // each ball was struck by the other → that seat is its last toucher
         }
       }
     }
@@ -612,7 +647,7 @@ export function makeSim(cfgIn, opts) {
         // re-serve into the new owner's stock
         const slot = marbles.filter((x) => x.owner === m.owner && x.state === MARBLE.inStock).length;
         const p = stockPos(m.owner, slot); m.x = p.x; m.y = p.y; m.vx = m.vy = 0; m.spin = 0; m._heldUntil = 0; m._railId = null;
-        m.state = MARBLE.inStock; m.settled = true; m._restN = 0;
+        m.state = MARBLE.inStock; m.settled = true; m._restN = 0; m.lastToucher = m.owner; m.prevToucher = m.owner;   // re-served into its new owner's stock; nobody's touched it since
       }
     }
     timeMs += h * 1000;
@@ -1214,6 +1249,85 @@ if (typeof process !== "undefined" && process.argv?.[1]?.replace(/\\/g, "/").end
     let exited = false; for (let i = 0; i < 300 && !exited; i++) for (const e of s.step(16.7)) if (e.id === m.id && e.type === "railExit") exited = true;
     ok(exited, "SPLIT self-loop guard: a self-referencing exit is dropped → the rider LAUNCHES at the fork (no infinite self-ride)"); }
 
+  // ══ TIME-MIRROR mechanic + LAST-TOUCHER ledger (a rotate-45 of optical time-reflection; see temporal-boundary-sim) ══
+  // (1) RETRACE: a time-mirror sends the marble back along its ARRIVAL vector (v′ antiparallel to v), not a normal-reflect.
+  { const s = makeSim({ N: 4, startStock: 1, radius: 16, k_friction: 0, k_dome: 0, flickCooldownMs: 0,
+      obstacles: [{ type: "timemirror", x: 4, y: 3, r: 0.6, owner: 1 }] }, { seed: 31 });
+    const m = s.marbles.find((x) => x.owner === 0); m.state = 1; m.settled = false; m.x = 0; m.y = 0; m.vx = 8; m.vy = 6;
+    const vin = { x: m.vx, y: m.vy }; let hit = false;
+    for (let i = 0; i < 40 && !hit; i++) for (const e of s.step(16.7)) if (e.type === "timemirror" && e.id === m.id) hit = true;
+    ok(hit, "time-mirror fires a timemirror event on an incoming marble");
+    const mm = s.byId(m.id);
+    ok(mm.vx * vin.x + mm.vy * vin.y < 0, "time-mirror RETRACES: outgoing velocity is antiparallel to the arrival vector (not a normal-reflect)"); }
+
+  // (2) speedShift scales the returned speed (the frequency-shift analog): 1 preserves, >1 blue-shifts, <1 red-shifts.
+  { const mk = (shift) => { const s = makeSim({ N: 4, startStock: 1, radius: 16, k_friction: 0, k_dome: 0,
+        obstacles: [{ type: "timemirror", x: 4, y: 0, r: 0.6, owner: 0, speedShift: shift }] }, { seed: 32 });
+      const m = s.marbles.find((x) => x.owner === 0); m.state = 1; m.settled = false; m.x = 0; m.y = 0; m.vx = 6; m.vy = 0;
+      let out = null; for (let i = 0; i < 60; i++) { s.step(16.7); const mm = s.byId(m.id); if (mm.vx < 0 && out == null) out = hyp(mm.vx, mm.vy); }
+      return out == null ? null : out / 6; };
+    const r1 = mk(1), r16 = mk(1.6), r05 = mk(0.5);
+    ok(r1 != null && Math.abs(r1 - 1) < 0.05, "speedShift 1 preserves the returned speed");
+    ok(r16 > 1.4 && r05 < 0.6, "speedShift blue-shifts (>1) and red-shifts (<1) the returned speed"); }
+
+  // (3) spin PRESERVED (handedness kept): a time-mirror leaves spin UNCHANGED; a bumper (applyEnglish) changes it — the control.
+  { const base = { N: 4, startStock: 1, radius: 16, k_friction: 0, k_dome: 0, spin: 1, spinDecay: 0, spinCurve: 0 };
+    const run = (type) => { const s = makeSim({ ...base, obstacles: [{ type, x: 4, y: 0, r: 0.8, owner: 0 }] }, { seed: 33 });
+      const m = s.marbles.find((x) => x.owner === 0); m.state = 1; m.settled = false; m.x = 0; m.y = 0.35; m.vx = 9; m.vy = 0; m.spin = 12;
+      let after = null; for (let i = 0; i < 50; i++) { s.step(16.7); const mm = s.byId(m.id); if (mm.vx < 0 && after == null) after = mm.spin; }
+      return after; };
+    ok(run("timemirror") != null && Math.abs(run("timemirror") - 12) < 1e-9, "time-mirror PRESERVES spin (handedness kept)");
+    ok(run("bumper") != null && Math.abs(run("bumper") - 12) > 1e-6, "a bumper CHANGES spin (applyEnglish) — the control proving the mirror is different"); }
+
+  // (4) LAST-TOUCHER credit (the Smash case done right): seat 1's marble knocks seat 0's marble into seat 2's goal → the CONSERVED
+  //     owner moves 0→2 (unchanged rule), but the CREDIT `by` is seat 1 (who propelled it in). Decoupled; the win-count is untouched.
+  { const s = makeSim({ N: 4, startStock: 2, radius: 12, k_friction: 0.15, k_dome: 0, flickCooldownMs: 0, trackLastToucher: true }, { seed: 34 });
+    const g2 = s.arena.seats[2].goalCenter; const L = hyp(g2.x, g2.y) || 1; const ux = g2.x / L, uy = g2.y / L;
+    const victim = s.marbles.find((m) => m.owner === 0); const striker = s.marbles.find((m) => m.owner === 1);
+    victim.state = 1; victim.settled = false; victim.x = g2.x - ux * 1.3; victim.y = g2.y - uy * 1.3; victim.vx = 0; victim.vy = 0; victim.lastToucher = 0;
+    striker.state = 1; striker.settled = false; striker.x = victim.x - ux * 1.1; striker.y = victim.y - uy * 1.1; striker.vx = ux * 24; striker.vy = uy * 24; striker.lastToucher = 1;
+    let capEv = null; for (let i = 0; i < 160 && !capEv; i++) for (const e of s.step(16.7)) if (e.type === "capture" && e.id === victim.id) capEv = e;
+    ok(capEv, "the knocked marble is captured by seat 2");
+    ok(capEv && capEv.to === 2 && capEv.from === 0, "capture moves the CONSERVED owner 0→2 (the win-count rule is unchanged)");
+    ok(capEv && capEv.by === 1, "capture CREDIT (by) is seat 1 — who last propelled it — NOT the goal owner or the former owner"); }
+
+  // (5) CRASH-PROOF (why this beats Smash's chain): a GARBAGE/neutral mirror owner (99, −1, NaN) still bounces, but NEVER corrupts
+  //     lastToucher (it stays a valid seat) and NEVER throws, across hundreds of repeated reflections. The null/invalid control.
+  { let threw = false, lt = null, bounced = false;
+    try {
+      const s = makeSim({ N: 4, startStock: 1, radius: 16, k_friction: 0, k_dome: 0, trackLastToucher: true,
+        obstacles: [{ type: "timemirror", x: 4, y: 0, r: 0.8, owner: 99 }, { type: "timemirror", x: -4, y: 0, r: 0.8, owner: -1 },
+                    { type: "timemirror", x: 0, y: 4, r: 0.8, owner: NaN }] }, { seed: 35 });
+      const m = s.marbles.find((x) => x.owner === 0); m.state = 1; m.settled = false; m.x = 0; m.y = 0; m.vx = 9; m.vy = 2; m.lastToucher = 0;
+      for (let i = 0; i < 400; i++) for (const e of s.step(16.7)) if (e.type === "timemirror") bounced = true;
+      lt = s.byId(m.id).lastToucher;
+    } catch (_e) { threw = true; }
+    ok(!threw, "garbage/neutral mirror owners never throw (no reflection chain to corrupt — unlike Smash's projectile owner)");
+    ok(bounced, "a neutral/garbage-owner mirror still BOUNCES the marble");
+    ok(lt === 0, "lastToucher stays the marble's valid seat — a neutral/invalid mirror claims nothing"); }
+
+  // (6) the attribution layer is DETERMINISM-PURE: flipping trackLastToucher ON must not change the snapshot stream (lastToucher is
+  //     metadata, never serialized, never read by physics). Scripted identical run, ON vs OFF → identical state hashes. The null control.
+  { const script = (track) => { const s = makeSim({ N: 4, startStock: 4, radius: 10, flickCooldownMs: 0, trackLastToucher: track }, { seed: 7 });
+      const h = []; for (let f = 0; f < 200; f++) { if (f % 5 === 0) { const m = s.marbles.find((m) => m.owner === (f % 4) && m.state === 0); if (m) s.flick(f % 4, m.id, Math.cos(f) * 20, Math.sin(f) * 20); } s.step(16.7); h.push(JSON.stringify(s.snapshot())); } return h.join("|"); };
+    ok(script(false) === script(true), "trackLastToucher ON ≡ OFF in the snapshot stream (attribution never perturbs the sim — byte-identical base)"); }
+
+  // (7) ASSIST (prevToucher): two different seats touch a marble before it scores → capture carries by=finisher, assist=prior toucher.
+  { const s = makeSim({ N: 4, startStock: 2, radius: 14, k_friction: 0, k_dome: 0, trackLastToucher: true, flickCooldownMs: 0 }, { seed: 36 });
+    const V = s.marbles.find((m) => m.owner === 0), A = s.marbles.find((m) => m.owner === 3), B = s.marbles.find((m) => m.owner === 1);
+    V.state = 1; V.settled = false; V.x = 0; V.y = 0; V.vx = 0; V.vy = 0; V.lastToucher = 0; V.prevToucher = 0;
+    A.state = 1; A.settled = false; A.x = -2; A.y = 0; A.vx = 12; A.vy = 0;                 // seat 3 strikes first
+    for (let i = 0; i < 20 && V.lastToucher !== 3; i++) s.step(16.7);
+    ok(V.lastToucher === 3 && V.prevToucher === 0, "marble-marble stamp: victim last-touched by seat 3 (prev stays 0)");
+    A.state = 0; A.x = 99; A.y = 99;                                                        // park seat 3's marble out of play
+    V.x = 0; V.y = 0; V.vx = 0; V.vy = 0;                                                    // re-centre the victim (keep its ledger state) for the 2nd strike
+    B.state = 1; B.settled = false; B.x = 0; B.y = -2; B.vx = 0; B.vy = 12;                  // seat 1 strikes second (the finisher)
+    for (let i = 0; i < 20 && V.lastToucher !== 1; i++) s.step(16.7);
+    ok(V.lastToucher === 1 && V.prevToucher === 3, "a second toucher (seat 1) shifts prev→3 (the assist slot)");
+    const g2 = s.arena.seats[2].goalCenter; const L = hyp(g2.x - V.x, g2.y - V.y) || 1; V.vx = (g2.x - V.x) / L * 22; V.vy = (g2.y - V.y) / L * 22;
+    let cap = null; for (let i = 0; i < 200 && !cap; i++) for (const e of s.step(16.7)) if (e.type === "capture" && e.id === V.id) cap = e;
+    ok(cap && cap.by === 1 && cap.assist === 3, "capture credits finisher (by=1) + ASSIST (assist=3)"); }
+
   if (fails) { console.log("sim.mjs: " + fails + " FAILED"); process.exit(1); }
-  console.log("sim.mjs self-test PASSED — conservation, capture, win, flick, no-escape, lozenge-containment, determinism, timer, goalie-paddle, closed-seats, win-by-group, rally-accel, stun-on-hit, pinball-bumper, physics pass, pivoting flippers, scoring+banks, nudge/tilt, keep-down (extend+cap), moving/timed deflector, + sensor furniture (gate/saucer/magnet), RESCUE RAILS (catch-ride-drop w/ null control), FEED-CATCH (funnel mid-table catch w/ null control), SPLIT routing (balanced fork), event debounce.");
+  console.log("sim.mjs self-test PASSED — conservation, capture, win, flick, no-escape, lozenge-containment, determinism, timer, goalie-paddle, closed-seats, win-by-group, rally-accel, stun-on-hit, pinball-bumper, physics pass, pivoting flippers, scoring+banks, nudge/tilt, keep-down (extend+cap), moving/timed deflector, + sensor furniture (gate/saucer/magnet), RESCUE RAILS (catch-ride-drop w/ null control), FEED-CATCH (funnel mid-table catch w/ null control), SPLIT routing (balanced fork), event debounce, TIME-MIRROR (retrace/speedShift/spin-preserve) + LAST-TOUCHER ledger (credit≠owner, assist via prevToucher, crash-proof null control, determinism-pure).");
 }

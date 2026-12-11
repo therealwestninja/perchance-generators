@@ -7,6 +7,8 @@
 const COMBO_CAP = 9;          // local combo multiplier caps here
 const COMBO_WINDOW_MS = 2500; // a local scoring hit refreshes this timer; on expiry the combo falls to 1
 const BANK_COMBO_BUMP = 2;    // a local bankComplete is a "strong" bump — advances the combo by this much
+const CAPTURE_POINTS = 500;   // offensive-capture bounty: landing a marble in an opponent's goal (credited to capture.by, the finisher)
+const ASSIST_POINTS = 150;    // the prior toucher (capture.assist) gets a flat share — only present when trackLastToucher is on
 
 import { hex } from "./renderutil.mjs";   // W4: was the local `const hex` (masked form; byte-identical output, proven in renderutil's self-test)
 import { makeEl } from "./domutil.mjs";    // W4: was the local `const el` createElement helper
@@ -26,6 +28,8 @@ export function makeScore(opts) {
   const mount = o.mount || null;
 
   let perSeat = new Array(N).fill(0);
+  let capturesBy = new Array(N).fill(0);   // offensive captures CREDITED to each seat (capture.by) — the "who scored" tally
+  let assistsBy = new Array(N).fill(0);    // assists credited to each seat (capture.assist)
   let comboCount = 1;      // current local multiplier (starts 1)
   let comboMax = 1;        // highest reached
   let comboTimer = 0;      // ms remaining on the combo window (0 = idle at 1)
@@ -103,7 +107,17 @@ export function makeScore(opts) {
         addPoints(by, pts);
       }
     } else if (t === "capture") {
-      if (e.to === seat) dropCombo();      // a marble scored INTO your goal — you got scored on
+      // OFFENSIVE CREDIT (only present when the sim's trackLastToucher ledger is on): `by` = who propelled the marble into the goal,
+      // `assist` = the prior toucher. Decoupled from `to` (the goal/victim). Without the ledger, e.by is undefined → byte-identical:
+      // only the scored-on combo reset below runs, exactly as before.
+      const by = e.by, asst = e.assist;
+      if (by != null && by >= 0 && by < N && by !== e.to) {   // a real offensive capture (not an own-goal where by===to)
+        capturesBy[by] += 1;
+        if (by === seat) { bumpCombo(1); addPoints(by, CAPTURE_POINTS * comboCount); }  // your capture scores × your live combo
+        else addPoints(by, CAPTURE_POINTS);
+      }
+      if (asst != null && asst >= 0 && asst < N) { assistsBy[asst] += 1; addPoints(asst, ASSIST_POINTS); }  // assist is flat (not combo-multiplied)
+      if (e.to === seat) dropCombo();      // a marble scored INTO your goal — you got scored on (combo lost, after any credit above)
     } else if (t === "tilt") {
       if (e.seat === seat) dropCombo();    // tilt penalty
     }
@@ -121,12 +135,13 @@ export function makeScore(opts) {
 
   function reset() {
     perSeat = new Array(N).fill(0);
+    capturesBy = new Array(N).fill(0); assistsBy = new Array(N).fill(0);
     comboCount = 1; comboMax = 1; comboTimer = 0;
     paint();
   }
 
   function state() {
-    return { perSeat: perSeat.slice(), combo: comboCount, comboMax, total: perSeat.reduce((a, b) => a + b, 0) };
+    return { perSeat: perSeat.slice(), capturesBy: capturesBy.slice(), assistsBy: assistsBy.slice(), combo: comboCount, comboMax, total: perSeat.reduce((a, b) => a + b, 0) };
   }
 
   function destroy() {
@@ -193,6 +208,33 @@ if (typeof process !== "undefined" && process.argv?.[1]?.replace(/\\/g, "/").end
   sc2.onEvent({ type: "saucer", id: 3, x: 0, y: 0, by: 1, points: 150 });  // opponent's saucer → flat to seat 1
   ok(sc2.state().perSeat[1] === 150 && sc2.state().perSeat[0] === 0, "opponent saucer credits e.by flat (seat 1 = 150, local untouched)");
 
+  // LAST-TOUCHER capture credit: an offensive capture credits e.by with CAPTURE_POINTS (× combo if local) + counts it.
+  const of = makeScore({ seat: 2, N: 4 });
+  of.onEvent({ type: "capture", id: 1, from: 1, to: 0, by: 2, x: 0, y: 0 });   // LOCAL seat 2 scored into seat 0's goal
+  ok(of.state().capturesBy[2] === 1, "offensive capture counts for e.by (capturesBy[2]=1)");
+  ok(of.state().perSeat[2] === CAPTURE_POINTS, "local offensive capture awards CAPTURE_POINTS×combo(1), got " + of.state().perSeat[2]);
+  const ofO = makeScore({ seat: 0, N: 4 });
+  ofO.onEvent({ type: "capture", id: 2, from: 3, to: 1, by: 2, x: 0, y: 0 });  // seat 2 scored on seat 1 (neither is local)
+  ok(ofO.state().perSeat[2] === CAPTURE_POINTS && ofO.state().capturesBy[2] === 1, "a non-local offensive capture credits e.by flat");
+
+  // own-goal (by===to): NO offensive credit (you knocked it into your own goal)
+  const og = makeScore({ seat: 0, N: 4 });
+  og.onEvent({ type: "capture", id: 3, from: 0, to: 1, by: 1, x: 0, y: 0 });
+  ok(og.state().capturesBy[1] === 0 && og.state().perSeat[1] === 0, "own-goal (by===to) gives no offensive credit");
+
+  // ASSIST: capture.assist gets ASSIST_POINTS (flat) + counts
+  const ass = makeScore({ seat: 0, N: 4 });
+  ass.onEvent({ type: "capture", id: 4, from: 0, to: 2, by: 1, assist: 3, x: 0, y: 0 });
+  ok(ass.state().assistsBy[3] === 1 && ass.state().perSeat[3] === ASSIST_POINTS, "assist credits capture.assist with ASSIST_POINTS");
+  ok(ass.state().capturesBy[1] === 1 && ass.state().perSeat[1] === CAPTURE_POINTS, "the finisher still gets the offensive capture credit");
+
+  // byte-identical WITHOUT the ledger: a capture carrying no by/assist awards nothing (only the scored-on combo reset)
+  const noLedger = makeScore({ seat: 0, N: 2 });
+  noLedger.onEvent({ type: "bumper", id: 1, by: 0, points: 100 });     // build a combo first
+  noLedger.onEvent({ type: "capture", id: 5, from: 1, to: 0, x: 0, y: 0 });   // scored ON local seat 0, no by/assist
+  ok(noLedger.state().total === 100 && noLedger.state().capturesBy.every((c) => c === 0), "ledger-less capture awards no credit (byte-identical path)");
+  ok(noLedger.state().combo === 1, "ledger-less capture still resets the scored-on seat's combo");
+
   // ignored types don't score
   const ig = makeScore({ seat: 0, N: 2 });
   ig.onEvent({ type: "bounce", x: 0, y: 0 });
@@ -216,5 +258,5 @@ if (typeof process !== "undefined" && process.argv?.[1]?.replace(/\\/g, "/").end
   } catch (err) { ok(false, "fail-open: threw " + err); }
 
   if (fails) { console.log("score.mjs: " + fails + " FAILED"); process.exit(1); }
-  console.log("score.mjs self-test PASSED — per-seat tally via e.by + local combo (×1..9, 2500ms window, reset on capture/tilt/expiry) awarding points*combo; CSP-safe DOM overlay, fail-open headless.");
+  console.log("score.mjs self-test PASSED — per-seat tally via e.by + local combo (×1..9, 2500ms window, reset on capture/tilt/expiry) awarding points*combo; last-toucher capture credit (offensive bounty + assist, own-goal excluded, ledger-less byte-identical); CSP-safe DOM overlay, fail-open headless.");
 }
